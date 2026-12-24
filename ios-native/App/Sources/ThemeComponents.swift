@@ -438,7 +438,7 @@ struct AgentAvatarView: View {
     private var cachedDataUrlImage: UIImage? {
         guard let dataUrl = agent.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
               !dataUrl.isEmpty else { return nil }
-        return DataURLImageDecoder.cached(dataUrl) ?? DataURLImageDecoder.decode(dataUrl)
+        return DataURLImageDecoder.cached(dataUrl)
     }
 
     private var remoteCacheKey: String? {
@@ -504,10 +504,24 @@ struct AgentAvatarView: View {
                 loadedImageKey = key
                 return
             }
+            let diskKey = "avatar:\(key)"
+            let maxPx = max(64, size * 3)
+            if let (diskImg, byteCount) = await Task.detached(priority: .userInitiated, operation: { () -> (UIImage, Int)? in
+                guard let diskData = MediaDiskCache.shared.readImageData(forKey: diskKey),
+                      let img = DataURLImageDecoder.decodeImageDataDownsampled(diskData, maxPixelSize: maxPx) else {
+                    return nil
+                }
+                return (img, max(1, diskData.count))
+            }).value {
+                AvatarImageCache.shared.store(diskImg, for: key, cost: byteCount)
+                loadedImage = diskImg
+                loadedImageKey = key
+                return
+            }
             if let data = try? await http.fetchAuthenticatedBytes(pathOrUrl: fetchPath) {
-                let maxPx = max(64, size * 3)
-                let img = await Task.detached(priority: .userInitiated) {
-                    DataURLImageDecoder.decodeImageDataDownsampled(data, maxPixelSize: maxPx)
+                let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    MediaDiskCache.shared.writeImageData(data, forKey: diskKey)
+                    return DataURLImageDecoder.decodeImageDataDownsampled(data, maxPixelSize: maxPx)
                 }.value
                 if let img {
                     AvatarImageCache.shared.store(img, for: key, cost: max(1, data.count))
@@ -539,7 +553,8 @@ struct AgentAvatarView: View {
                     GroupLivingMosaicView(
                         members: members,
                         globalStyle: globalStyle,
-                        size: size
+                        size: size,
+                        http: http
                     )
                 } else {
                     RokBotLivingAvatar(
@@ -2377,34 +2392,27 @@ struct VoiceMemoPellet: View {
                     }
                     .frame(width: geo.size.width, height: 26, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        RokBotHaptics.lightClick()
-                        showTranscriptSheet = true
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 6, coordinateSpace: .local)
-                            .onChanged { value in
-                                // Yield to vertical scroll unless horizontal drag clearly dominates (or already scrubbing)
+                    .overlay {
+                        HorizontalScrubOverlay(
+                            coordinator: nil,
+                            onScrubFraction: { frac in
                                 if !isScrubbing {
-                                    guard abs(value.translation.width) >= 6,
-                                          abs(value.translation.width) >= abs(value.translation.height) * 1.25 else {
-                                        return
-                                    }
                                     isScrubbing = true
                                     RokBotHaptics.tick()
                                 }
-                                let width = max(1, geo.size.width)
-                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
                                 scrubFraction = frac
+                            },
+                            onScrubEnded: { frac in
+                                if isScrubbing {
+                                    isScrubbing = false
+                                    Task { await seek(fraction: frac) }
+                                } else {
+                                    RokBotHaptics.lightClick()
+                                    showTranscriptSheet = true
+                                }
                             }
-                            .onEnded { value in
-                                guard isScrubbing else { return }
-                                let width = max(1, geo.size.width)
-                                let frac = min(1.0, max(0.0, Double(value.location.x / width)))
-                                isScrubbing = false
-                                Task { await seek(fraction: frac) }
-                            }
-                    )
+                        )
+                    }
                 }
                 .frame(minWidth: 132, maxWidth: .infinity)
                 .frame(height: 26)
@@ -2470,12 +2478,6 @@ struct VoiceMemoPellet: View {
                     .stroke(palette.border, lineWidth: 0.75)
             )
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 12) {
-                if let onLongPress {
-                    RokBotHaptics.longPressTrigger()
-                    onLongPress()
-                }
-            }
 
             if inlineKaraokeOpen, let transcript = resolvedPresetTranscript, !transcript.isEmpty {
                 inlineKaraokeStrip(transcript: transcript, displayProgress: displayProgress)
@@ -2954,7 +2956,7 @@ struct FileAttachmentCard: View {
                 RokBotHaptics.lightClick()
                 Task { await openShare() }
             } label: {
-                Label(L10n.t("分享文件", "Share File"), systemImage: "square.and.arrow.up")
+                Label(L10n.t("下载并分享", "Download & Share"), systemImage: "arrow.down.circle")
             }
             if !isAudioAttachment {
                 Button {
@@ -2994,7 +2996,9 @@ struct FileAttachmentCard: View {
 
     private func resolveLocalFileURL() async -> URL? {
         let safeName = att.name.replacingOccurrences(of: "/", with: "_")
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
+        let rawKey = "file:\(agentId):\(att.path ?? safeName)"
+        let stableKey = MediaDiskCache.sha256Hex(rawKey)
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(stableKey.prefix(16))_\(safeName)")
         if FileManager.default.fileExists(atPath: dest.path) {
             return dest
         }
@@ -3003,9 +3007,22 @@ struct FileAttachmentCard: View {
             spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let httpResp = resp as? HTTPURLResponse,
-               (200...299).contains(httpResp.statusCode) {
+               (200...299).contains(httpResp.statusCode),
+               !data.isEmpty {
                 try? data.write(to: dest)
                 return dest
+            }
+        }
+        // Fallback for legacy Hosts where /local/attachments/stream returns 404 or ENOENT
+        if let rawPath = att.path, !rawPath.isEmpty {
+            if let tempURL = try? await http.downloadAttachmentToTempFile(agentId: agentId, path: rawPath, filenameHint: safeName) {
+                return tempURL
+            }
+            if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://") || rawPath.hasPrefix("/local/") {
+                if let bytes = try? await http.fetchAuthenticatedBytes(pathOrUrl: rawPath), !bytes.isEmpty {
+                    try? bytes.write(to: dest)
+                    return dest
+                }
             }
         }
         return nil
@@ -3427,15 +3444,29 @@ struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
             return nil
         }
 
+        private static func isInsideHorizontalMediaHost(from view: UIView, stopAt rootView: UIView) -> Bool {
+            var current: UIView? = view
+            while let node = current {
+                if node is HorizontalMediaSwipeHostView { return true }
+                if node === rootView { break }
+                current = node.superview
+            }
+            return false
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled, let nav = navigationController else { return false }
             guard nav.viewControllers.count > 1 && nav.presentedViewController == nil else { return false }
             if let view = gestureRecognizer.view {
                 let touchPoint = gestureRecognizer.location(in: view)
-                if let hitView = view.hitTest(touchPoint, with: nil),
-                   let horizontalScroll = Self.enclosingHorizontalScrollView(from: hitView, stopAt: view),
-                   horizontalScroll.contentOffset.x > -horizontalScroll.adjustedContentInset.left + 0.5 {
-                    return false
+                if let hitView = view.hitTest(touchPoint, with: nil) {
+                    if Self.isInsideHorizontalMediaHost(from: hitView, stopAt: view) {
+                        return false
+                    }
+                    if let horizontalScroll = Self.enclosingHorizontalScrollView(from: hitView, stopAt: view),
+                       horizontalScroll.contentOffset.x > -horizontalScroll.adjustedContentInset.left + 0.5 {
+                        return false
+                    }
                 }
             }
             return true
@@ -4029,6 +4060,274 @@ struct LibraryFilePreviewModal: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Shared Scroll Phase Tracker & Scroll-Safe Long-Press (Native Scroll Priority)
+
+struct TrackScrollPhaseModifier: ViewModifier {
+    @Binding var isScrolling: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let next = phase != .idle
+                if isScrolling != next {
+                    isScrolling = next
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// UIKit-backed tap + long-press overlay that strictly yields to any ancestor UIScrollView pan gesture.
+/// Vertical dragging NEVER triggers long-press; holding still for `minimumPressDuration` triggers cleanly.
+struct ScrollSafeRowGestureOverlay: UIViewRepresentable {
+    var minimumPressDuration: TimeInterval = 0.48
+    var allowableMovement: CGFloat = 8
+    var isDisabled: Bool = false
+    let onTap: () -> Void
+    let onLongPress: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTap: onTap, onLongPress: onLongPress)
+    }
+
+    func makeUIView(context: Context) -> PassthroughGestureView {
+        let view = PassthroughGestureView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = context.coordinator
+
+        let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        lp.minimumPressDuration = minimumPressDuration
+        lp.allowableMovement = allowableMovement
+        lp.cancelsTouchesInView = true
+        lp.delegate = context.coordinator
+
+        tap.require(toFail: lp)
+        view.addGestureRecognizer(lp)
+        view.addGestureRecognizer(tap)
+        view.longPressRecognizer = lp
+        view.tapRecognizer = tap
+        return view
+    }
+
+    func updateUIView(_ uiView: PassthroughGestureView, context: Context) {
+        context.coordinator.onTap = onTap
+        context.coordinator.onLongPress = onLongPress
+        uiView.isUserInteractionEnabled = !isDisabled
+        uiView.longPressRecognizer?.minimumPressDuration = minimumPressDuration
+        uiView.longPressRecognizer?.allowableMovement = allowableMovement
+    }
+
+    final class PassthroughGestureView: UIView {
+        weak var longPressRecognizer: UILongPressGestureRecognizer?
+        weak var tapRecognizer: UITapGestureRecognizer?
+        private var didBindScrollView = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            bindAncestorScrollViewIfNeeded()
+        }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            bindAncestorScrollViewIfNeeded()
+        }
+
+        private func bindAncestorScrollViewIfNeeded() {
+            guard window != nil else { return }
+            var cursor = superview
+            while let current = cursor {
+                if let sv = current as? UIScrollView {
+                    ancestorScrollView = sv
+                    didBindScrollView = true
+                    return
+                }
+                cursor = current.superview
+            }
+        }
+        weak var ancestorScrollView: UIScrollView?
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onTap: () -> Void
+        var onLongPress: () -> Void
+
+        init(onTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
+            self.onTap = onTap
+            self.onLongPress = onLongPress
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            if recognizer.state == .ended {
+                onTap()
+            }
+        }
+
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            if recognizer.state == .began {
+                onLongPress()
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer is UILongPressGestureRecognizer,
+               let host = gestureRecognizer.view as? PassthroughGestureView,
+               let sv = host.ancestorScrollView,
+               sv.isDragging || sv.isDecelerating {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            // Allow scroll view pan to win cleanly while observing touches without deadlocking on touchesEnded.
+            return otherGestureRecognizer.view is UIScrollView
+        }
+    }
+}
+
+// MARK: - Android-Aligned Frosted Glass Surface Helper
+
+extension View {
+    func rokBotGlassPill<S: InsettableShape>(in shape: S, palette p: RokBotPalette, scheme: ColorScheme) -> some View {
+        self
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(p.bgCard.opacity(scheme == .dark ? 0.42 : 0.62))
+                }
+            }
+            .overlay(shape.stroke(p.glassStroke, lineWidth: 0.85))
+            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+    }
+}
+
+// MARK: - Custom Monochrome Dropdown Select (Replaces native iOS blue Picker)
+
+struct RokBotDropdownOption<Value: Hashable>: Identifiable {
+    let value: Value
+    let label: String
+    var subtitle: String? = nil
+    var icon: String? = nil
+    var id: Value { value }
+}
+
+struct RokBotDropdownSelect<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [RokBotDropdownOption<Value>]
+    var compact: Bool = false
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var showSheet = false
+
+    private var selectedLabel: String {
+        options.first(where: { $0.value == selection })?.label ?? ""
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        Button {
+            RokBotHaptics.tick()
+            showSheet = true
+        } label: {
+            HStack(spacing: compact ? 4 : 6) {
+                if !compact {
+                    Text(title)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                }
+                Text(selectedLabel)
+                    .font(.system(size: compact ? 13 : 14, weight: .medium))
+                    .foregroundStyle(p.textSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                    .foregroundStyle(p.textMuted)
+            }
+            .padding(.horizontal, compact ? 10 : 0)
+            .padding(.vertical, compact ? 6 : 0)
+            .background(compact ? p.bgSurface2 : Color.clear)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(compact ? p.border : Color.clear, lineWidth: compact ? 0.75 : 0)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showSheet) {
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(options.enumerated()), id: \.element.id) { idx, opt in
+                            let isSelected = opt.value == selection
+                            Button {
+                                RokBotHaptics.tick()
+                                selection = opt.value
+                                showSheet = false
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if let icon = opt.icon {
+                                        Image(systemName: icon)
+                                            .font(.system(size: 16, weight: .medium))
+                                            .foregroundStyle(isSelected ? p.textPrimary : p.textSecondary)
+                                            .frame(width: 24)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(opt.label)
+                                            .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(p.textPrimary)
+                                        if let subtitle = opt.subtitle, !subtitle.isEmpty {
+                                            Text(subtitle)
+                                                .font(.system(size: 12.5))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(p.textPrimary)
+                                    }
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 14)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            if idx < options.count - 1 {
+                                RokBotDivider()
+                            }
+                        }
+                    }
+                    .background(p.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+                    .padding(16)
+                }
+                .background(p.bgPaper.ignoresSafeArea())
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L10n.t("关闭", "Close")) { showSheet = false }
+                            .foregroundStyle(p.textPrimary)
+                    }
+                }
+            }
+            .tint(p.textPrimary)
+            .presentationDetents(options.count <= 5 ? [.height(CGFloat(120 + options.count * 56)), .medium] : [.medium, .large])
+            .presentationCornerRadius(RokBotRadius.sheet)
         }
     }
 }

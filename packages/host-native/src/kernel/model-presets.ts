@@ -1,6 +1,9 @@
-import type { ModelProfile, ModelProvider, ModelRoutingConfig } from '@rokbot/protocol';
+import type { ModelProfile, ModelProvider, ModelRoutingConfig, SyncedModelEntry } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, notFound } from '../util/http.js';
+import { extractModelFamily } from './model-catalog.js';
+import { findCommonProviderById } from './provider-catalog.js';
+import { ProviderPluginManager } from './provider-plugins.js';
 
 export interface FreeModelPreset {
   id: string;
@@ -238,8 +241,61 @@ export function getPresetById(presetId: string): FreeModelPreset | undefined {
   return FREE_MODEL_PRESETS.find((p) => p.id === presetId);
 }
 
+interface ResolvedPreset {
+  id: string;
+  name: string;
+  apiFormat: 'openai' | 'openai-responses' | 'anthropic';
+  baseUrl: string;
+  requiresKey: boolean;
+  models: string[];
+  websiteUrl?: string;
+  mediaModels?: Array<{ id: string; displayName: string; modality: 'image' | 'stt' | 'tts' | 'realtime' }>;
+}
+
+function resolveAnyPreset(db: HostDatabase, presetId: string): ResolvedPreset | undefined {
+  const common = findCommonProviderById(presetId);
+  if (common) {
+    return {
+      id: common.id,
+      name: common.nameZh || common.name,
+      apiFormat: common.apiFormat,
+      baseUrl: common.baseUrl,
+      requiresKey: common.requiresKey,
+      models: [...common.models],
+      websiteUrl: common.websiteUrl,
+      ...(common.mediaModels ? { mediaModels: common.mediaModels } : {}),
+    };
+  }
+  const legacy = getPresetById(presetId);
+  if (legacy) {
+    return {
+      id: legacy.id,
+      name: legacy.name,
+      apiFormat: legacy.apiFormat,
+      baseUrl: legacy.baseUrl,
+      requiresKey: legacy.requiresKey,
+      models: [...legacy.models],
+    };
+  }
+  const pluginMgr = new ProviderPluginManager(db);
+  const manifest = pluginMgr.getManifest(presetId);
+  if (manifest) {
+    return {
+      id: manifest.id,
+      name: manifest.nameZh || manifest.name,
+      apiFormat: manifest.apiFormat,
+      baseUrl: manifest.baseUrl,
+      requiresKey: manifest.authType === 'api-key',
+      models: [...manifest.defaultModels],
+      ...(manifest.websiteUrl ? { websiteUrl: manifest.websiteUrl } : {}),
+      ...(manifest.mediaModels ? { mediaModels: manifest.mediaModels } : {}),
+    };
+  }
+  return undefined;
+}
+
 /**
- * Connect a curated free/local model preset into `model_config`.
+ * Connect a curated free/local/common provider preset or installed plugin into `model_config`.
  * Preserves existing `defaultRoute` unless `body.setAsDefault === true`.
  */
 export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): QuickConnectResult {
@@ -252,7 +308,7 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
   if (!rawPresetId) {
     throw badRequest('presetId is required');
   }
-  const preset = getPresetById(rawPresetId);
+  const preset = resolveAnyPreset(db, rawPresetId);
   if (!preset) {
     throw notFound(`unknown model preset: ${rawPresetId}`);
   }
@@ -315,6 +371,7 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
       name: providerName,
       apiFormat: preset.apiFormat,
       baseUrl: normalizedBaseUrl,
+      ...(preset.websiteUrl ? { websiteUrl: preset.websiteUrl } : {}),
       ...(effectiveKey ? { apiKey: effectiveKey } : {}),
     };
 
@@ -369,6 +426,51 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
   });
 
   const { primaryProfileId, connectedProfileIds } = mutated.result;
+
+  // Seed preset chat + media models into model_catalog_synced_v2 so 1-click chips appear right away
+  try {
+    const existingV2 = db.getJsonScope<
+      Record<string, { models: SyncedModelEntry[]; syncedAtMs: number; source: 'live' | 'fallback'; error?: string | null }>
+    >('model_catalog_synced_v2', {});
+    const prev = existingV2[providerId]?.models ?? [];
+    const seen = new Set(prev.map((m) => m.id.toLowerCase()));
+    const merged: SyncedModelEntry[] = [...prev];
+    for (const mid of requestedModels) {
+      if (!seen.has(mid.toLowerCase())) {
+        seen.add(mid.toLowerCase());
+        merged.push({
+          id: mid,
+          displayName: mid,
+          modality: 'chat',
+          contextWindowTokens: 128_000,
+          family: extractModelFamily(mid),
+          source: 'builtin',
+        });
+      }
+    }
+    if (preset.mediaModels) {
+      for (const mm of preset.mediaModels) {
+        if (!seen.has(mm.id.toLowerCase())) {
+          seen.add(mm.id.toLowerCase());
+          merged.push({
+            id: mm.id,
+            displayName: mm.displayName,
+            modality: mm.modality,
+            family: extractModelFamily(mm.id),
+            source: 'builtin',
+          });
+        }
+      }
+    }
+    existingV2[providerId] = {
+      models: merged,
+      syncedAtMs: existingV2[providerId]?.syncedAtMs ?? Date.now(),
+      source: existingV2[providerId]?.source ?? 'fallback',
+    };
+    db.setJsonScope('model_catalog_synced_v2', existingV2);
+  } catch {
+    // non-fatal
+  }
 
   return {
     ok: true,

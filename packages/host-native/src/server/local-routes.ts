@@ -2913,7 +2913,95 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
     const track = typeof body.track === 'string' && body.track.trim() ? body.track.trim() : undefined;
     const result = await deps.updates.applyWebUpdate({ refresh: true, track });
+    deps.bus.publish('web-updated', { version: result.version, previousVersion: result.previousVersion, appliedAt: result.appliedAt });
     sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/local/updates/overview' && method === 'GET') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to view remote update center');
+    if (url.searchParams.get('refresh') === '1') {
+      await deps.updates.syncNow({ notify: false }).catch(() => undefined);
+    }
+    const overview = deps.updates.getAdminOverview({
+      hostVersion: HOST_VERSION,
+      computers: deps.cuaRelay.listComputers(),
+    });
+    sendJson(res, 200, { ok: true, canEdit: true, ...overview });
+    return true;
+  }
+
+  if (pathname === '/local/updates/apply-host' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to update Host');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const track = typeof body.track === 'string' && body.track.trim() ? body.track.trim() : undefined;
+    const result = await deps.updates.applyHostUpdate({ refresh: true, track });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const computerUpdateApplyMatch = /^\/local\/updates\/computers\/([^/]+)\/apply$/.exec(pathname);
+  if (computerUpdateApplyMatch && method === 'POST') {
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to remotely update desktop computers');
+    const compId = decodeURIComponent(computerUpdateApplyMatch[1]!);
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const targetVersion = typeof body.targetVersion === 'string' ? body.targetVersion.trim() : undefined;
+    const autoRestart = body.autoRestart !== false;
+    const { command, computer } = deps.cuaRelay.queueComputerUpdateCommand(compId, {
+      requestedBy: auth.user.id,
+      targetVersion,
+      autoRestart,
+    });
+    deps.bus.publish('desktop-update-command', {
+      commandId: command.commandId,
+      computerId: compId,
+      targetVersion: command.targetVersion,
+      autoRestart: command.autoRestart,
+      requestedAtMs: command.requestedAtMs,
+    });
+    deps.bus.publish('desktop-update-status', {
+      computerId: compId,
+      state: computer.updateState,
+      progress: computer.updateProgress,
+      appVersion: computer.appVersion,
+      latestVersion: computer.latestVersion,
+      error: computer.updateError,
+    });
+    sendJson(res, 200, { ok: true, command, computer });
+    return true;
+  }
+
+  const computerUpdatePendingMatch = /^\/local\/updates\/computers\/([^/]+)\/pending$/.exec(pathname);
+  if (computerUpdatePendingMatch && method === 'GET') {
+    const compId = decodeURIComponent(computerUpdatePendingMatch[1]!);
+    const command = deps.cuaRelay.getPendingComputerUpdateCommand(compId, { markDispatched: true });
+    sendJson(res, 200, { ok: true, command });
+    return true;
+  }
+
+  const computerUpdateStatusMatch = /^\/local\/updates\/computers\/([^/]+)\/status$/.exec(pathname);
+  if (computerUpdateStatusMatch && method === 'POST') {
+    const compId = decodeURIComponent(computerUpdateStatusMatch[1]!);
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const computer = deps.cuaRelay.recordComputerUpdateStatus(compId, {
+      state: typeof body.state === 'string' ? body.state : undefined,
+      progress: typeof body.progress === 'number' ? body.progress : undefined,
+      appVersion: typeof body.appVersion === 'string' ? body.appVersion : undefined,
+      latestVersion: typeof body.latestVersion === 'string' ? body.latestVersion : undefined,
+      error: body.error === null ? null : typeof body.error === 'string' ? body.error : undefined,
+      commandId: typeof body.commandId === 'string' ? body.commandId : undefined,
+    });
+    deps.bus.publish('desktop-update-status', {
+      computerId: compId,
+      state: computer.updateState,
+      progress: computer.updateProgress,
+      appVersion: computer.appVersion,
+      latestVersion: computer.latestVersion,
+      error: computer.updateError,
+    });
+    sendJson(res, 200, { ok: true, computer });
     return true;
   }
 

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
 import {
   Check,
   ChevronRight,
@@ -414,11 +416,9 @@ export const CodingWorkbenchView: React.FC = () => {
             <span>{bi('添加项目', 'Add Project', lang)}</span>
           </button>
           <label className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)] cursor-pointer select-none px-0.5">
-            <input
-              type="checkbox"
+            <RokBotCheckbox
               checked={useWorktree}
-              onChange={(e) => setUseWorktree(e.target.checked)}
-              className="rounded border-[var(--rok-border)]"
+              onChange={(checked) => setUseWorktree(checked)}
             />
             <span>{bi('新建时创建 Git Worktree', 'Use Git worktree', lang)}</span>
           </label>
@@ -726,54 +726,46 @@ export const CodingWorkbenchView: React.FC = () => {
             {/* Composer */}
             <div className="p-2.5 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] space-y-2 shrink-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <select
-                  aria-label="Engine"
+                <RokBotSelect
+                  size="pill"
+                  ariaLabel="Engine"
                   value={composerEngine}
-                  onChange={(e) => setComposerEngine(e.target.value as WorkbenchEngineId)}
-                  className="h-7 px-2 rounded-[7px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px]"
-                >
-                  <option value="codex">Codex</option>
-                  <option value="claude">Claude Code</option>
-                </select>
-                <select
-                  aria-label="Model"
+                  options={[
+                    { value: 'codex', label: 'Codex' },
+                    { value: 'claude', label: 'Claude Code' },
+                  ]}
+                  onChange={(val) => setComposerEngine(val as WorkbenchEngineId)}
+                  className="rounded-[7px]"
+                />
+                <RokBotSelect
+                  size="pill"
+                  ariaLabel="Model"
                   value={composerModel}
-                  onChange={(e) => setComposerModel(e.target.value)}
-                  className="h-7 px-2 rounded-[7px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px] max-w-[160px]"
-                >
-                  <option value="">{bi('CLI 默认模型', 'Default model', lang)}</option>
-                  {(activeEngineInfo?.models ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
+                  options={[
+                    { value: '', label: bi('CLI 默认模型', 'Default model', lang) },
+                    ...(activeEngineInfo?.models ?? []).map((m) => ({ value: m.id, label: m.name })),
+                  ]}
+                  onChange={(val) => setComposerModel(val)}
+                  className="rounded-[7px] max-w-[160px]"
+                />
                 {composerEngine === 'codex' && (
-                  <select
-                    aria-label="Effort"
+                  <RokBotSelect
+                    size="pill"
+                    ariaLabel="Effort"
                     value={composerEffort}
-                    onChange={(e) => setComposerEffort(e.target.value as '' | WorkbenchEffort)}
-                    className="h-7 px-2 rounded-[7px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px]"
-                  >
-                    {EFFORT_OPTIONS.map((opt) => (
-                      <option key={opt.value || 'default'} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={EFFORT_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
+                    onChange={(val) => setComposerEffort(val as '' | WorkbenchEffort)}
+                    className="rounded-[7px]"
+                  />
                 )}
-                <select
-                  aria-label="Permission mode"
+                <RokBotSelect
+                  size="pill"
+                  ariaLabel="Permission mode"
                   value={composerMode}
-                  onChange={(e) => setComposerMode(e.target.value as WorkbenchPermissionMode)}
-                  className="h-7 px-2 rounded-[7px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px]"
-                >
-                  {MODE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {bi(opt.zh, opt.en, lang)}
-                    </option>
-                  ))}
-                </select>
+                  options={MODE_OPTIONS.map((opt) => ({ value: opt.value, label: bi(opt.zh, opt.en, lang) }))}
+                  onChange={(val) => setComposerMode(val as WorkbenchPermissionMode)}
+                  className="rounded-[7px]"
+                />
               </div>
               <div className="flex items-end gap-2">
                 <textarea

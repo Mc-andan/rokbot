@@ -145,7 +145,7 @@ fun UsageScreen(
     }
     val isMember = accountRole.equals("member", ignoreCase = true)
 
-    var range by remember { mutableStateOf("7d") }
+    var range by remember { mutableStateOf("today") }
     var scopeMode by remember { mutableStateOf("self") }
     var chartMode by remember { mutableStateOf("model") } // model | kind | requests
     var loading by remember { mutableStateOf(true) }

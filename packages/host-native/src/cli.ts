@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BoxMode } from './box/client.js';
+import { runAdminCli, runConfigCli, runDoctorCli } from './cli-commands.js';
 import { createHostServer } from './server/app.js';
 import {
   buildLegacyMigrationPreview,
@@ -14,6 +16,7 @@ import {
 import { newToken } from './util/ids.js';
 
 function parseArgs(argv: string[]) {
+  const envAdminPassword = process.env.ROKBOT_ADMIN_PASSWORD;
   const opts: {
     port: number;
     host: string;
@@ -33,8 +36,8 @@ function parseArgs(argv: string[]) {
     host: process.env.HOST ?? '127.0.0.1',
     dataDir: process.env.ROKBOT_DATA_DIR ?? './.data',
     webDistDir: process.env.ROKBOT_WEB_DIST,
-    adminPassword: process.env.ROKBOT_ADMIN_PASSWORD,
-    autoInit: true,
+    adminPassword: envAdminPassword,
+    autoInit: Boolean(envAdminPassword && envAdminPassword.length > 0),
     demo: process.env.ROKBOT_DEMO_LLM !== '0',
   };
 
@@ -44,8 +47,10 @@ function parseArgs(argv: string[]) {
     else if (a === '--host' && argv[i + 1]) opts.host = argv[++i]!;
     else if (a === '--data' && argv[i + 1]) opts.dataDir = argv[++i]!;
     else if (a === '--web-dist' && argv[i + 1]) opts.webDistDir = argv[++i]!;
-    else if (a === '--admin-password' && argv[i + 1]) opts.adminPassword = argv[++i]!;
-    else if (a === '--box-mode' && argv[i + 1]) {
+    else if (a === '--admin-password' && argv[i + 1]) {
+      opts.adminPassword = argv[++i]!;
+      opts.autoInit = true;
+    } else if (a === '--box-mode' && argv[i + 1]) {
       const m = argv[++i]!.trim().toLowerCase();
       if (m === 'remote' || m === 'host' || m === 'none') opts.boxMode = m;
     } else if (a === '--host-box-workspace' && argv[i + 1]) {
@@ -62,11 +67,28 @@ function parseArgs(argv: string[]) {
       opts.hostBoxGuiEnabled = g !== 'off' && g !== 'false' && g !== '0';
     } else if (a === '--host-box-vnc-url' && argv[i + 1]) {
       opts.hostBoxVncUrl = argv[++i]!;
-    } else if (a === '--no-auto-init') opts.autoInit = false;
+    } else if (a === '--auto-init') opts.autoInit = true;
+    else if (a === '--no-auto-init') opts.autoInit = false;
     else if (a === '--demo') opts.demo = true;
     else if (a === '--help' || a === '-h') {
       console.log(
-        'Usage: rokbot-host [--port 18990] [--host 127.0.0.1] [--data ./.data] [--web-dist <dir>] [--admin-password <pw>] [--box-mode remote|host|none] [--host-box-workspace <dir>] [--host-box-roots <paths>] [--host-box-full-fs] [--host-box-gui auto|on|off] [--host-box-vnc-url <url>] [--no-auto-init]',
+        [
+          'Usage: rokbot-host [subcommand] [options]',
+          '',
+          'Subcommands:',
+          '  admin <status|setup|reset|setup-token>  Manage admin account offline',
+          '  config <show|model|box|network>         Inspect or update Host configuration',
+          '  doctor [--data <dir>] [--json]          Run Host health diagnostics',
+          '  migrate-legacy                          Import data from a legacy Host',
+          '',
+          'Server options:',
+          '  --port 18990 --host 127.0.0.1 --data ./.data --web-dist <dir>',
+          '  --admin-password <pw>   Explicitly auto-init admin on first run',
+          '  --auto-init             Auto-generate admin password on first run',
+          '  --no-auto-init          Wait for WebUI or CLI setup (default)',
+          '  --box-mode remote|host|none --host-box-workspace <dir> --host-box-roots <paths>',
+          '  --host-box-full-fs --host-box-gui auto|on|off --host-box-vnc-url <url> --demo',
+        ].join('\n'),
       );
       process.exit(0);
     }
@@ -198,11 +220,26 @@ async function runMigrateLegacyCli(argv: string[]) {
 }
 
 async function main() {
-  if (process.argv[2] === 'migrate-legacy') {
+  const cmd = process.argv[2];
+  if (cmd === 'migrate-legacy') {
     await runMigrateLegacyCli(process.argv.slice(3));
     return;
   }
+  if (cmd === 'admin') {
+    await runAdminCli(process.argv.slice(3));
+    return;
+  }
+  if (cmd === 'config') {
+    await runConfigCli(process.argv.slice(3));
+    return;
+  }
+  if (cmd === 'doctor') {
+    await runDoctorCli(process.argv.slice(3));
+    return;
+  }
   const opts = parseArgs(process.argv.slice(2));
+  let serverRef: ReturnType<typeof createHostServer> | null = null;
+  let restartingForUpdate = false;
   const server = createHostServer({
     port: opts.port,
     host: opts.host,
@@ -215,7 +252,35 @@ async function main() {
     hostBoxGuiEnabled: opts.hostBoxGuiEnabled,
     hostBoxVncUrl: opts.hostBoxVncUrl,
     forceDemoLlm: opts.demo && !process.env.ROKBOT_DEMO_LLM ? undefined : opts.demo,
+    onHostUpdatedRestart: (info) => {
+      if (restartingForUpdate) return;
+      restartingForUpdate = true;
+      console.log(`[rokbot-host] Seamless self-update applied (v${info.previousVersion ?? '?'} -> v${info.version}), restarting…`);
+      void (async () => {
+        try {
+          await serverRef?.stop();
+        } catch {
+          // ensure handoff continues
+        }
+        const supervised = Boolean(process.env.INVOCATION_ID || process.env.ROKBOT_SUPERVISED === '1' || process.pid === 1);
+        if (!supervised) {
+          try {
+            const child = spawn(process.execPath, process.argv.slice(1), {
+              detached: true,
+              stdio: 'inherit',
+              cwd: process.cwd(),
+              env: { ...process.env, ROKBOT_HANDOFF_WAIT_PID: String(process.pid) },
+            });
+            child.unref();
+          } catch (err) {
+            console.error('[rokbot-host] Failed to spawn updated Host process:', err);
+          }
+        }
+        process.exit(0);
+      })();
+    },
   });
+  serverRef = server;
 
   if (opts.autoInit && !server.auth.isInitialized()) {
     const pw = opts.adminPassword || newToken().slice(0, 16);
@@ -253,6 +318,17 @@ async function main() {
   }
   if (adminUser) {
     console.log(`[rokbot-host] Account sign-in ready for @${adminUser.username}`);
+  } else {
+    const setupToken = server.auth.getOrCreateSetupToken();
+    console.log('');
+    console.log('============================================================');
+    console.log('  RokBot Host First-Run Setup Required');
+    console.log(`  Setup Token:  ${setupToken}`);
+    console.log(`  WebUI Setup:  ${publicUrl}/admin/#/setup?token=${setupToken}`);
+    console.log(`  Remote Admin: ${publicUrl}/admin/ (setup token required)`);
+    console.log('  CLI Setup:    rokbot admin  |  rokbot config');
+    console.log('============================================================');
+    console.log('');
   }
 
   const shutdown = async () => {

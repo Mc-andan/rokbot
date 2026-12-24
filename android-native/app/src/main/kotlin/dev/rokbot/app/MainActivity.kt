@@ -1549,7 +1549,8 @@ private fun RokBotNavHost(
                 AppUpdateScreen(
                     onBack = buttonOrSystemBack,
                     startDownload = startDownload,
-                    autoInstall = autoInstall
+                    autoInstall = autoInstall,
+                    repository = repository
                 )
             }
         }

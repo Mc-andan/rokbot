@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, RotateCcw, Shield, X } from 'lucide-react';
 import type { FormTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
@@ -896,19 +897,15 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     className="w-full p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)]"
                   />
                 ) : field.type === 'select' ? (
-                  <select
-                    required={field.required}
+                  <RokBotSelect
                     value={String(values[field.id] ?? '')}
-                    onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
-                    className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)]"
-                  >
-                    <option value="">{bi('请选择', 'Select…', lang)}</option>
-                    {(field.options ?? []).map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder={bi('请选择', 'Select…', lang)}
+                    options={[
+                      { value: '', label: bi('请选择', 'Select…', lang) },
+                      ...(field.options ?? []).map((o) => ({ value: o.value, label: o.label })),
+                    ]}
+                    onChange={(val) => setValues((v) => ({ ...v, [field.id]: val }))}
+                  />
                 ) : field.type === 'multi-select' ? (
                   <div className="flex flex-wrap gap-1.5">
                     {(field.options ?? []).map((o) => {

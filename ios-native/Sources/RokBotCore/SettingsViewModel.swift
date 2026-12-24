@@ -7,6 +7,224 @@ public struct UsageHourlyPoint: Sendable, Identifiable, Equatable {
     public var outputTokens: Double
 }
 
+public struct UsageSeriesRow: Sendable, Identifiable, Equatable {
+    public var id: String { key }
+    public var key: String
+    public var label: String
+    public var totalTokens: Int64
+    public var totalCostUsd: Double
+    public var totalRequests: Int64
+}
+
+public struct UsageBucketPoint: Sendable, Identifiable, Equatable {
+    public var id: String
+    public var label: String
+    public var totalTokens: Int64
+    public var totalCostUsd: Double
+    public var totalRequests: Int64
+    public var byModel: [String: Int64]
+    public var byKind: [String: Int64]
+}
+
+public struct UsageAgentRow: Sendable, Identifiable, Equatable {
+    public var id: String { agentId }
+    public var agentId: String
+    public var agentName: String
+    public var tokens: Int64
+    public var costUsd: Double
+    public var requests: Int64
+}
+
+public struct UsageReportState: Sendable, Equatable {
+    public var tokens: Int64 = 0
+    public var inputTokens: Int64 = 0
+    public var outputTokens: Int64 = 0
+    public var costUsd: Double = 0
+    public var requests: Int64 = 0
+    public var prevTokens: Int64?
+    public var prevCostUsd: Double?
+    public var prevRequests: Int64?
+    public var scopeUsed: String = "self"
+    public var canViewAllUsers: Bool = false
+    public var usedLegacyFallback: Bool = false
+    public var models: [UsageSeriesRow] = []
+    public var kinds: [UsageSeriesRow] = []
+    public var buckets: [UsageBucketPoint] = []
+    public var agents: [UsageAgentRow] = []
+
+    public init() {}
+
+    public func toCSV() -> String {
+        var out = "bucket,tokens,cost_usd,requests\n"
+        for b in buckets {
+            let escaped = b.label.replacingOccurrences(of: "\"", with: "\"\"")
+            out += "\"\(escaped)\",\(b.totalTokens),\(String(format: "%.6f", b.totalCostUsd)),\(b.totalRequests)\n"
+        }
+        return out
+    }
+}
+
+public enum UsageReportParser {
+    public static func parse(_ root: JSONValue, requestedScope: String, usedLegacyFallback: Bool) -> UsageReportState {
+        let summaryObj = root["totals"]?.object ?? root["summary"]?.object ?? root.object ?? [:]
+        let prevObj = root["previousTotals"]?.object ?? root["previousSummary"]?.object ?? root["previous"]?.object
+        let dimsObj = root["dimensions"]?.object
+
+        let inputTokens = int64Of(summaryObj, keys: ["inputTokens", "input"]) ?? 0
+        let outputTokens = int64Of(summaryObj, keys: ["outputTokens", "output"]) ?? 0
+        let tokens = int64Of(summaryObj, keys: ["totalTokens", "total", "tokens"]) ?? (inputTokens + outputTokens)
+        let costUsd = doubleOf(summaryObj, keys: ["costUsd", "totalCostUsd", "cost"]) ?? 0
+        let requests = int64Of(summaryObj, keys: ["requests", "requestCount", "count"]) ?? 0
+
+        let models = parseSeries(dimsObj?["model"] ?? root["byModel"] ?? root["models"] ?? root["series"], defaultLabel: "model")
+        let kinds = parseSeries(dimsObj?["kind"] ?? root["byKind"] ?? root["byType"] ?? root["categories"], defaultLabel: "chat")
+        let buckets = parseBuckets(root["buckets"] ?? root["daily"] ?? root["points"])
+        let agents = parseAgents(dimsObj?["agent"] ?? root["byAgent"] ?? root["agents"])
+
+        var state = UsageReportState()
+        state.tokens = tokens
+        state.inputTokens = inputTokens
+        state.outputTokens = outputTokens
+        state.costUsd = costUsd
+        state.requests = requests
+        state.prevTokens = prevObj.flatMap { int64Of($0, keys: ["totalTokens", "total", "tokens"]) }
+        state.prevCostUsd = prevObj.flatMap { doubleOf($0, keys: ["costUsd", "totalCostUsd", "cost"]) }
+        state.prevRequests = prevObj.flatMap { int64Of($0, keys: ["requests", "requestCount", "count"]) }
+        state.scopeUsed = root["scope"]?.text ?? requestedScope
+        state.canViewAllUsers = root["canViewAllUsers"]?.bool ?? false
+        state.usedLegacyFallback = usedLegacyFallback
+        state.models = models
+        state.kinds = kinds
+        state.buckets = buckets
+        state.agents = agents
+        return state
+    }
+
+    private static func parseSeries(_ val: JSONValue?, defaultLabel: String) -> [UsageSeriesRow] {
+        guard let val else { return [] }
+        if let arr = val.array {
+            return arr.compactMap { item -> UsageSeriesRow? in
+                guard let obj = item.object else { return nil }
+                let key = stringOf(obj, keys: ["key", "id", "model", "kind", "name"]) ?? defaultLabel
+                let label = stringOf(obj, keys: ["label", "name", "model", "kind", "key"]) ?? key
+                return UsageSeriesRow(
+                    key: key,
+                    label: label,
+                    totalTokens: int64Of(obj, keys: ["totalTokens", "total", "tokens"]) ?? 0,
+                    totalCostUsd: doubleOf(obj, keys: ["costUsd", "totalCostUsd", "cost"]) ?? 0,
+                    totalRequests: int64Of(obj, keys: ["requests", "requestCount", "count"]) ?? 0
+                )
+            }.sorted { $0.totalTokens > $1.totalTokens }
+        }
+        if let dict = val.object {
+            return dict.compactMap { k, v -> UsageSeriesRow? in
+                if let obj = v.object {
+                    return UsageSeriesRow(
+                        key: k,
+                        label: stringOf(obj, keys: ["label", "name"]) ?? k,
+                        totalTokens: int64Of(obj, keys: ["totalTokens", "total", "tokens"]) ?? 0,
+                        totalCostUsd: doubleOf(obj, keys: ["costUsd", "totalCostUsd", "cost"]) ?? 0,
+                        totalRequests: int64Of(obj, keys: ["requests", "requestCount", "count"]) ?? 0
+                    )
+                }
+                if let d = v.double {
+                    return UsageSeriesRow(key: k, label: k, totalTokens: Int64(d), totalCostUsd: 0, totalRequests: 0)
+                }
+                return nil
+            }.sorted { $0.totalTokens > $1.totalTokens }
+        }
+        return []
+    }
+
+    private static func parseBuckets(_ val: JSONValue?) -> [UsageBucketPoint] {
+        guard let arr = val?.array else { return [] }
+        return arr.enumerated().compactMap { idx, item -> UsageBucketPoint? in
+            guard let obj = item.object else { return nil }
+            let label = stringOf(obj, keys: ["label", "date", "start", "bucket", "day", "hour"]) ?? "\(idx)"
+            let byModel = parseCountMap(obj["byModel"] ?? obj["models"])
+            let byKind = parseCountMap(obj["byKind"] ?? obj["kinds"] ?? obj["byType"])
+            let totalTokens = int64Of(obj, keys: ["totalTokens", "total", "tokens"]) ?? byModel.values.reduce(0, +)
+            return UsageBucketPoint(
+                id: "\(idx)-\(label)",
+                label: label,
+                totalTokens: totalTokens,
+                totalCostUsd: doubleOf(obj, keys: ["costUsd", "totalCostUsd", "cost"]) ?? 0,
+                totalRequests: int64Of(obj, keys: ["requests", "requestCount", "count"]) ?? 0,
+                byModel: byModel,
+                byKind: byKind
+            )
+        }
+    }
+
+    private static func parseAgents(_ val: JSONValue?) -> [UsageAgentRow] {
+        guard let arr = val?.array else { return [] }
+        return arr.compactMap { item -> UsageAgentRow? in
+            guard let obj = item.object else { return nil }
+            let id = stringOf(obj, keys: ["agentId", "id", "key"]) ?? ""
+            let name = stringOf(obj, keys: ["agentName", "label", "name", "displayName", "key"]) ?? id
+            return UsageAgentRow(
+                agentId: id,
+                agentName: name,
+                tokens: int64Of(obj, keys: ["totalTokens", "total", "tokens"]) ?? 0,
+                costUsd: doubleOf(obj, keys: ["costUsd", "totalCostUsd", "cost"]) ?? 0,
+                requests: int64Of(obj, keys: ["requests", "requestCount", "count"]) ?? 0
+            )
+        }.sorted { $0.tokens > $1.tokens }
+    }
+
+    private static func parseCountMap(_ val: JSONValue?) -> [String: Int64] {
+        guard let val else { return [:] }
+        var out: [String: Int64] = [:]
+        if let arr = val.array {
+            for item in arr {
+                guard let obj = item.object,
+                      let key = stringOf(obj, keys: ["model", "key", "kind", "label", "name"]),
+                      let count = int64Of(obj, keys: ["totalTokens", "total", "tokens", "count"]),
+                      count > 0 else { continue }
+                out[key] = count
+            }
+            return out
+        }
+        if let dict = val.object {
+            for (k, v) in dict {
+                let count: Int64
+                if let obj = v.object {
+                    count = int64Of(obj, keys: ["totalTokens", "total", "tokens", "count"]) ?? 0
+                } else if let d = v.double {
+                    count = Int64(d)
+                } else {
+                    count = 0
+                }
+                if count > 0 { out[k] = count }
+            }
+        }
+        return out
+    }
+
+    private static func stringOf(_ obj: [String: JSONValue], keys: [String]) -> String? {
+        for k in keys {
+            if let t = obj[k]?.text, !t.isEmpty { return t }
+        }
+        return nil
+    }
+
+    private static func int64Of(_ obj: [String: JSONValue], keys: [String]) -> Int64? {
+        for k in keys {
+            if let i = obj[k]?.int { return Int64(i) }
+            if let d = obj[k]?.double { return Int64(d) }
+        }
+        return nil
+    }
+
+    private static func doubleOf(_ obj: [String: JSONValue], keys: [String]) -> Double? {
+        for k in keys {
+            if let d = obj[k]?.double { return d }
+            if let i = obj[k]?.int { return Double(i) }
+        }
+        return nil
+    }
+}
+
 @MainActor
 @Observable
 public final class SettingsViewModel {
@@ -25,6 +243,7 @@ public final class SettingsViewModel {
     public private(set) var modelConfig: JSONValue?
     public private(set) var usageSummary: JSONValue?
     public private(set) var usagePoints: [UsageHourlyPoint] = []
+    public private(set) var usageReport: UsageReportState?
     public private(set) var computers: [JSONValue] = []
     public private(set) var pluginsByMachine: [JSONValue] = []
     public private(set) var marketplaceItems: [JSONValue] = []
@@ -221,6 +440,23 @@ public final class SettingsViewModel {
             }
         }
         usagePoints = pts
+        if let resp {
+            usageReport = UsageReportParser.parse(resp, requestedScope: "self", usedLegacyFallback: true)
+        }
+    }
+
+    public func fetchUsageReport(range: String, scope: String, agentId: String? = nil) async throws -> UsageReportState {
+        do {
+            let json = try await http.getUsageReport(range: range, scope: scope, agentId: agentId)
+            let parsed = UsageReportParser.parse(json, requestedScope: scope, usedLegacyFallback: false)
+            usageReport = parsed
+            return parsed
+        } catch let err as RokBotError where err.statusCode == 404 {
+            let legacy = try await http.getUsage(period: range)
+            let parsed = UsageReportParser.parse(legacy, requestedScope: scope, usedLegacyFallback: true)
+            usageReport = parsed
+            return parsed
+        }
     }
 
     public func loadModels(adminPassword: String? = nil) async throws {

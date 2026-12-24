@@ -183,7 +183,7 @@ describe('Round 14: Free Model Presets, Webhooks, Admin UI & Performance', () =>
     };
     expect(qc2.defaultRouteChanged).toBe(true);
     expect(qc2.config.defaultRoute.profileId).toBe(qc2.profileId);
-    expect(qc2.config.profiles.some((p) => p.model === 'qwen2.5:7b')).toBe(true);
+    expect(qc2.config.profiles.some((p) => p.model === 'qwen2.5:14b')).toBe(true);
     expect(qc2.config.profiles.some((p) => p.model === 'llama3.2')).toBe(true);
   });
 

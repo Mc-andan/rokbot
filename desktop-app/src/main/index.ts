@@ -715,6 +715,8 @@ async function main(): Promise<void> {
       'notifications-read',
       'voice-call-nudge',
       'app-update',
+      'desktop-update-command',
+      'host-updating',
     ],
     onConnectionChange: (state) => {
       if (state.stream === 'events') {
@@ -784,6 +786,14 @@ async function main(): Promise<void> {
         }
       } else if (stream === 'events' && event.channel === 'app-update') {
         void updater.checkForUpdates().catch(() => undefined);
+      } else if (stream === 'events' && event.channel === 'desktop-update-command') {
+        const p = (event.payload ?? {}) as Record<string, unknown>;
+        if (!p.computerId || p.computerId === clientDeviceId) {
+          void handleRemoteDesktopUpdateCommand(p);
+        }
+      } else if (stream === 'events' && event.channel === 'host-updating') {
+        // Seamless Host self-update restart window (~15s); let SSE reconnect cleanly without noisy error toast.
+        syncTrayStatus();
       }
       if (stream === 'events' && event.channel === 'host-settings' && event.payload && typeof event.payload === 'object') {
         const payload = event.payload as { localToolPermission?: unknown; fields?: unknown };
@@ -792,10 +802,9 @@ async function main(): Promise<void> {
             void localPermissions
               .setPermission(mode)
               .then(async () => {
-                if (mode === 'never') {
-                  cuaRelayRef?.stop();
-                } else if (await credentialStore.getActiveAccount()) {
+                if (await credentialStore.getActiveAccount()) {
                   void cuaRelayRef?.registerNow().catch(() => undefined);
+                  cuaRelayRef?.refreshLegacyCatalog();
                   cuaRelayRef?.start();
                 }
               })
@@ -881,6 +890,7 @@ async function main(): Promise<void> {
     onStateChange: (info) => {
       broadcastToAllRenderers(IPC.APP_UPDATE_STATE_CHANGED, info);
       syncTrayStatus();
+      forwardRemoteUpdateProgressRef?.(info);
     },
   });
   updaterRef = updater;
@@ -1030,12 +1040,111 @@ async function main(): Promise<void> {
   });
   cuaDriverRef = cuaDriver;
 
+  const reportRemoteUpdateStatus = async (patch: {
+    state: string;
+    progress?: number;
+    latestVersion?: string | null;
+    error?: string | null;
+    commandId?: string | null;
+  }) => {
+    try {
+      await hostBridge.request({
+        method: 'POST',
+        path: `/local/updates/computers/${encodeURIComponent(clientDeviceId)}/status`,
+        body: {
+          ...patch,
+          appVersion: app.getVersion(),
+        },
+      });
+    } catch {
+      // ignore transient errors during update / host restart
+    }
+  };
+
+  let forwardRemoteUpdateProgressRef: ((info: import('../shared/desktop-bridge.js').DesktopUpdateInfo) => void) | null = null;
+  let remoteUpdateInFlightId: string | null = null;
+  const handledRemoteUpdateIds = new Set<string>();
+  const handleRemoteDesktopUpdateCommand = async (cmd: Record<string, unknown>) => {
+    const cmdId = typeof cmd.commandId === 'string' && cmd.commandId.trim() ? cmd.commandId.trim() : `cmd-${Date.now()}`;
+    if (handledRemoteUpdateIds.has(cmdId) || remoteUpdateInFlightId === cmdId) return;
+    handledRemoteUpdateIds.add(cmdId);
+    remoteUpdateInFlightId = cmdId;
+    try {
+      await reportRemoteUpdateStatus({ state: 'checking', progress: 5, commandId: cmdId });
+      const checkRes = await updater.checkForUpdates();
+      if (!checkRes.available || !checkRes.latestVersion || checkRes.latestVersion === app.getVersion()) {
+        await reportRemoteUpdateStatus({
+          state: 'up_to_date',
+          progress: 100,
+          latestVersion: checkRes.latestVersion ?? app.getVersion(),
+          commandId: cmdId,
+        });
+        return;
+      }
+      await reportRemoteUpdateStatus({
+        state: 'downloading',
+        progress: 10,
+        latestVersion: checkRes.latestVersion,
+        commandId: cmdId,
+      });
+      await updater.downloadUpdate({ autoInstall: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await reportRemoteUpdateStatus({
+        state: 'error',
+        progress: 0,
+        error: msg,
+        commandId: cmdId,
+      });
+    } finally {
+      if (remoteUpdateInFlightId === cmdId) remoteUpdateInFlightId = null;
+    }
+  };
+
+  let lastReportedUpdaterState = '';
+  let lastReportedUpdaterPct = -1;
+  forwardRemoteUpdateProgressRef = (info: import('../shared/desktop-bridge.js').DesktopUpdateInfo) => {
+    if (!remoteUpdateInFlightId) return;
+    const pct = Math.round(info.progressPercent ?? 0);
+    const mapped = info.status === 'installing' ? 'restarting' : (info.status ?? 'idle');
+    if (mapped !== lastReportedUpdaterState || Math.abs(pct - lastReportedUpdaterPct) >= 10) {
+      lastReportedUpdaterState = mapped;
+      lastReportedUpdaterPct = pct;
+      void reportRemoteUpdateStatus({
+        state: mapped,
+        progress: pct,
+        latestVersion: info.latestVersion ?? null,
+        error: info.error ?? null,
+        commandId: remoteUpdateInFlightId,
+      });
+    }
+  };
+
   const cuaRelay = new CuaHostRelay({
     driver: cuaDriver,
     hostBridge,
     store: credentialStore,
     machineId: clientDeviceId,
     permissionStore: localPermissions,
+    userDataDir,
+    onUnauthorized: (accountId) => {
+      latestHostStreamOpen = false;
+      broadcastToAllRenderers(IPC.HOST_AUTH_INVALID, accountId);
+      syncTrayStatus();
+    },
+    getDesktopMeta: () => {
+      const st = updater.getState();
+      return {
+        appVersion: app.getVersion(),
+        updateChannel: 'update',
+        updateState: st.status === 'idle' ? 'idle' : st.status,
+        updateProgress: Math.round(st.progressPercent ?? 0),
+        latestVersion: st.latestVersion ?? undefined,
+      };
+    },
+    onRemoteUpdateCommand: (cmd) => {
+      void handleRemoteDesktopUpdateCommand(cmd);
+    },
   });
   cuaRelayRef = cuaRelay;
 
@@ -1751,10 +1860,7 @@ async function main(): Promise<void> {
         await tailcat.syncAccount(account).catch(() => undefined);
         resetAccountTrayState();
         broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
-        if ((await localPermissions.getPermission()) !== 'never') {
-          void cuaRelay.registerNow().catch(() => undefined);
-          cuaRelay.start();
-        }
+        cuaRelay.reconnect();
         void agyRemoteService.start().catch(() => undefined);
         return { ok: true, value: account };
       } catch (err) {
@@ -1772,10 +1878,7 @@ async function main(): Promise<void> {
       resetAccountTrayState();
       hostBridge.restartStreams();
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
-      if ((await localPermissions.getPermission()) !== 'never') {
-        void cuaRelay.registerNow().catch(() => undefined);
-        cuaRelay.start();
-      }
+      cuaRelay.reconnect();
       agyRemoteService.reconnect();
       return account;
     },
@@ -1794,6 +1897,7 @@ async function main(): Promise<void> {
         cuaRelay.stop();
         void agyRemoteService.stop().catch(() => undefined);
       } else {
+        cuaRelay.reconnect();
         agyRemoteService.reconnect();
       }
     },
@@ -2170,14 +2274,17 @@ async function main(): Promise<void> {
     IPC_ARG_SCHEMAS[IPC.LOCAL_TOOL_SET_PERMISSION],
     async (_event, mode) => {
       const next = await localPermissions.setPermission(mode);
-      if (next === 'never') {
-        cuaRelay.stop();
-      } else if (await credentialStore.getActiveAccount()) {
+      const activeAccount = await credentialStore.getActiveAccount();
+      if (activeAccount) {
         void cuaRelay.registerNow().catch(() => undefined);
+        cuaRelay.refreshLegacyCatalog();
         cuaRelay.start();
       }
       void hostBridge
-        .rpc('setHostSettings', { localToolPermission: next, localToolPermissionMachineId: clientDeviceId })
+        .rpc('setHostSettings', {
+          localToolPermission: next,
+          localToolPermissionMachineId: cuaRelay.getEffectiveMachineId(activeAccount),
+        })
         .catch(() => undefined);
       return next;
     },
@@ -2222,6 +2329,7 @@ async function main(): Promise<void> {
   secureIpc.handleValidated(IPC.CUA_SET_ENABLED, IPC_ARG_SCHEMAS[IPC.CUA_SET_ENABLED], async (_event, enabled) => {
     const snap = await cuaDriver.setEnabled(enabled);
     void cuaRelay.registerNow().catch(() => undefined);
+    cuaRelay.refreshLegacyCatalog();
     return snap;
   });
   secureIpc.handle(IPC.CUA_DISPLAYS, () => cuaDriver.getDisplays());
@@ -2314,12 +2422,14 @@ async function main(): Promise<void> {
         await tailcat.syncAccount(active).catch(() => undefined);
       }
       hostBridge.restartStreams();
+      cuaRelay.reconnect();
       return tailcat.getStatus() ?? next;
     },
   );
 
   tailcat.setOnReady(() => {
     hostBridge.restartStreams();
+    cuaRelay.reconnect();
     agyRemoteService.reconnect();
   });
 
@@ -2691,9 +2801,9 @@ async function main(): Promise<void> {
   const handlePowerWake = () => {
     broadcastToAllRenderers(IPC.POWER_RESUME);
     hostBridge.restartStreams();
-    void credentialStore.getActiveAccount().then(async (acc) => {
-      if (acc && (await localPermissions.getPermission()) !== 'never') {
-        void cuaRelay.registerNow().catch(() => undefined);
+    void credentialStore.getActiveAccount().then((acc) => {
+      if (acc) {
+        cuaRelay.reconnect();
       }
     });
   };

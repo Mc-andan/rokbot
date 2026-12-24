@@ -161,7 +161,8 @@ describe('Real Magpie / sub2api OAuth parity (r75)', () => {
     expect(codexTest.ok).toBe(true);
     const codexReq = recorded.find((r) => r.url === 'https://chatgpt.com/backend-api/codex/responses')!;
     expect(codexReq.headers.originator).toBe('codex_cli_rs');
-    expect(codexReq.headers['openai-beta']).toBe('responses=experimental');
+    // Per yetone/magpie codex_request.go, OpenAI-Beta is omitted on HTTP requests
+    expect(codexReq.headers['openai-beta']).toBeUndefined();
     expect(codexReq.headers['chatgpt-account-id']).toBe('acct-chatgpt-99');
     const codexBody = JSON.parse(codexReq.body) as Record<string, unknown>;
     expect(codexBody.store).toBe(false);

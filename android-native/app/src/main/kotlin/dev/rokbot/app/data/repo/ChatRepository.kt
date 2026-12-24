@@ -112,6 +112,7 @@ data class HomeUiState(
     val playNotificationSound: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val botColorInChat: Boolean = false,
+    val streamingReplies: Boolean = false,
     val avatarStyle: String = BotAvatarStyle.defaultStyle.id,
     val listArrangement: String = "official",
     val unreadFilter: String = "all", // "all" | "unread" | "attention"
@@ -308,6 +309,7 @@ class ChatRepository(
         val playSound = Storage.getStringPref(context, "play_notification_sound", "1") != "0"
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
         val botColorInChat = Storage.getStringPref(context, "bot_color_in_chat", "0") == "1"
+        val streamingReplies = Storage.getStringPref(context, "streaming_replies", "0") == "1"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         val isPaired = Storage.isPaired(context)
@@ -358,6 +360,7 @@ class ChatRepository(
             playNotificationSound = playSound,
             hapticsEnabled = haptics,
             botColorInChat = botColorInChat,
+            streamingReplies = streamingReplies,
             avatarStyle = avatarStyle,
             listArrangement = listArrangement,
             sectionCollapsed = initialCollapsed,
@@ -374,6 +377,7 @@ class ChatRepository(
         val playSound = Storage.getStringPref(context, "play_notification_sound", "1") != "0"
         val haptics = Storage.getStringPref(context, "haptics_enabled", "1") != "0"
         val botColorInChat = Storage.getStringPref(context, "bot_color_in_chat", "0") == "1"
+        val streamingReplies = Storage.getStringPref(context, "streaming_replies", "0") == "1"
         val avatarStyle = RokBotAvatarManager.getStyle(context) ?: BotAvatarStyle.defaultStyle.id
         val listArrangement = normalizeListArrangement(Storage.getStringPref(context, "listArrangement", "official"))
         _homeState.update {
@@ -384,6 +388,7 @@ class ChatRepository(
                 playNotificationSound = playSound,
                 hapticsEnabled = haptics,
                 botColorInChat = botColorInChat,
+                streamingReplies = streamingReplies,
                 avatarStyle = avatarStyle,
                 listArrangement = listArrangement
             )
@@ -401,6 +406,27 @@ class ChatRepository(
     fun setBotColorInChat(enabled: Boolean) {
         Storage.setStringPref(context, "bot_color_in_chat", if (enabled) "1" else "0")
         _homeState.update { it.copy(botColorInChat = enabled) }
+    }
+
+    fun setStreamingReplies(enabled: Boolean) {
+        Storage.setStringPref(context, "streaming_replies", if (enabled) "1" else "0")
+        _homeState.update {
+            it.copy(
+                streamingReplies = enabled,
+                hostSettings = it.hostSettings.copy(streamingReplies = enabled)
+            )
+        }
+        scope.launch {
+            runCatching {
+                val updated = api.setHostSettings(buildJsonObject { put("streamingReplies", enabled) })
+                _homeState.update {
+                    it.copy(
+                        hostSettings = reconcileHostSettingsNotifications(updated, localNotificationOverride(currentHostId)),
+                        streamingReplies = updated.streamingReplies
+                    )
+                }
+            }
+        }
     }
 
     fun setPlayNotificationSound(enabled: Boolean) {
@@ -981,6 +1007,7 @@ class ChatRepository(
                         needsModel = status?.needsModel ?: it.needsModel,
                         agents = cleanedAgents,
                         hostSettings = reconcileHostSettingsNotifications(settings, localNotificationOverride(currentHostId)),
+                        streamingReplies = settings.streamingReplies,
                         routeLabel = route ?: it.routeLabel,
                         mainAgentId = phase1MainId
                     )
@@ -4406,13 +4433,15 @@ class ChatRepository(
                     is HostEvent.HostSettingsChanged -> {
                         if (ev.fullSettings != null) {
                             val reconciled = reconcileHostSettingsNotifications(ev.fullSettings, localNotificationOverride(currentHostId))
-                            _homeState.update { it.copy(hostSettings = reconciled) }
+                            Storage.setStringPref(context, "streaming_replies", if (reconciled.streamingReplies) "1" else "0")
+                            _homeState.update { it.copy(hostSettings = reconciled, streamingReplies = reconciled.streamingReplies) }
                             scheduleHomeSnapshotSave()
                         } else {
                             scope.launch {
                                 runCatching { api.getHostSettings() }.getOrNull()?.let { s ->
                                     val reconciled = reconcileHostSettingsNotifications(s, localNotificationOverride(currentHostId))
-                                    _homeState.update { it.copy(hostSettings = reconciled) }
+                                    Storage.setStringPref(context, "streaming_replies", if (reconciled.streamingReplies) "1" else "0")
+                                    _homeState.update { it.copy(hostSettings = reconciled, streamingReplies = reconciled.streamingReplies) }
                                     scheduleHomeSnapshotSave()
                                 }
                             }

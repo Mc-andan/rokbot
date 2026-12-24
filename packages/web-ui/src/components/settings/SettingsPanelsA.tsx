@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
+import { RokBotDatePicker } from '@/components/common/RokBotDateTimePickers';
 import {
   Activity,
   Bell,
@@ -631,6 +634,33 @@ export const AccountSettingsPanel: React.FC = () => {
             />
           </div>
 
+          <div className="p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('开启流式回答', 'Streaming replies', lang)}
+              </div>
+              <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '关闭时等待 Bot 回复完成后一次性展示完整内容（默认关闭）',
+                  'When off, show each Bot reply only after it finishes generating (default off)',
+                  lang,
+                )}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-streaming-replies-switch"
+              checked={Boolean(
+                hostSettings.streamingReplies !== undefined
+                  ? hostSettings.streamingReplies
+                  : useUiStore.getState().streamingReplies,
+              )}
+              onChange={(checked) => {
+                useUiStore.getState().setStreamingReplies(checked);
+                void updateHostSettings({ streamingReplies: checked });
+              }}
+            />
+          </div>
+
           <div className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
@@ -812,23 +842,19 @@ export const AccountSettingsPanel: React.FC = () => {
                 }
               />
             </div>
-            <select
+            <RokBotSelect
+              size="sm"
               disabled={autoTz}
               value={hostSettings.userTimeZone || localTz}
-              onChange={(e) =>
+              options={Array.from(new Set([localTz, ...TIMEZONES])).map((tz) => ({ value: tz, label: tz }))}
+              onChange={(val) =>
                 void updateHostSettings({
                   userTimeZoneOverride: true,
-                  userTimeZone: e.target.value,
+                  userTimeZone: val,
                 })
               }
-              className="w-full h-8 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none disabled:opacity-50"
-            >
-              {Array.from(new Set([localTz, ...TIMEZONES])).map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
+              className="w-full"
+            />
           </div>
 
           <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
@@ -838,25 +864,21 @@ export const AccountSettingsPanel: React.FC = () => {
                 {bi('在侧边栏以星标置顶标识默认主要助手', 'Starred primary Bot in sidebar', lang)}
               </div>
             </div>
-            <select
-              data-testid="settings-main-agent-select"
+            <RokBotSelect
+              size="sm"
+              testId="settings-main-agent-select"
               value={mainBotId}
-              onChange={(e) => {
-                const nextId = e.target.value || null;
+              options={[
+                { value: '', label: bi('无默认主要 Bot', 'None', lang) },
+                ...agents.filter((a) => !a.isGroup).map((a) => ({ value: a.id, label: a.name })),
+              ]}
+              onChange={(val) => {
+                const nextId = val || null;
                 setMainBotId(nextId ?? '');
                 void api.setMainAgent(nextId).then(() => refreshHostContext());
               }}
-              className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none max-w-[180px]"
-            >
-              <option value="">{bi('无默认主要 Bot', 'None', lang)}</option>
-              {agents
-                .filter((a) => !a.isGroup)
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-            </select>
+              className="max-w-[180px]"
+            />
           </div>
         </div>
       </section>
@@ -1211,12 +1233,10 @@ export const AccountSettingsPanel: React.FC = () => {
           </div>
           <label className="flex items-center justify-between gap-2 px-1 py-1 text-xs text-[var(--rok-text-secondary)] cursor-pointer select-none">
             <span>{bi('同时注销其他已登录设备', 'Revoke other signed-in devices', lang)}</span>
-            <input
-              type="checkbox"
-              data-testid="change-pw-revoke-others-toggle"
+            <RokBotCheckbox
+              testId="change-pw-revoke-others-toggle"
               checked={revokeOtherDevices}
-              onChange={(e) => setRevokeOtherDevices(e.target.checked)}
-              className="w-4 h-4 accent-[var(--rok-accent)] cursor-pointer"
+              onChange={(checked) => setRevokeOtherDevices(checked)}
             />
           </label>
           <div className="flex justify-end gap-2 pt-1">
@@ -2045,22 +2065,20 @@ export const ModelsSettingsPanel: React.FC = () => {
               {summaryProfiles.length}
             </span>
           </div>
-          <select
+          <RokBotSelect
             id="models-default-route-select"
-            data-testid="models-default-route-select"
-            aria-label={bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
+            testId="models-default-route-select"
+            size="pill"
+            ariaLabel={bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
             disabled={!canEditDefault || savingDefault}
             value={effectiveDefaultRoute?.profileId ?? ''}
-            onChange={(e) => selectDefaultProfile(e.target.value)}
-            className="h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none max-w-[230px] disabled:opacity-65"
-          >
-            <option value="">{bi('未指定', 'None', lang)}</option>
-            {summaryProfiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.model})
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: bi('未指定', 'None', lang) },
+              ...summaryProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
+            ]}
+            onChange={(val) => selectDefaultProfile(val)}
+            className="h-8 max-w-[230px]"
+          />
         </div>
 
         {summaryProfiles.length >= 5 && (
@@ -2274,25 +2292,22 @@ export const ModelsSettingsPanel: React.FC = () => {
                       <span className="block text-[12px] font-medium text-[var(--rok-text-secondary)]">
                         {bi(sc.zh, sc.en, lang)}
                       </span>
-                      <select
-                        data-testid={`scenario-route-${sc.key}`}
+                      <RokBotSelect
+                        size="sm"
+                        testId={`scenario-route-${sc.key}`}
                         value={cur}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        options={[
+                          { value: '', label: bi('沿用默认路由', 'Default route', lang) },
+                          ...config.profiles.map((p) => ({ value: p.id, label: p.name })),
+                        ]}
+                        onChange={(val) => {
                           const nextSc = { ...(config.scenarioRoutes ?? {}) };
                           if (!val) delete nextSc[sc.key];
                           else nextSc[sc.key] = { profileId: val, effort: 'default' };
                           void saveConfig({ ...config, scenarioRoutes: nextSc });
                         }}
-                        className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-                      >
-                        <option value="">{bi('沿用默认路由', 'Default route', lang)}</option>
-                        {config.profiles.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </select>
+                        className="w-full"
+                      />
                     </div>
                   );
                 })}
@@ -2396,20 +2411,18 @@ export const ModelsSettingsPanel: React.FC = () => {
                             </span>
                           </div>
                         </div>
-                        <select
-                          data-testid={`models-bot-route-select-${bot.id}`}
+                        <RokBotSelect
+                          size="pill"
+                          testId={`models-bot-route-select-${bot.id}`}
                           disabled={savingBotId === bot.id}
                           value={curPid}
-                          onChange={(e) => void handleSwitchBot(bot.id, e.target.value || null)}
-                          className="h-7 max-w-[165px] px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[11.5px] text-[var(--rok-text-primary)] outline-none"
-                        >
-                          <option value="">{bi('跟随 Host 默认', 'Host default', lang)}</option>
-                          {summaryProfiles.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name || p.model}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: '', label: bi('跟随 Host 默认', 'Host default', lang) },
+                            ...summaryProfiles.map((p) => ({ value: p.id, label: p.name || p.model })),
+                          ]}
+                          onChange={(val) => void handleSwitchBot(bot.id, val || null)}
+                          className="max-w-[165px] rounded-lg"
+                        />
                         {isCustom && (
                           <button
                             type="button"
@@ -2738,36 +2751,31 @@ export const UsageSettingsPanel: React.FC = () => {
       {/* Custom date picker */}
       {range === 'custom' && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <input
-            type="date"
+          <RokBotDatePicker
             value={customFrom}
-            onChange={(e) => setCustomFrom(e.target.value)}
-            className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)]"
+            onChange={(val) => setCustomFrom(val)}
           />
           <span className="text-[var(--rok-text-muted)]">—</span>
-          <input
-            type="date"
+          <RokBotDatePicker
             value={customTo}
-            onChange={(e) => setCustomTo(e.target.value)}
-            className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)]"
+            onChange={(val) => setCustomTo(val)}
           />
         </div>
       )}
 
       {/* 7-dimension filters */}
       <div className="flex flex-wrap items-center gap-1.5">
-        <select
-          data-testid="usage-agent-filter"
-          aria-label={bi('筛选 Bot', 'Filter Bot', lang)}
+        <RokBotSelect
+          size="pill"
+          testId="usage-agent-filter"
+          ariaLabel={bi('筛选 Bot', 'Filter Bot', lang)}
           value={usageFilterAgentId ?? ''}
-          onChange={(e) => setUsageFilterAgentId(e.target.value || null)}
-          className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
-        >
-          <option value="">{bi('全部 Bot', 'All Bots', lang)}</option>
-          {botList.map((b) => (
-            <option key={b.id} value={b.id}>{b.name}</option>
-          ))}
-        </select>
+          options={[
+            { value: '', label: bi('全部 Bot', 'All Bots', lang) },
+            ...botList.map((b) => ({ value: b.id, label: b.name })),
+          ]}
+          onChange={(val) => setUsageFilterAgentId(val || null)}
+        />
 
         {(
           [
@@ -2782,19 +2790,23 @@ export const UsageSettingsPanel: React.FC = () => {
           const opts = optionsMap[f.key] ?? [];
           if (opts.length === 0 && !filters[f.key]) return null;
           return (
-            <select
+            <RokBotSelect
               key={f.key}
+              size="pill"
+              testId={`usage-filter-${f.key}`}
+              ariaLabel={bi(`全部${f.zh}`, `All ${f.en}`, lang)}
               value={filters[f.key] ?? ''}
-              onChange={(e) => setFilters((prev) => ({ ...prev, [f.key]: e.target.value || undefined }))}
-              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11.5px] text-[var(--rok-text-primary)] outline-none cursor-pointer max-w-[160px]"
-            >
-              <option value="">{bi(`全部${f.zh}`, `All ${f.en}`, lang)}</option>
-              {opts.map((o) => (
-                <option key={o.key} value={o.key}>
-                  {f.key === 'kind' ? formatKindLabel(o.key, lang) : o.label || o.key} ({o.requests})
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: bi(`全部${f.zh}`, `All ${f.en}`, lang) },
+                ...opts.map((o) => ({
+                  value: o.key,
+                  label: `${f.key === 'kind' ? formatKindLabel(o.key, lang) : o.label || o.key} (${o.requests})`,
+                })),
+              ]}
+              onChange={(val) => setFilters((prev) => ({ ...prev, [f.key]: val || undefined }))}
+              menuMinWidth={210}
+              className="max-w-[180px]"
+            />
           );
         })}
       </div>
@@ -3007,19 +3019,21 @@ export const UsageSettingsPanel: React.FC = () => {
             ))}
           </div>
 
-          <select
+          <RokBotSelect
+            size="pill"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="h-7 px-2 rounded-[8px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[11px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
-          >
-            <option value="total">{bi('按 Token 排序', 'Sort: Tokens', lang)}</option>
-            <option value="requests">{bi('按请求数排序', 'Sort: Requests', lang)}</option>
-            <option value="cacheHitRate">{bi('按缓存命中排序', 'Sort: Cache Hit', lang)}</option>
-            <option value="avgDurationMs">{bi('按耗时排序', 'Sort: Latency', lang)}</option>
-            <option value="outputTokensPerSec">{bi('按速度排序', 'Sort: Speed', lang)}</option>
-            <option value="failureRate">{bi('按失败率排序', 'Sort: Failures', lang)}</option>
-            <option value="cost">{bi('按花费排序', 'Sort: Cost', lang)}</option>
-          </select>
+            options={[
+              { value: 'total', label: bi('按 Token 排序', 'Sort: Tokens', lang) },
+              { value: 'requests', label: bi('按请求数排序', 'Sort: Requests', lang) },
+              { value: 'cacheHitRate', label: bi('按缓存命中排序', 'Sort: Cache Hit', lang) },
+              { value: 'avgDurationMs', label: bi('按耗时排序', 'Sort: Latency', lang) },
+              { value: 'outputTokensPerSec', label: bi('按速度排序', 'Sort: Speed', lang) },
+              { value: 'failureRate', label: bi('按失败率排序', 'Sort: Failures', lang) },
+              { value: 'cost', label: bi('按花费排序', 'Sort: Cost', lang) },
+            ]}
+            onChange={(val) => setSortBy(val as typeof sortBy)}
+            className="rounded-[8px]"
+          />
         </div>
 
         {activeDimRows.length === 0 ? (
@@ -3321,19 +3335,20 @@ export const AppearanceSettingsPanel: React.FC = () => {
 
           <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
             <span className="text-[13.5px] font-medium">{bi('通知频率', 'Frequency', lang)}</span>
-            <select
+            <RokBotSelect
+              size="sm"
               value={frequency}
-              onChange={(e) => {
-                const f = e.target.value as 'every-reply' | 'task-complete';
+              options={[
+                { value: 'every-reply', label: bi('每条回复', 'Every reply', lang) },
+                { value: 'task-complete', label: bi('仅任务完成', 'Task complete only', lang) },
+              ]}
+              onChange={(val) => {
+                const f = val as 'every-reply' | 'task-complete';
                 setFrequency(f);
                 void api.updateNotificationSettings(f);
                 void bridge?.notify?.setPreferences?.({ frequency: f });
               }}
-              className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-            >
-              <option value="every-reply">{bi('每条回复', 'Every reply', lang)}</option>
-              <option value="task-complete">{bi('仅任务完成', 'Task complete only', lang)}</option>
-            </select>
+            />
           </div>
 
           {isDesktop && (

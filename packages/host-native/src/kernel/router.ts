@@ -1,15 +1,29 @@
 import type {
   EffortLevel,
   ModelCatalogSyncResult,
+  ModelModality,
+  ModelProfile,
   ModelProvider,
   ModelRoutingConfig,
   ModelRoute,
   ModelTestResult,
   ScenarioKey,
   ScenarioRoute,
+  SyncedModelEntry,
 } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
+import {
+  buildCodexOAuthHeaders,
+  classifyModelModality,
+  CODEX_CLIENT_VERSION,
+  countModelsByModality,
+  extractModelFamily,
+  inferModelContextWindow,
+  inferModelDisplayName,
+  mergeBuiltinMediaModels,
+  parseCodexModelsPayload,
+} from './model-catalog.js';
 import type { ModelOAuthManager } from './oauth-providers.js';
 import { DemoLlmProvider } from './providers/demo.js';
 import { createProvider } from './providers/index.js';
@@ -224,11 +238,29 @@ export class ModelRouter {
           ? p.oauthExpiresAtMs
           : prev?.oauthExpiresAtMs;
 
+      const enabled = typeof p.enabled === 'boolean' ? p.enabled : prev?.enabled;
+      const planType = typeof p.planType === 'string' && p.planType.trim() ? p.planType.trim() : prev?.planType;
+      const websiteUrl =
+        typeof p.websiteUrl === 'string' && p.websiteUrl.trim() ? p.websiteUrl.trim() : prev?.websiteUrl;
+      const defaultContextWindowTokens =
+        typeof p.defaultContextWindowTokens === 'number' && p.defaultContextWindowTokens > 0
+          ? Math.round(p.defaultContextWindowTokens)
+          : prev?.defaultContextWindowTokens;
+      const defaultMaxOutputTokens =
+        typeof p.defaultMaxOutputTokens === 'number' && p.defaultMaxOutputTokens > 0
+          ? Math.round(p.defaultMaxOutputTokens)
+          : prev?.defaultMaxOutputTokens;
+
       return {
         id,
         name,
         apiFormat,
         baseUrl,
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(planType ? { planType } : {}),
+        ...(websiteUrl ? { websiteUrl } : {}),
+        ...(defaultContextWindowTokens ? { defaultContextWindowTokens } : {}),
+        ...(defaultMaxOutputTokens ? { defaultMaxOutputTokens } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(authType !== undefined ? { authType } : {}),
         ...(oauthProviderId !== undefined ? { oauthProviderId } : {}),
@@ -458,7 +490,11 @@ export class ModelRouter {
     return out;
   }
 
-  private buildOAuthHeaders(oauthProviderId?: string): Record<string, string> | undefined {
+  private buildOAuthHeaders(
+    oauthProviderId?: string,
+    accessToken?: string,
+    chatgptAccountId?: string | null,
+  ): Record<string, string> | undefined {
     if (oauthProviderId === 'github-copilot') {
       return {
         'Editor-Version': 'vscode/1.99.3',
@@ -467,6 +503,14 @@ export class ModelRouter {
         'Copilot-Integration-Id': 'vscode-chat',
         'Openai-Intent': 'conversation-panel',
         'X-GitHub-Api-Version': '2025-04-01',
+      };
+    }
+    if (oauthProviderId === 'openai-codex' && accessToken) {
+      return buildCodexOAuthHeaders(accessToken, chatgptAccountId);
+    }
+    if (oauthProviderId === 'anthropic-claude') {
+      return {
+        'anthropic-beta': 'oauth-2025-04-20',
       };
     }
     return undefined;
@@ -485,22 +529,19 @@ export class ModelRouter {
       provCfg.oauthAccountId &&
       this.oauthManager
     ) {
-      let token: string;
-      try {
-        token = await this.oauthManager.resolveAccessToken(provCfg.oauthAccountId, { forceRefresh });
-      } catch (err) {
+      const meta = await this.oauthManager.resolveAccessTokenWithMeta(provCfg.oauthAccountId, { forceRefresh }).catch((err) => {
         if (err instanceof ProviderError) throw err;
         const msg = err instanceof Error ? err.message : String(err);
         throw new ProviderError(msg, 401, false, provCfg.id);
-      }
-      const oauthHeaders = this.buildOAuthHeaders(provCfg.oauthProviderId);
+      });
+      const oauthHeaders = this.buildOAuthHeaders(provCfg.oauthProviderId, meta.token, meta.chatgptAccountId);
       return createProvider(
         {
           id: provCfg.id,
           name: provCfg.name,
           apiFormat: provCfg.apiFormat,
           baseUrl: provCfg.baseUrl,
-          apiKey: token,
+          apiKey: meta.token,
           authMode: 'oauth',
           ...(oauthHeaders ? { headers: oauthHeaders } : {}),
         },
@@ -709,7 +750,7 @@ export class ModelRouter {
     if (!opts.profileId && opts.baseUrl) pid = 'inline-profile';
 
     const useDemo = baseUrl === 'demo://local' || apiFormat === 'demo';
-    const oauthHeaders = isOAuth ? this.buildOAuthHeaders(savedProvider?.oauthProviderId) : undefined;
+    const oauthHeaders = isOAuth ? this.buildOAuthHeaders(savedProvider?.oauthProviderId, apiKey) : undefined;
     const buildTestProvider = (tok?: string) =>
       useDemo
         ? new DemoLlmProvider(providerId, 0)
@@ -801,6 +842,131 @@ export class ModelRouter {
     }
   }
 
+  getSyncedCatalogV2(): Record<
+    string,
+    {
+      models: SyncedModelEntry[];
+      syncedAtMs: number;
+      clientVersion?: string;
+      source: 'live' | 'fallback';
+      error?: string | null;
+      counts: Record<ModelModality, number>;
+    }
+  > {
+    const raw = this.db.getJsonScope<
+      Record<
+        string,
+        {
+          models?: SyncedModelEntry[];
+          syncedAtMs?: number;
+          clientVersion?: string;
+          source?: 'live' | 'fallback';
+          error?: string | null;
+        }
+      >
+    >('model_catalog_synced_v2', {});
+    const { config } = this.db.getModelConfigRow();
+    const out: Record<
+      string,
+      {
+        models: SyncedModelEntry[];
+        syncedAtMs: number;
+        clientVersion?: string;
+        source: 'live' | 'fallback';
+        error?: string | null;
+        counts: Record<ModelModality, number>;
+      }
+    > = {};
+
+    for (const p of config.providers) {
+      const stored = raw[p.id];
+      const baseModels = Array.isArray(stored?.models) ? stored!.models : [];
+      const merged = mergeBuiltinMediaModels(baseModels, p);
+      out[p.id] = {
+        models: merged,
+        syncedAtMs: typeof stored?.syncedAtMs === 'number' ? stored.syncedAtMs : 0,
+        ...(stored?.clientVersion ? { clientVersion: stored.clientVersion } : {}),
+        source: stored?.source === 'live' ? 'live' : 'fallback',
+        error: stored?.error ?? null,
+        counts: countModelsByModality(merged),
+      };
+    }
+    return out;
+  }
+
+  addCustomCatalogModel(
+    providerId: string,
+    input: {
+      model: string;
+      modality?: ModelModality;
+      displayName?: string;
+      contextWindowTokens?: number;
+      enableProfile?: boolean;
+    },
+  ): { entry: SyncedModelEntry; profileCreated?: ModelProfile } {
+    const modelId = input.model.trim();
+    if (!modelId) throw new HttpError(400, 'model id is required');
+    const { config } = this.db.getModelConfigRow();
+    const provider = config.providers.find((p) => p.id === providerId);
+    if (!provider) throw new HttpError(404, `provider not found: ${providerId}`);
+
+    const modality = input.modality ?? classifyModelModality(modelId);
+    const entry: SyncedModelEntry = {
+      id: modelId,
+      displayName: inferModelDisplayName(modelId, input.displayName),
+      modality,
+      ...(modality === 'chat'
+        ? { contextWindowTokens: inferModelContextWindow(modelId, input.contextWindowTokens) }
+        : input.contextWindowTokens
+          ? { contextWindowTokens: input.contextWindowTokens }
+          : {}),
+      family: extractModelFamily(modelId),
+      source: 'manual',
+    };
+
+    const existingV2 = this.db.getJsonScope<
+      Record<string, { models: SyncedModelEntry[]; syncedAtMs: number; source: 'live' | 'fallback'; error?: string | null }>
+    >('model_catalog_synced_v2', {});
+    const cur = existingV2[providerId] ?? { models: [], syncedAtMs: Date.now(), source: 'fallback' as const };
+    const filtered = (cur.models ?? []).filter((m) => m.id !== modelId);
+    existingV2[providerId] = {
+      ...cur,
+      models: [entry, ...filtered],
+      syncedAtMs: cur.syncedAtMs || Date.now(),
+    };
+    this.db.setJsonScope('model_catalog_synced_v2', existingV2);
+
+    const existingLegacy = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
+    const legIds = new Set(existingLegacy[providerId] ?? []);
+    legIds.add(modelId);
+    existingLegacy[providerId] = [...legIds];
+    this.db.setJsonScope('model_catalog_synced', existingLegacy);
+
+    let profileCreated: ModelProfile | undefined;
+    if (input.enableProfile && modality === 'chat') {
+      this.db.mutateModelConfig((cfg) => {
+        const exists = cfg.profiles.find((pr) => pr.providerId === providerId && pr.model === modelId);
+        if (!exists) {
+          const ctx = entry.contextWindowTokens ?? 128_000;
+          const prof: ModelProfile = {
+            id: `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: `${provider.name} · ${entry.displayName}`,
+            providerId,
+            model: modelId,
+            efforts: ['default', 'low', 'medium', 'high'],
+            contextWindowTokens: ctx,
+            summaryThresholdTokens: Math.round(ctx * 0.75),
+          };
+          cfg.profiles.push(prof);
+          profileCreated = prof;
+        }
+        return { config: cfg };
+      });
+    }
+
+    return { entry, ...(profileCreated ? { profileCreated } : {}) };
+  }
+
   async syncCatalog(
     input:
       | string
@@ -809,8 +975,17 @@ export class ModelRouter {
           apiFormat?: 'openai' | 'openai-responses' | 'anthropic';
           baseUrl?: string;
           apiKey?: string;
+          autoImportChatProfiles?: boolean;
         },
-  ): Promise<ModelCatalogSyncResult> {
+  ): Promise<
+    ModelCatalogSyncResult & {
+      models?: SyncedModelEntry[];
+      source?: 'live' | 'fallback';
+      counts?: Record<ModelModality, number>;
+      profilesUpdated?: boolean;
+      clientVersion?: string;
+    }
+  > {
     const { config } = this.db.getModelConfigRow();
     const opts = typeof input === 'string' ? { providerId: input } : input ?? {};
     const provider = opts.providerId
@@ -820,35 +995,191 @@ export class ModelRouter {
     const providerId = provider?.id ?? opts.providerId ?? 'prov-demo';
     const baseUrl = opts.baseUrl?.trim() || provider?.baseUrl || 'demo://local';
     const apiFormat = opts.apiFormat || provider?.apiFormat || 'openai';
+    const oauthProviderId = provider?.oauthProviderId;
     const isOAuth =
       !opts.apiKey &&
       provider?.authType === 'oauth' &&
       Boolean(provider.oauthAccountId) &&
       Boolean(this.oauthManager);
+    const isCodexBackend =
+      oauthProviderId === 'openai-codex' || baseUrl.toLowerCase().includes('chatgpt.com/backend-api/codex');
+    const isGeminiNative =
+      (oauthProviderId === 'google-gemini' || baseUrl.toLowerCase().includes('generativelanguage.googleapis.com')) &&
+      !baseUrl.toLowerCase().includes('/openai');
     let apiKey = opts.apiKey || provider?.apiKey;
+    let chatgptAccountId: string | null = null;
     const syncedAtMs = Date.now();
 
     if (baseUrl === 'demo://local') {
-      const ids = ['rokbot-demo-1'];
+      const demoEntries: SyncedModelEntry[] = [
+        {
+          id: 'rokbot-demo-1',
+          displayName: 'RokBot Demo',
+          modality: 'chat',
+          contextWindowTokens: 128_000,
+          family: 'rokbot-demo',
+          source: 'builtin',
+        },
+      ];
       return {
         ok: true,
         providerId,
         syncedAtMs,
         addedCount: 0,
         updatedCount: 0,
-        totalCount: ids.length,
-        modelIds: ids,
+        totalCount: demoEntries.length,
+        modelIds: demoEntries.map((m) => m.id),
+        models: demoEntries,
+        source: 'live',
+        counts: countModelsByModality(demoEntries),
         error: null,
       };
     }
 
+    const persistSyncedEntries = (
+      entries: SyncedModelEntry[],
+      source: 'live' | 'fallback',
+      errMsg: string | null,
+      clientVersion?: string,
+    ) => {
+      // Preserve user-added manual entries across re-syncs
+      const existingV2 = this.db.getJsonScope<
+        Record<
+          string,
+          { models: SyncedModelEntry[]; syncedAtMs: number; clientVersion?: string; source: 'live' | 'fallback'; error?: string | null }
+        >
+      >('model_catalog_synced_v2', {});
+      const prevManual = (existingV2[providerId]?.models ?? []).filter((m) => m.source === 'manual');
+      const seenIds = new Set(entries.map((m) => m.id.toLowerCase()));
+      const combined = [...entries];
+      for (const m of prevManual) {
+        if (!seenIds.has(m.id.toLowerCase())) {
+          seenIds.add(m.id.toLowerCase());
+          combined.push(m);
+        }
+      }
+      const mergedWithBuiltins = mergeBuiltinMediaModels(combined, {
+        oauthProviderId,
+        apiFormat,
+        baseUrl,
+      });
+
+      const existingLegacy = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
+      const prevIds = new Set(existingLegacy[providerId] ?? []);
+      const modelIds = mergedWithBuiltins.map((m) => m.id);
+      const addedCount = modelIds.filter((id) => !prevIds.has(id)).length;
+      const updatedCount = modelIds.length - addedCount;
+      existingLegacy[providerId] = modelIds;
+      this.db.setJsonScope('model_catalog_synced', existingLegacy);
+
+      existingV2[providerId] = {
+        models: mergedWithBuiltins,
+        syncedAtMs,
+        ...(clientVersion ? { clientVersion } : {}),
+        source,
+        error: errMsg,
+      };
+      this.db.setJsonScope('model_catalog_synced_v2', existingV2);
+
+      return { mergedWithBuiltins, modelIds, addedCount, updatedCount };
+    };
+
+    const syncProfilesFromLive = (entries: SyncedModelEntry[]): boolean => {
+      if (!opts.autoImportChatProfiles || !provider) return false;
+      const liveChat = entries.filter((m) => m.modality === 'chat' && !m.hidden);
+      if (liveChat.length === 0) return false;
+
+      let changed = false;
+      this.db.mutateModelConfig((cfg) => {
+        const provProfiles = cfg.profiles.filter((p) => p.providerId === providerId);
+        const liveById = new Map(liveChat.map((m) => [m.id, m]));
+
+        // Update context window / efforts on existing profiles that match live metadata
+        for (const p of provProfiles) {
+          const live = liveById.get(p.model);
+          if (live) {
+            if (live.contextWindowTokens && p.contextWindowTokens !== live.contextWindowTokens) {
+              p.contextWindowTokens = live.contextWindowTokens;
+              p.summaryThresholdTokens = Math.round(live.contextWindowTokens * 0.75);
+              changed = true;
+            }
+            if (live.efforts && live.efforts.length > 0 && !p.effortsMode) {
+              p.efforts = ['default', ...live.efforts.filter((e) => e !== 'default')] as EffortLevel[];
+              changed = true;
+            }
+          }
+        }
+
+        // Determine if current profiles are exclusively outdated static fallback guesses
+        const hasAnyMatchingLive = provProfiles.some((p) => liveById.has(p.model));
+        const shouldSeedTopLive = provProfiles.length === 0 || (isOAuth && !hasAnyMatchingLive);
+        if (shouldSeedTopLive) {
+          const usedIds = new Set(cfg.profiles.map((p) => p.id));
+          const toSeed = liveChat.slice(0, 6);
+          const created: ModelProfile[] = [];
+          for (const entry of toSeed) {
+            const safeSlug = entry.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'model';
+            let candId = `prof-${(oauthProviderId || providerId).slice(0, 12)}-${safeSlug}`;
+            let n = 2;
+            while (usedIds.has(candId)) {
+              candId = `prof-${(oauthProviderId || providerId).slice(0, 12)}-${safeSlug}-${n++}`;
+            }
+            usedIds.add(candId);
+            const ctx = entry.contextWindowTokens ?? 128_000;
+            created.push({
+              id: candId,
+              name: `${provider.name} · ${entry.displayName}`,
+              providerId,
+              model: entry.id,
+              efforts: (entry.efforts && entry.efforts.length > 0
+                ? ['default', ...entry.efforts.filter((e) => e !== 'default')]
+                : ['default', 'low', 'medium', 'high']) as EffortLevel[],
+              contextWindowTokens: ctx,
+              summaryThresholdTokens: Math.round(ctx * 0.75),
+            });
+          }
+
+          if (isOAuth && !hasAnyMatchingLive && provProfiles.length > 0) {
+            const oldIds = new Set(provProfiles.map((p) => p.id));
+            const firstNewId = created[0]!.id;
+            cfg.profiles = cfg.profiles.filter((p) => !oldIds.has(p.id));
+            cfg.profiles.push(...created);
+            if (cfg.defaultRoute && oldIds.has(cfg.defaultRoute.profileId)) {
+              cfg.defaultRoute.profileId = firstNewId;
+            }
+            for (const [bid, br] of Object.entries(cfg.botRoutes)) {
+              if (oldIds.has(br.profileId)) cfg.botRoutes[bid] = { ...br, profileId: firstNewId };
+            }
+            changed = true;
+          } else {
+            for (const prof of created) {
+              if (!cfg.profiles.some((p) => p.providerId === providerId && p.model === prof.model)) {
+                cfg.profiles.push(prof);
+                changed = true;
+              }
+            }
+          }
+        }
+        return { config: cfg };
+      });
+      return changed;
+    };
+
     try {
       if (isOAuth && provider?.oauthAccountId && this.oauthManager) {
-        apiKey = await this.oauthManager.resolveAccessToken(provider.oauthAccountId);
+        const meta = await this.oauthManager.resolveAccessTokenWithMeta(provider.oauthAccountId);
+        apiKey = meta.token;
+        chatgptAccountId = meta.chatgptAccountId;
       }
       const fetchFn = this.opts.fetchImpl ?? (globalThis.fetch as FetchLike);
       const url = (() => {
         const trimmed = baseUrl.replace(/\/+$/, '');
+        if (isCodexBackend) {
+          return `${trimmed}/models?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`;
+        }
+        if (isGeminiNative) {
+          return joinUrl(trimmed, '/models');
+        }
         if (apiFormat === 'anthropic') {
           if (trimmed.endsWith('/models')) return trimmed;
           try {
@@ -862,8 +1193,11 @@ export class ModelRouter {
         }
         return joinUrl(trimmed, '/models');
       })();
-      const oauthHeaders = isOAuth ? this.buildOAuthHeaders(provider?.oauthProviderId) : undefined;
+
       const buildHeaders = (tok?: string): Record<string, string> => {
+        if (isCodexBackend && tok) {
+          return buildCodexOAuthHeaders(tok, chatgptAccountId);
+        }
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (apiFormat === 'anthropic') {
           headers['anthropic-version'] = '2023-06-01';
@@ -876,19 +1210,59 @@ export class ModelRouter {
         } else if (tok) {
           headers.Authorization = `Bearer ${tok}`;
         }
+        const oauthHeaders = isOAuth ? this.buildOAuthHeaders(oauthProviderId, tok, chatgptAccountId) : undefined;
         if (oauthHeaders) {
           Object.assign(headers, oauthHeaders);
         }
         return headers;
       };
 
-      let resp = await fetchFn(url, { method: 'GET', headers: buildHeaders(apiKey) });
-      if (resp.status === 401 && isOAuth && provider?.oauthAccountId && this.oauthManager) {
-        apiKey = await this.oauthManager.resolveAccessToken(provider.oauthAccountId, { forceRefresh: true });
-        resp = await fetchFn(url, { method: 'GET', headers: buildHeaders(apiKey) });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 12_000);
+      timer.unref?.();
+      let resp: Response;
+      try {
+        resp = await fetchFn(url, { method: 'GET', headers: buildHeaders(apiKey), signal: ac.signal });
+        if (resp.status === 401 && isOAuth && provider?.oauthAccountId && this.oauthManager) {
+          const meta = await this.oauthManager.resolveAccessTokenWithMeta(provider.oauthAccountId, {
+            forceRefresh: true,
+          });
+          apiKey = meta.token;
+          chatgptAccountId = meta.chatgptAccountId;
+          resp = await fetchFn(url, { method: 'GET', headers: buildHeaders(apiKey), signal: ac.signal });
+        }
+      } finally {
+        clearTimeout(timer);
       }
+
       if (!resp.ok) {
         const txt = await resp.text();
+        // Anthropic OAuth tokens often receive 403/404 on /v1/models; fall back cleanly to curated models
+        if (isOAuth && oauthProviderId === 'anthropic-claude' && (resp.status === 403 || resp.status === 404)) {
+          const fallbackIds = ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5'];
+          const fallbackEntries: SyncedModelEntry[] = fallbackIds.map((id) => ({
+            id,
+            displayName: inferModelDisplayName(id),
+            modality: 'chat',
+            contextWindowTokens: 200_000,
+            family: extractModelFamily(id),
+            source: 'fallback',
+          }));
+          const saved = persistSyncedEntries(fallbackEntries, 'fallback', null);
+          return {
+            ok: true,
+            providerId,
+            syncedAtMs,
+            addedCount: saved.addedCount,
+            updatedCount: saved.updatedCount,
+            totalCount: saved.mergedWithBuiltins.length,
+            modelIds: saved.modelIds,
+            models: saved.mergedWithBuiltins,
+            source: 'fallback',
+            counts: countModelsByModality(saved.mergedWithBuiltins),
+            error: null,
+          };
+        }
         return {
           ok: false,
           providerId,
@@ -900,27 +1274,110 @@ export class ModelRouter {
           error: `HTTP ${resp.status}: ${txt.slice(0, 200)}`,
         };
       }
-      const json = (await resp.json()) as { data?: { id?: string }[]; models?: ({ id?: string } | string)[] };
-      const rawList = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
-      const modelIds = rawList
-        .map((item) => (typeof item === 'string' ? item : String(item?.id ?? '')))
-        .filter((id) => id.length > 0);
 
-      const existingSynced = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
-      const prevIds = new Set(existingSynced[providerId] ?? []);
-      const addedCount = modelIds.filter((id) => !prevIds.has(id)).length;
-      const updatedCount = modelIds.length - addedCount;
-      existingSynced[providerId] = modelIds;
-      this.db.setJsonScope('model_catalog_synced', existingSynced);
+      const json = (await resp.json()) as Record<string, unknown>;
+      let entries: SyncedModelEntry[];
+      if (isCodexBackend) {
+        entries = parseCodexModelsPayload(json);
+      } else {
+        const rawList = Array.isArray(json.data)
+          ? (json.data as unknown[])
+          : Array.isArray(json.models)
+            ? (json.models as unknown[])
+            : [];
+        const seen = new Set<string>();
+        entries = [];
+        for (const item of rawList) {
+          if (typeof item === 'string') {
+            const id = item.replace(/^models\//, '').trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            entries.push({
+              id,
+              displayName: inferModelDisplayName(id),
+              modality: classifyModelModality(id),
+              contextWindowTokens: inferModelContextWindow(id),
+              family: extractModelFamily(id),
+              source: 'live',
+            });
+            continue;
+          }
+          if (!item || typeof item !== 'object') continue;
+          const obj = item as Record<string, unknown>;
+          if (obj.visibility === 'hide') continue;
+          const rawId =
+            (typeof obj.slug === 'string' && obj.slug.trim()) ||
+            (typeof obj.id === 'string' && obj.id.trim()) ||
+            (typeof obj.name === 'string' && obj.name.trim()) ||
+            '';
+          const id = rawId.replace(/^models\//, '').trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+
+          const rawDisplay =
+            (typeof obj.display_name === 'string' && obj.display_name) ||
+            (typeof obj.displayName === 'string' && obj.displayName) ||
+            (typeof obj.name === 'string' && !obj.name.startsWith('models/') && obj.name !== id ? obj.name : undefined);
+          const rawCtx =
+            (typeof obj.max_context_window === 'number' && obj.max_context_window) ||
+            (typeof obj.context_window === 'number' && obj.context_window) ||
+            (typeof obj.context_length === 'number' && obj.context_length) ||
+            (typeof obj.inputTokenLimit === 'number' && obj.inputTokenLimit) ||
+            undefined;
+          const maxOut =
+            (typeof obj.max_output_tokens === 'number' && obj.max_output_tokens > 0 && Math.round(obj.max_output_tokens)) ||
+            (typeof obj.outputTokenLimit === 'number' && obj.outputTokenLimit > 0 && Math.round(obj.outputTokenLimit)) ||
+            undefined;
+          const outputModalities = Array.isArray(obj.output_modalities)
+            ? obj.output_modalities.filter((x): x is string => typeof x === 'string')
+            : undefined;
+          const inputModalities = Array.isArray(obj.input_modalities)
+            ? obj.input_modalities.filter((x): x is string => typeof x === 'string')
+            : undefined;
+          const efforts = Array.isArray(obj.supported_reasoning_levels)
+            ? (obj.supported_reasoning_levels as Array<{ effort?: unknown }>)
+                .map((l) => (typeof l?.effort === 'string' ? l.effort.trim() : ''))
+                .filter(Boolean)
+            : undefined;
+          const modality = classifyModelModality(id, {
+            outputModalities,
+            type: typeof obj.type === 'string' ? obj.type : undefined,
+          });
+          entries.push({
+            id,
+            displayName: inferModelDisplayName(id, rawDisplay),
+            modality,
+            contextWindowTokens: inferModelContextWindow(id, rawCtx),
+            ...(maxOut ? { maxOutputTokens: maxOut } : {}),
+            ...(efforts && efforts.length > 0 ? { efforts } : {}),
+            ...(inputModalities && inputModalities.length > 0 ? { inputModalities } : {}),
+            family: extractModelFamily(id),
+            source: 'live',
+          });
+        }
+      }
+
+      const saved = persistSyncedEntries(
+        entries,
+        'live',
+        null,
+        isCodexBackend ? CODEX_CLIENT_VERSION : undefined,
+      );
+      const profilesUpdated = syncProfilesFromLive(saved.mergedWithBuiltins);
 
       return {
         ok: true,
         providerId,
         syncedAtMs,
-        addedCount,
-        updatedCount,
-        totalCount: modelIds.length,
-        modelIds,
+        addedCount: saved.addedCount,
+        updatedCount: saved.updatedCount,
+        totalCount: saved.mergedWithBuiltins.length,
+        modelIds: saved.modelIds,
+        models: saved.mergedWithBuiltins,
+        source: 'live',
+        counts: countModelsByModality(saved.mergedWithBuiltins),
+        profilesUpdated,
+        ...(isCodexBackend ? { clientVersion: CODEX_CLIENT_VERSION } : {}),
         error: null,
       };
     } catch (err) {

@@ -3365,6 +3365,90 @@ export class RokBotApi {
     return r.data;
   }
 
+  async getUpdatesOverview(opts: { refresh?: boolean } = {}): Promise<{
+    ok: boolean;
+    canEdit: boolean;
+    host: {
+      currentVersion: string;
+      fullVersion: string;
+      latestVersion: string | null;
+      updateAvailable: boolean;
+      releaseNotes: string | null;
+      downloadUrl: string | null;
+      publishedAt: string | null;
+    };
+    web: {
+      currentVersion: string;
+      latestVersion: string | null;
+      updateAvailable: boolean;
+      releaseNotes: string | null;
+      downloadUrl: string | null;
+      publishedAt: string | null;
+    };
+    computers: Array<{
+      id: string;
+      label: string;
+      hostname?: string;
+      platform: string;
+      normalizedPlatform: string;
+      arch?: string;
+      online: boolean;
+      connected: boolean;
+      appVersion: string | null;
+      updateChannel: string | null;
+      updateState: string;
+      updateProgress: number;
+      latestVersion: string | null;
+      updateAvailable: boolean;
+      updateError: string | null;
+      updateUpdatedAtMs: number | null;
+      lastSeenAtMs?: number;
+    }>;
+    config: HostUpdatesConfig;
+    status: HostUpdatesStatus;
+  }> {
+    const qs = opts.refresh ? '?refresh=1' : '';
+    const r = await this.transport.request({
+      method: 'GET',
+      path: `/local/updates/overview${qs}`,
+    });
+    return r.data as any;
+  }
+
+  async applyHostUpdate(opts: { track?: string } = {}): Promise<{
+    ok: boolean;
+    version: string;
+    previousVersion: string | null;
+    appliedAt: string;
+    webUpdated: boolean;
+    restarting: boolean;
+    seamless: boolean;
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/updates/apply-host',
+      body: opts,
+      timeoutMs: 180_000,
+    });
+    return r.data as any;
+  }
+
+  async applyComputerUpdate(
+    computerId: string,
+    opts: { targetVersion?: string; autoRestart?: boolean } = {},
+  ): Promise<{
+    ok: boolean;
+    command: { commandId: string; computerId: string; targetVersion: string | null; autoRestart: boolean; status: string };
+    computer: Record<string, unknown>;
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: `/local/updates/computers/${encodeURIComponent(computerId)}/apply`,
+      body: { autoRestart: true, ...opts },
+    });
+    return r.data as any;
+  }
+
   // Round 24 Wave 3 Parity APIs: Vault Secrets, Main Agent, Trays, Skills Diff/Review,
   // Automations Runs/Rerun, Unified Library & Links/Pages, Templates, Voice Transfer, Tasks & Threads
   async listSecrets(query: { scope?: string; agentId?: string } = {}): Promise<ListSecretsResponse> {

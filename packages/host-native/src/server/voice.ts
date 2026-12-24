@@ -1524,6 +1524,10 @@ export class VoiceGateway {
           speechChunks += 1;
 
           if (!vadConfig.vadEnabled) continue;
+          if (session.audioProcessing === 'legacy' && activeResponse && !activeResponse.completed && !activeResponse.cancelled) {
+            // Half-duplex speaker echo guard matching legacy Host: ignore mic while Bot reply is active.
+            continue;
+          }
 
           const rms = computePcm16Rms(frame);
           if (rms >= vadConfig.speechThreshold) {
@@ -1622,6 +1626,8 @@ export class VoiceGateway {
           content_index: contentIndex,
           audio_end_ms: audioEndMs,
         });
+      } else if (type === 'response.playback.done') {
+        // Client confirmed speaker buffer drained; accept cleanly without error.
       } else if (type === 'response.cancel') {
         if (!cancelActiveResponse()) {
           sendEvent('response.cancelled', {});

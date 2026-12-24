@@ -102,20 +102,24 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
     public var isEnabled: Bool
     public var speechThreshold: Float
     public var bargeInThreshold: Float
+    public var bargeInOnsetMs: Double
     public var silenceDurationMs: Double
     public private(set) var isSpeechActive: Bool = false
     public private(set) var hasSpokenInTurn: Bool = false
     public private(set) var silenceStartMs: Double? = nil
+    private var bargeInStartMs: Double? = nil
 
     public init(
         isEnabled: Bool = true,
         speechThreshold: Float = 0.075,
         bargeInThreshold: Float = 0.14,
-        silenceDurationMs: Double = 900
+        silenceDurationMs: Double = 900,
+        bargeInOnsetMs: Double = 0
     ) {
         self.isEnabled = isEnabled
         self.speechThreshold = speechThreshold
         self.bargeInThreshold = bargeInThreshold
+        self.bargeInOnsetMs = bargeInOnsetMs
         self.silenceDurationMs = silenceDurationMs
     }
 
@@ -123,6 +127,7 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
         isSpeechActive = false
         hasSpokenInTurn = false
         silenceStartMs = nil
+        bargeInStartMs = nil
     }
 
     public mutating func process(rms: Float, nowMs: Double, isMuted: Bool, isBotSpeaking: Bool) -> Action {
@@ -133,13 +138,30 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
 
         if isBotSpeaking {
             if rms >= bargeInThreshold {
-                isSpeechActive = true
-                hasSpokenInTurn = true
-                silenceStartMs = nil
-                return .bargeIn
+                if bargeInOnsetMs <= 0 {
+                    isSpeechActive = true
+                    hasSpokenInTurn = true
+                    silenceStartMs = nil
+                    bargeInStartMs = nil
+                    return .bargeIn
+                }
+                if let start = bargeInStartMs {
+                    if (nowMs - start) >= bargeInOnsetMs {
+                        isSpeechActive = true
+                        hasSpokenInTurn = true
+                        silenceStartMs = nil
+                        bargeInStartMs = nil
+                        return .bargeIn
+                    }
+                } else {
+                    bargeInStartMs = nowMs
+                }
+            } else {
+                bargeInStartMs = nil
             }
             return .none
         }
+        bargeInStartMs = nil
 
         if rms >= speechThreshold {
             let wasActive = isSpeechActive
@@ -243,6 +265,7 @@ public final class VoiceCallEngine {
     public private(set) var receivedAudioForResponse: Bool = false
     public private(set) var responseCompletedNonce: Int = 0
     public private(set) var lastCompletedReceipt: VoiceCallReceipt?
+    public var hasRecordedCurrentBotTranscript: Bool { recordedAssistantTurnForResponse }
 
     public var isCallActive: Bool {
         state != .idle && state != .ended
@@ -274,12 +297,20 @@ public final class VoiceCallEngine {
     private let playbackFloatFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
     // Per-turn audio item & VAD tracking
-    private var vad = ClientSilenceVADStateMachine()
+    private var vad = ClientSilenceVADStateMachine(
+        isEnabled: true,
+        speechThreshold: 0.075,
+        bargeInThreshold: 0.24,
+        silenceDurationMs: 900,
+        bargeInOnsetMs: 360
+    )
     private var currentResponseAudioItemId: String?
     private var currentContentIndex: Int = 0
     private var scheduledAudioBytesForItem: Int = 0
     private var playedSampleFramesBase: AVAudioFramePosition = 0
     private var playbackStartedAt: Date?
+    private var pendingPCMBufferCount: Int = 0
+    private var responseDoneReceivedForItem: Bool = false
 
     // Test hooks for cleanroom unit tests (internal via @testable import)
     var onOutboundEventForTesting: (([String: Any]) -> Void)?
@@ -387,7 +418,8 @@ public final class VoiceCallEngine {
         ])
     }
 
-    public func startCall(agentId: String, voiceId: String? = nil, speed: Double? = nil) async {
+    public func startCall(agentId: String, voiceId: String? = nil, speed: Double? = nil, preserveTurns: Bool = false) async {
+        let existingTurns = preserveTurns ? recordedTurns : []
         stopCall(ending: "restarted", recordReceipt: false, playChimeSound: false)
         callGeneration += 1
         let generation = callGeneration
@@ -395,11 +427,12 @@ public final class VoiceCallEngine {
         errorMessage = nil
         userTranscript = ""
         botTranscript = ""
-        durationSeconds = 0
+        durationSeconds = preserveTurns ? durationSeconds : 0
         activeAgentId = agentId
-        activeCallId = "call-\(UUID().uuidString.prefix(12).lowercased())"
-        callStartedAtMs = Date().timeIntervalSince1970 * 1000
-        recordedTurns = []
+        activeCallId = preserveTurns ? (activeCallId ?? "call-\(UUID().uuidString.prefix(12).lowercased())") : "call-\(UUID().uuidString.prefix(12).lowercased())"
+        callStartedAtMs = preserveTurns ? (callStartedAtMs ?? Date().timeIntervalSince1970 * 1000) : Date().timeIntervalSince1970 * 1000
+        recordedTurns = existingTurns
+        recordedAssistantTurnForResponse = false
         receivedAudioForResponse = false
         lastCompletedReceipt = nil
         isAudioInterrupted = false
@@ -407,6 +440,8 @@ public final class VoiceCallEngine {
         resetAudioTurnTracking()
         vad.reset()
         startAudioSessionObservers()
+
+        let micGranted = await Self.ensureMicrophonePermission()
 
         var effectiveVoiceId = voiceId
         var effectiveSpeed = speed
@@ -435,8 +470,9 @@ public final class VoiceCallEngine {
             let ws = URLSession.shared.webSocketTask(with: req)
             self.webSocket = ws
             ws.resume()
+            sendSessionUpdate(voiceId: effectiveVoiceId, speed: effectiveSpeed, vadEnabled: vadEnabled)
 
-            await startAudioPipeline(generation: generation)
+            await startAudioPipeline(generation: generation, enableMicCapture: micGranted)
             guard generation == callGeneration else { return }
             state = .listening
             playChime(.connect)
@@ -630,6 +666,7 @@ public final class VoiceCallEngine {
         let playedMs = currentPlayedAudioEndMs()
         let itemId = currentResponseAudioItemId
         let contentIndex = currentContentIndex
+        commitPendingBotTranscriptIfNeeded()
 
         // 2. Send response.cancel + conversation.item.truncate BEFORE stopping audio playback.
         sendEvent(["type": "response.cancel"])
@@ -670,6 +707,31 @@ public final class VoiceCallEngine {
         currentContentIndex = 0
         scheduledAudioBytesForItem = 0
         playbackStartedAt = nil
+        pendingPCMBufferCount = 0
+        responseDoneReceivedForItem = false
+    }
+
+    private func commitPendingBotTranscriptIfNeeded() {
+        guard !recordedAssistantTurnForResponse else { return }
+        let clean = botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        recordedAssistantTurnForResponse = true
+        if let last = recordedTurns.last,
+           last.speaker.lowercased() == "assistant",
+           last.text.trimmingCharacters(in: .whitespacesAndNewlines) == clean {
+            return
+        }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: clean, atMs: nowMs))
+    }
+
+    private func sendPlaybackDoneIfNeeded() {
+        if let itemId = currentResponseAudioItemId, !itemId.isEmpty {
+            sendJSONPayload([
+                "type": "response.playback.done",
+                "item_id": itemId,
+            ])
+        }
     }
 
     /// Sends a live text turn over the active Realtime Voice WebSocket (`conversation.item.create` + `response.create`)
@@ -852,19 +914,44 @@ public final class VoiceCallEngine {
         observerBag.clear()
     }
 
-    private nonisolated static func configureAudioSessionOffMain(speaker: Bool) throws {
+    private nonisolated static func ensureMicrophonePermission() async -> Bool {
 #if os(iOS) && !targetEnvironment(simulator)
-        let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
-        if speaker { options.insert(.defaultToSpeaker) }
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-        try session.setPreferredSampleRate(24_000)
-        try session.setActive(true)
-        try session.overrideOutputAudioPort(speaker ? .speaker : .none)
+        if #available(iOS 17.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted:
+                return true
+            case .denied:
+                return false
+            case .undetermined:
+                return await AVAudioApplication.requestRecordPermission()
+            @unknown default:
+                return false
+            }
+        } else {
+            return await withCheckedContinuation { continuation in
+                AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        }
+#else
+        return false
 #endif
     }
 
-    private func startAudioPipeline(generation: Int) async {
+    private nonisolated static func configureAudioSessionOffMain(speaker: Bool) throws {
+#if os(iOS) && !targetEnvironment(simulator)
+        let session = AVAudioSession.sharedInstance()
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
+        if speaker { options.insert(.defaultToSpeaker) }
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+        try? session.setPreferredSampleRate(24_000)
+        try session.setActive(true)
+        try? session.overrideOutputAudioPort(speaker ? .speaker : .none)
+#endif
+    }
+
+    private func startAudioPipeline(generation: Int, enableMicCapture: Bool = true) async {
 #if targetEnvironment(simulator)
         // iOS Simulator CoreAudio HAL hangs/SIGABRTs on AURemoteIO/AVAudioEngine initialization.
         // Keep the realtime WebSocket active and gently animate mic input levels when unmuted.
@@ -909,12 +996,17 @@ public final class VoiceCallEngine {
             do {
                 try Self.configureAudioSessionOffMain(speaker: speaker)
                 return try Self.buildAndStartAudioPipeline(
+                    enableMicCapture: enableMicCapture,
                     onInputBuffer: onInputBuffer,
                     onSpeakerRMS: onSpeakerRMS
                 )
             } catch {
-                // Hardware audio init failed; fall back gracefully without blocking or crashing.
-                return nil
+                // Retry playback-only graph if voice-chat mic input setup fails on device.
+                return try? Self.buildAndStartAudioPipeline(
+                    enableMicCapture: false,
+                    onInputBuffer: onInputBuffer,
+                    onSpeakerRMS: onSpeakerRMS
+                )
             }
         }.value
 
@@ -932,6 +1024,7 @@ public final class VoiceCallEngine {
     }
 
     private nonisolated static func buildAndStartAudioPipeline(
+        enableMicCapture: Bool = true,
         onInputBuffer: @escaping @Sendable (Float, Data?) -> Void,
         onSpeakerRMS: @escaping @Sendable (Float, [Float]) -> Void
     ) throws -> AudioPipelineBox {
@@ -944,21 +1037,27 @@ public final class VoiceCallEngine {
         engine.attach(player)
         engine.attach(speakerMixer)
         engine.connect(player, to: speakerMixer, format: playbackFloatFormat)
-        engine.connect(speakerMixer, to: engine.mainMixerNode, format: playbackFloatFormat)
+        // Pass nil so CoreAudio automatically adapts 24kHz float mixer output to hardware rate (e.g. 48kHz).
+        engine.connect(speakerMixer, to: engine.mainMixerNode, format: nil)
 
-        speakerMixer.installTap(onBus: 0, bufferSize: 1024, format: playbackFloatFormat) { buffer, _ in
+        speakerMixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             let (rms, bins) = Self.floatBufferWaveform(buffer: buffer, binCount: 12)
             onSpeakerRMS(rms, bins)
         }
 
-        let inputNode = engine.inputNode
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        if hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 {
-            let converter = AVAudioConverter(from: hwFormat, to: pcmFormat)
-            inputNode.installTap(onBus: 0, bufferSize: 2400, format: hwFormat) { buffer, _ in
-                let rms = Self.rmsLevel(buffer: buffer)
-                let pcmData = Self.convertToPCM16(buffer: buffer, converter: converter, targetFormat: pcmFormat)
-                onInputBuffer(rms, pcmData)
+        if enableMicCapture {
+            let inputNode = engine.inputNode
+#if os(iOS) && !targetEnvironment(simulator)
+            try? inputNode.setVoiceProcessingEnabled(true)
+#endif
+            let hwFormat = inputNode.outputFormat(forBus: 0)
+            if hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 {
+                let converter = AVAudioConverter(from: hwFormat, to: pcmFormat)
+                inputNode.installTap(onBus: 0, bufferSize: 2400, format: hwFormat) { buffer, _ in
+                    let rms = Self.rmsLevel(buffer: buffer)
+                    let pcmData = Self.convertToPCM16(buffer: buffer, converter: converter, targetFormat: pcmFormat)
+                    onInputBuffer(rms, pcmData)
+                }
             }
         }
 
@@ -1024,6 +1123,7 @@ public final class VoiceCallEngine {
                 recordedTurns.append(VoiceCallTurn(id: "u-\(recordedTurns.count)", speaker: "user", text: t, atMs: nowMs))
             }
         case "response.created":
+            commitPendingBotTranscriptIfNeeded()
             botTranscript = ""
             receivedAudioForResponse = false
             recordedAssistantTurnForResponse = false
@@ -1050,14 +1150,7 @@ public final class VoiceCallEngine {
             if let t = json["transcript"]?.text ?? json["text"]?.text, !t.isEmpty {
                 botTranscript = t
             }
-            if !recordedAssistantTurnForResponse {
-                let clean = botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    recordedAssistantTurnForResponse = true
-                    let nowMs = Date().timeIntervalSince1970 * 1000
-                    recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: clean, atMs: nowMs))
-                }
-            }
+            commitPendingBotTranscriptIfNeeded()
         case "response.audio.delta", "response.output_audio.delta":
             if let itemId = json["item_id"]?.text ?? json["itemId"]?.text {
                 currentResponseAudioItemId = itemId
@@ -1084,22 +1177,20 @@ public final class VoiceCallEngine {
                 playMP3ResponseAudio(mp3Data)
             }
         case "response.done":
-            if !recordedAssistantTurnForResponse {
-                let clean = botTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty {
-                    recordedAssistantTurnForResponse = true
-                    let nowMs = Date().timeIntervalSince1970 * 1000
-                    recordedTurns.append(VoiceCallTurn(id: "a-\(recordedTurns.count)", speaker: "assistant", text: clean, atMs: nowMs))
+            commitPendingBotTranscriptIfNeeded()
+            responseDoneReceivedForItem = true
+            responseCompletedNonce += 1
+            let audioStillPlaying = !mp3Queue.isEmpty || mp3Player != nil || activeMP3DataForTesting != nil || pendingPCMBufferCount > 0
+            if !audioStillPlaying {
+                outputLevel = 0
+                speakerWaveformBins = Array(repeating: 0, count: 12)
+                sendPlaybackDoneIfNeeded()
+                if state != .ended && state != .idle && state != .error {
+                    state = .listening
                 }
             }
-            outputLevel = 0
-            speakerWaveformBins = Array(repeating: 0, count: 12)
-            responseCompletedNonce += 1
-            let audioStillPlaying = !mp3Queue.isEmpty || mp3Player != nil || activeMP3DataForTesting != nil
-            if state != .ended && state != .idle && state != .error && !audioStillPlaying {
-                state = .listening
-            }
         case "response.cancelled", "output_audio_buffer.stopped":
+            commitPendingBotTranscriptIfNeeded()
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
             if state == .botSpeaking {
@@ -1134,6 +1225,9 @@ public final class VoiceCallEngine {
             activeMP3DataForTesting = nil
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
+            if responseDoneReceivedForItem {
+                sendPlaybackDoneIfNeeded()
+            }
             if state == .botSpeaking {
                 state = .listening
             }
@@ -1251,10 +1345,31 @@ public final class VoiceCallEngine {
                 floatData[i] = Float(Int16(littleEndian: samples[i])) / 32768.0
             }
         }
+        if let eng = audioEngine, !eng.isRunning {
+            try? eng.start()
+        }
+        if !player.isPlaying {
+            player.play()
+        }
         if speakerMixerNode == nil {
             setOutputLevelThrottled(rms, bins: bins)
         }
-        player.scheduleBuffer(buffer)
+        pendingPCMBufferCount += 1
+        let gen = callGeneration
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.callGeneration == gen else { return }
+                self.pendingPCMBufferCount = max(0, self.pendingPCMBufferCount - 1)
+                if self.pendingPCMBufferCount == 0 && self.responseDoneReceivedForItem {
+                    self.outputLevel = 0
+                    self.speakerWaveformBins = Array(repeating: 0, count: 12)
+                    self.sendPlaybackDoneIfNeeded()
+                    if self.state == .botSpeaking {
+                        self.state = .listening
+                    }
+                }
+            }
+        }
     }
 
     private func sendEvent(_ dict: [String: String]) {

@@ -171,6 +171,7 @@ export function evaluateBotActivity(params: {
   hasFailedSend?: boolean;
   runStartedAtMs?: number | null;
   nowMs?: number;
+  streamingRepliesEnabled?: boolean;
 }): ActivityEvaluation {
   const {
     entries,
@@ -180,6 +181,7 @@ export function evaluateBotActivity(params: {
     hasFailedSend = false,
     runStartedAtMs,
     nowMs = Date.now(),
+    streamingRepliesEnabled = true,
   } = params;
 
   // Suppressed on failed user send
@@ -187,9 +189,14 @@ export function evaluateBotActivity(params: {
     return { active: false, state: 'working', activeToolName: null, graceMs: 0 };
   }
 
-  // Hidden immediately only when a visible assistant message is actively streaming text
-  if (hasVisibleStreamingMessage(entries)) {
+  // Hidden immediately only when live streaming is enabled and a visible assistant message is actively streaming text
+  if (streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) {
     return { active: false, state: 'typing', activeToolName: null, graceMs: 0 };
+  }
+
+  // If streaming is disabled and an assistant entry is still streaming, keep composing activity row visible
+  if (!streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) {
+    return { active: true, state: 'typing', activeToolName: null, graceMs: 0 };
   }
 
   // Check tail turn-ended error
@@ -274,6 +281,8 @@ export interface BotActivityRowProps {
   lang: import('@/lib/i18n').Lang;
   /** Skip quiet-onset grace in unit tests or when immediately visible. */
   immediate?: boolean;
+  /** When false, keep the activity row visible while an assistant entry is still streaming. */
+  streamingRepliesEnabled?: boolean;
 }
 
 export const BotActivityRow: React.FC<BotActivityRowProps> = ({
@@ -292,6 +301,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   hasFailedSend = false,
   lang,
   immediate = false,
+  streamingRepliesEnabled = true,
 }) => {
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(() =>
     isRunning || isComposingMessage ? Date.now() : null,
@@ -312,8 +322,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const [mounted, setMounted] = useState(
     () =>
       !hasFailedSend &&
-      !hasVisibleStreamingMessage(entries) &&
-      evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend }).active,
+      !(streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) &&
+      evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend, streamingRepliesEnabled }).active,
   );
   const [fadingOut, setFadingOut] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -336,8 +346,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         hasFailedSend,
         runStartedAtMs,
         nowMs,
+        streamingRepliesEnabled,
       }),
-    [entries, isRunning, isComposingMessage, needsUser, hasFailedSend, runStartedAtMs, nowMs],
+    [entries, isRunning, isComposingMessage, needsUser, hasFailedSend, runStartedAtMs, nowMs, streamingRepliesEnabled],
   );
 
   // 800ms minimum dwell across all step transitions (toolA -> toolB, tool -> generic, generic -> tool)

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   Brain,
   Check,
@@ -599,33 +600,31 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               placeholder="0 9 * * *"
               className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[13px] font-mono outline-none"
             />
-            <select
-              data-testid="routine-tz-select"
+            <RokBotSelect
+              size="sm"
+              testId="routine-tz-select"
               value={timeZone}
-              onChange={(e) => setTimeZone(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg bg-[var(--rok-bg-card)] text-[12px] outline-none"
-            >
-              {Array.from(new Set([timeZone, ...ROUTINE_TIMEZONES])).map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
+              options={Array.from(new Set([timeZone, ...ROUTINE_TIMEZONES])).map((tz) => ({ value: tz, label: tz }))}
+              onChange={(val) => setTimeZone(val)}
+              className="w-full h-9 bg-[var(--rok-bg-card)]"
+            />
           </div>
         </div>
       )}
 
       {triggerType === 'event' && (
-        <select
-          data-testid="routine-event-select"
+        <RokBotSelect
+          size="sm"
+          testId="routine-event-select"
           value={eventName}
-          onChange={(e) => setEventName(e.target.value)}
-          className="w-full h-9 px-3 rounded-lg bg-[var(--rok-bg-card)] text-[12.5px] outline-none"
-        >
-          <option value="file.changed">{bi('文件变更时 (file.changed)', 'On file change (file.changed)', lang)}</option>
-          <option value="message.mentioned">{bi('被 @ 提及时 (message.mentioned)', 'On mention (message.mentioned)', lang)}</option>
-          <option value="task.completed">{bi('后台任务完成时 (task.completed)', 'On task completion (task.completed)', lang)}</option>
-        </select>
+          options={[
+            { value: 'file.changed', label: bi('文件变更时 (file.changed)', 'On file change (file.changed)', lang) },
+            { value: 'message.mentioned', label: bi('被 @ 提及时 (message.mentioned)', 'On mention (message.mentioned)', lang) },
+            { value: 'task.completed', label: bi('后台任务完成时 (task.completed)', 'On task completion (task.completed)', lang) },
+          ]}
+          onChange={(val) => setEventName(val)}
+          className="w-full h-9 bg-[var(--rok-bg-card)]"
+        />
       )}
 
       <textarea
@@ -1596,16 +1595,18 @@ export const LibrarySubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           placeholder={bi('搜索资料库…', 'Search library…', lang)}
           className="flex-1 min-w-0 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
         />
-        <select
-          data-testid="library-sort-select"
+        <RokBotSelect
+          size="pill"
+          testId="library-sort-select"
           value={sortMode}
-          onChange={(e) => setSortMode(e.target.value as 'newest' | 'name' | 'size')}
-          className="h-8 px-2 rounded-full bg-[var(--rok-bg-surface-2)] text-[11.5px] outline-none"
-        >
-          <option value="newest">{bi('最新', 'Newest', lang)}</option>
-          <option value="name">{bi('名称', 'Name', lang)}</option>
-          <option value="size">{bi('大小', 'Size', lang)}</option>
-        </select>
+          options={[
+            { value: 'newest', label: bi('最新', 'Newest', lang) },
+            { value: 'name', label: bi('名称', 'Name', lang) },
+            { value: 'size', label: bi('大小', 'Size', lang) },
+          ]}
+          onChange={(val) => setSortMode(val as 'newest' | 'name' | 'size')}
+          className="h-8"
+        />
       </div>
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2506,21 +2507,23 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
             <span className="text-xs font-bold uppercase text-[var(--rok-text-secondary)]">
               {bi('工具执行权限策略', 'Tool Permission Matrix', lang)}
             </span>
-            <select
-              data-testid="bot-tools-default-level"
+            <RokBotSelect
+              size="pill"
+              testId="bot-tools-default-level"
               value={botPerms.defaultLevel}
-              onChange={(e) =>
+              options={[
+                { value: 'allow', label: bi('默认允许', 'Default: Allow', lang) },
+                { value: 'ask', label: bi('默认询问', 'Default: Ask', lang) },
+                { value: 'deny', label: bi('默认拒绝', 'Default: Deny', lang) },
+              ]}
+              onChange={(val) =>
                 void persistPerms({
                   ...botPerms,
-                  defaultLevel: e.target.value as ToolPermissionLevel,
+                  defaultLevel: val as ToolPermissionLevel,
                 })
               }
-              className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
-            >
-              <option value="allow">{bi('默认允许', 'Default: Allow', lang)}</option>
-              <option value="ask">{bi('默认询问', 'Default: Ask', lang)}</option>
-              <option value="deny">{bi('默认拒绝', 'Default: Deny', lang)}</option>
-            </select>
+              className="rounded-lg"
+            />
           </div>
 
           <div className="divide-y divide-[var(--rok-border-subtle)]">
@@ -2559,20 +2562,11 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                         {friendlyName}
                       </span>
                     </button>
-                    <select
+                    <div
                       data-testid={`bot-connector-perm-${cid}`}
-                      value={lvl}
-                      onChange={(e) =>
-                        handleConnectorLevel(cid, e.target.value as ToolPermissionLevel)
-                      }
-                      className="sr-only"
                       aria-label={friendlyName}
+                      className="inline-flex p-0.5 rounded-[9px] bg-[var(--rok-bg-surface-2)] shrink-0"
                     >
-                      <option value="allow">{bi('允许', 'Allow', lang)}</option>
-                      <option value="ask">{bi('询问', 'Ask', lang)}</option>
-                      <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
-                    </select>
-                    <div className="inline-flex p-0.5 rounded-[9px] bg-[var(--rok-bg-surface-2)] shrink-0">
                       {(['allow', 'ask', 'deny'] as const).map((opt) => (
                         <button
                           key={opt}
@@ -2614,19 +2608,19 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                                     : ` · ${bi('只读', 'Read-only', lang)}`}
                                 </span>
                               </div>
-                              <select
-                                data-testid={`bot-tool-perm-${tool.id}`}
+                              <RokBotSelect
+                                size="pill"
+                                testId={`bot-tool-perm-${tool.id}`}
                                 value={override ?? 'inherit'}
-                                onChange={(e) => handleToolOverride(tool.id, e.target.value)}
-                                className="h-6 px-2 rounded-md bg-[var(--rok-bg-surface-2)] text-[11px] shrink-0"
-                              >
-                                <option value="inherit">
-                                  {bi('跟随连接器', 'Inherit', lang)}
-                                </option>
-                                <option value="allow">{bi('允许', 'Allow', lang)}</option>
-                                <option value="ask">{bi('询问', 'Ask', lang)}</option>
-                                <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
-                              </select>
+                                options={[
+                                  { value: 'inherit', label: bi('跟随连接器', 'Inherit', lang) },
+                                  { value: 'allow', label: bi('允许', 'Allow', lang) },
+                                  { value: 'ask', label: bi('询问', 'Ask', lang) },
+                                  { value: 'deny', label: bi('拒绝', 'Deny', lang) },
+                                ]}
+                                onChange={(val) => handleToolOverride(tool.id, val)}
+                                className="h-6 rounded-md text-[11px] shrink-0"
+                              />
                             </div>
                           );
                         })}
@@ -2638,17 +2632,19 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                             className="flex items-center justify-between gap-2 text-[11.5px]"
                           >
                             <span className="font-mono truncate">{toolId}</span>
-                            <select
-                              data-testid={`bot-tool-perm-${toolId}`}
+                            <RokBotSelect
+                              size="pill"
+                              testId={`bot-tool-perm-${toolId}`}
                               value={botPerms.tools?.[toolId] ?? 'inherit'}
-                              onChange={(e) => handleToolOverride(toolId, e.target.value)}
-                              className="h-6 px-2 rounded-md bg-[var(--rok-bg-surface-2)] text-[11px] shrink-0"
-                            >
-                              <option value="inherit">{bi('跟随连接器', 'Inherit', lang)}</option>
-                              <option value="allow">{bi('允许', 'Allow', lang)}</option>
-                              <option value="ask">{bi('询问', 'Ask', lang)}</option>
-                              <option value="deny">{bi('拒绝', 'Deny', lang)}</option>
-                            </select>
+                              options={[
+                                { value: 'inherit', label: bi('跟随连接器', 'Inherit', lang) },
+                                { value: 'allow', label: bi('允许', 'Allow', lang) },
+                                { value: 'ask', label: bi('询问', 'Ask', lang) },
+                                { value: 'deny', label: bi('拒绝', 'Deny', lang) },
+                              ]}
+                              onChange={(val) => handleToolOverride(toolId, val)}
+                              className="h-6 rounded-md text-[11px] shrink-0"
+                            />
                           </div>
                         ))}
                     </div>

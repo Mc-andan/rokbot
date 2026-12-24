@@ -13,7 +13,11 @@ import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
+import { COMMON_PROVIDER_CATALOG } from '../kernel/provider-catalog.js';
+import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
+import type { OAuthQuotaService, QuotaHistoryRange } from '../kernel/oauth-quota.js';
+import type { ModelModality } from '@rokbot/protocol';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
@@ -21,11 +25,13 @@ import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import {
   assertSafeMutationOrigin,
   badRequest,
+  conflict,
   cookie,
   forbidden,
   HttpError,
   isHttpsRequest,
   notFound,
+  parseCookies,
   readJson,
   sendJson,
 } from '../util/http.js';
@@ -58,6 +64,8 @@ export interface AdminDeps {
   router: ModelRouter;
   kernel?: AgentKernel;
   modelOAuth?: ModelOAuthManager;
+  oauthQuota?: OAuthQuotaService;
+  providerPlugins?: ProviderPluginManager;
   hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
   boxManager: BoxManager;
   scheduler: AutomationScheduler;
@@ -135,6 +143,549 @@ function isMcpConnectorId(deps: AdminDeps, id: string): boolean {
   return deps.connectors.listCatalog().some((c) => c.id === id);
 }
 
+function isLoopbackIp(raw: string): boolean {
+  const cleaned = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return cleaned === '127.0.0.1' || cleaned === '::1' || cleaned === '::ffff:127.0.0.1';
+}
+
+export function isLoopbackAdminRequest(req: IncomingMessage): boolean {
+  const remote = req.socket?.remoteAddress ?? '';
+  if (!remote || !isLoopbackIp(remote)) return false;
+
+  const xff = req.headers['x-forwarded-for'];
+  const xffRaw = Array.isArray(xff) ? xff.join(',') : xff;
+  if (typeof xffRaw === 'string' && xffRaw.trim().length > 0) {
+    const parts = xffRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.some((p) => !isLoopbackIp(p))) return false;
+  }
+
+  const xri = req.headers['x-real-ip'];
+  const xriRaw = Array.isArray(xri) ? xri[0] : xri;
+  if (typeof xriRaw === 'string' && xriRaw.trim().length > 0 && !isLoopbackIp(xriRaw)) {
+    return false;
+  }
+
+  return true;
+}
+
+const ADMIN_DEFAULT_PROACTIVE_DEFAULTS = {
+  enabled: true,
+  mode: 'full' as 'off' | 'task_only' | 'full',
+  personaAdapt: true,
+  quietHours: { enabled: true, start: '22:30', end: '08:00' },
+  maxDailyPerBot: 3,
+  minIntervalMinutes: 60,
+  checkInIntervalMinutes: 120,
+  milestoneReportMinutes: 5,
+  backoffAfterUnanswered: 2,
+};
+
+function mapCanonicalProactiveMode(raw: unknown): 'inherit' | 'off' | 'task_only' | 'full' {
+  if (raw === 'inherit' || raw === 'off' || raw === 'task_only' || raw === 'full') return raw;
+  if (raw === 'silent') return 'off';
+  if (raw === 'digest') return 'task_only';
+  if (raw === 'active') return 'full';
+  return 'inherit';
+}
+
+function readProactiveBotRow(db: HostDatabase, agentId: string) {
+  const row = db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return null;
+  const mode = mapCanonicalProactiveMode(row.mode);
+  const qhMode =
+    row.quiet_hours_mode === 'custom' || row.quiet_hours_mode === 'off' ? row.quiet_hours_mode : 'inherit';
+  return {
+    agentId,
+    enabled: Boolean(row.enabled),
+    mode,
+    styleOverride: typeof row.style_override === 'string' ? row.style_override : 'auto',
+    cooldownMinutes: Number(row.cooldown_minutes ?? 60),
+    quietHours: {
+      mode: qhMode as 'inherit' | 'custom' | 'off',
+      enabled: qhMode !== 'off',
+      start: typeof row.quiet_hours_start === 'string' ? row.quiet_hours_start : undefined,
+      end: typeof row.quiet_hours_end === 'string' ? row.quiet_hours_end : undefined,
+    },
+    quietHoursStart: typeof row.quiet_hours_start === 'string' ? row.quiet_hours_start : undefined,
+    quietHoursEnd: typeof row.quiet_hours_end === 'string' ? row.quiet_hours_end : undefined,
+    timeZone: typeof row.time_zone === 'string' ? row.time_zone : undefined,
+    customHint: typeof row.custom_hint === 'string' ? row.custom_hint : '',
+    topics: (() => {
+      try {
+        return JSON.parse(String(row.topics_json ?? '[]')) as string[];
+      } catch {
+        return [];
+      }
+    })(),
+    maxDailyMessages: Number(row.max_daily_messages ?? 5),
+    updatedAtMs: Number(row.updated_at_ms),
+  };
+}
+
+function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<string, unknown>) {
+  const cur = readProactiveBotRow(db, agentId);
+  const now = Date.now();
+  const mode = patch.mode !== undefined ? mapCanonicalProactiveMode(patch.mode) : (cur?.mode ?? 'inherit');
+  const enabled =
+    typeof patch.enabled === 'boolean'
+      ? patch.enabled
+      : mode === 'off'
+        ? false
+        : mode === 'full' || mode === 'task_only'
+          ? true
+          : (cur?.enabled ?? false);
+  const styleOverride =
+    typeof patch.styleOverride === 'string' &&
+    ['auto', 'executive', 'companion', 'coach', 'researcher', 'concise'].includes(patch.styleOverride)
+      ? patch.styleOverride
+      : (cur?.styleOverride ?? 'auto');
+  const cooldownMinutes =
+    typeof patch.cooldownMinutes === 'number' && Number.isFinite(patch.cooldownMinutes)
+      ? Math.max(0, Math.round(patch.cooldownMinutes))
+      : (cur?.cooldownMinutes ?? 60);
+  const qhObj = patch.quietHours && typeof patch.quietHours === 'object' ? (patch.quietHours as Record<string, unknown>) : null;
+  const quietHoursMode =
+    qhObj && (qhObj.mode === 'inherit' || qhObj.mode === 'custom' || qhObj.mode === 'off')
+      ? qhObj.mode
+      : qhObj && qhObj.enabled === false
+        ? 'off'
+        : typeof patch.quietHoursStart === 'string' || typeof patch.quietHoursEnd === 'string'
+          ? 'custom'
+          : (cur?.quietHours.mode ?? 'inherit');
+  const quietHoursStart =
+    typeof qhObj?.start === 'string'
+      ? qhObj.start
+      : typeof patch.quietHoursStart === 'string'
+        ? patch.quietHoursStart
+        : (cur?.quietHoursStart ?? null);
+  const quietHoursEnd =
+    typeof qhObj?.end === 'string'
+      ? qhObj.end
+      : typeof patch.quietHoursEnd === 'string'
+        ? patch.quietHoursEnd
+        : (cur?.quietHoursEnd ?? null);
+  const timeZone = typeof patch.timeZone === 'string' ? patch.timeZone : (cur?.timeZone ?? null);
+  const customHint = typeof patch.customHint === 'string' ? patch.customHint : (cur?.customHint ?? null);
+  const topics = Array.isArray(patch.topics) ? patch.topics.map(String) : (cur?.topics ?? []);
+  const maxDailyMessages =
+    typeof patch.maxDailyMessages === 'number' && Number.isFinite(patch.maxDailyMessages)
+      ? Math.max(0, Math.round(patch.maxDailyMessages))
+      : typeof patch.maxDailyPerBot === 'number' && Number.isFinite(patch.maxDailyPerBot)
+        ? Math.max(0, Math.round(patch.maxDailyPerBot))
+        : (cur?.maxDailyMessages ?? 5);
+
+  db.db
+    .prepare(
+      `INSERT INTO proactive_configs (
+         agent_id, enabled, mode, style_override, cooldown_minutes, quiet_hours_mode, quiet_hours_start,
+         quiet_hours_end, time_zone, custom_hint, topics_json, max_daily_messages, updated_at_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(agent_id) DO UPDATE SET
+         enabled = excluded.enabled,
+         mode = excluded.mode,
+         style_override = excluded.style_override,
+         cooldown_minutes = excluded.cooldown_minutes,
+         quiet_hours_mode = excluded.quiet_hours_mode,
+         quiet_hours_start = excluded.quiet_hours_start,
+         quiet_hours_end = excluded.quiet_hours_end,
+         time_zone = excluded.time_zone,
+         custom_hint = excluded.custom_hint,
+         topics_json = excluded.topics_json,
+         max_daily_messages = excluded.max_daily_messages,
+         updated_at_ms = excluded.updated_at_ms`,
+    )
+    .run(
+      agentId,
+      enabled ? 1 : 0,
+      mode,
+      styleOverride,
+      cooldownMinutes,
+      quietHoursMode,
+      quietHoursStart,
+      quietHoursEnd,
+      timeZone,
+      customHint,
+      JSON.stringify(topics),
+      maxDailyMessages,
+      now,
+    );
+  return readProactiveBotRow(db, agentId);
+}
+
+const MEDIA_SECTION_KEYS = ['realtimeVoice', 'stt', 'tts', 'imageGen', 'webSearch'] as const;
+type MediaSectionKey = (typeof MEDIA_SECTION_KEYS)[number];
+
+const DEFAULT_MEDIA_CONFIG: Record<MediaSectionKey, Record<string, unknown>> = {
+  realtimeVoice: {
+    enabled: true,
+    provider: 'openai',
+    url: '',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    model: 'gpt-4o-realtime-preview',
+    voice: 'alloy',
+  },
+  stt: {
+    enabled: true,
+    provider: 'host-native',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    model: 'whisper-1',
+    language: 'auto',
+  },
+  tts: {
+    enabled: true,
+    provider: 'host-native',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    model: 'tts-1',
+    voice: 'alloy',
+    speed: 1.0,
+  },
+  imageGen: {
+    enabled: true,
+    provider: 'demo',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    model: 'gpt-image-1',
+    size: '1024x1024',
+  },
+  webSearch: {
+    enabled: true,
+    provider: 'duckduckgo',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    maxResults: 5,
+  },
+};
+
+function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unknown>): void {
+  const syncJsonFile = (filename: string, mutator: (obj: Record<string, unknown>) => void) => {
+    try {
+      const fp = path.join(dataDir, filename);
+      const existing = fs.existsSync(fp) ? (JSON.parse(fs.readFileSync(fp, 'utf8')) as Record<string, unknown>) : {};
+      mutator(existing);
+      fs.writeFileSync(fp, JSON.stringify(existing, null, 2), 'utf8');
+    } catch {
+      // non-fatal if read-only or malformed
+    }
+  };
+
+  const sttCfg = next.stt && typeof next.stt === 'object' ? (next.stt as Record<string, unknown>) : null;
+  if (
+    sttCfg &&
+    (typeof sttCfg.endpoint === 'string' ||
+      typeof sttCfg.baseUrl === 'string' ||
+      typeof sttCfg.model === 'string' ||
+      typeof sttCfg.oauthAccountId === 'string')
+  ) {
+    syncJsonFile('speech.json', (obj) => {
+      if (typeof sttCfg.enabled === 'boolean') obj.enabled = sttCfg.enabled;
+      if (typeof sttCfg.provider === 'string') obj.provider = sttCfg.provider;
+      if (typeof sttCfg.providerId === 'string' && sttCfg.providerId.trim()) obj.providerId = sttCfg.providerId;
+      if (typeof sttCfg.oauthAccountId === 'string' && sttCfg.oauthAccountId.trim()) {
+        obj.oauthAccountId = sttCfg.oauthAccountId.trim();
+        delete obj.apiKey;
+      } else if (sttCfg.oauthAccountId === '') {
+        delete obj.oauthAccountId;
+      }
+      if (typeof sttCfg.model === 'string') obj.model = sttCfg.model;
+      if (typeof sttCfg.language === 'string') obj.language = sttCfg.language;
+      const sttEp =
+        (typeof sttCfg.endpoint === 'string' && sttCfg.endpoint.trim()) ||
+        (typeof sttCfg.baseUrl === 'string' && sttCfg.baseUrl.trim()) ||
+        '';
+      if (sttEp) obj.endpoint = sttEp;
+      if (typeof sttCfg.apiKey === 'string' && sttCfg.apiKey.trim()) obj.apiKey = sttCfg.apiKey.trim();
+    });
+  }
+
+  const ttsCfg = next.tts && typeof next.tts === 'object' ? (next.tts as Record<string, unknown>) : null;
+  const rtCfg =
+    next.realtimeVoice && typeof next.realtimeVoice === 'object'
+      ? (next.realtimeVoice as Record<string, unknown>)
+      : null;
+  if (ttsCfg || rtCfg) {
+    syncJsonFile('voice.json', (obj) => {
+      if (rtCfg && typeof rtCfg.enabled === 'boolean') obj.enabled = rtCfg.enabled;
+      const ttsObj = obj.tts && typeof obj.tts === 'object' ? (obj.tts as Record<string, unknown>) : {};
+      if (ttsCfg) {
+        if (typeof ttsCfg.provider === 'string') ttsObj.provider = ttsCfg.provider;
+        if (typeof ttsCfg.providerId === 'string' && ttsCfg.providerId.trim()) ttsObj.providerId = ttsCfg.providerId;
+        if (typeof ttsCfg.oauthAccountId === 'string' && ttsCfg.oauthAccountId.trim()) {
+          ttsObj.oauthAccountId = ttsCfg.oauthAccountId.trim();
+          delete ttsObj.apiKey;
+        } else if (ttsCfg.oauthAccountId === '') {
+          delete ttsObj.oauthAccountId;
+        }
+        if (typeof ttsCfg.model === 'string') ttsObj.model = ttsCfg.model;
+        if (typeof ttsCfg.voice === 'string') ttsObj.voice = ttsCfg.voice;
+        if (typeof ttsCfg.speed === 'number') ttsObj.speed = ttsCfg.speed;
+        const ttsEp =
+          (typeof ttsCfg.endpoint === 'string' && ttsCfg.endpoint.trim()) ||
+          (typeof ttsCfg.baseUrl === 'string' && ttsCfg.baseUrl.trim()) ||
+          '';
+        if (ttsEp) ttsObj.endpoint = ttsEp;
+        if (typeof ttsCfg.apiKey === 'string' && ttsCfg.apiKey.trim()) ttsObj.apiKey = ttsCfg.apiKey.trim();
+      }
+      obj.tts = ttsObj;
+    });
+  }
+
+  const imgCfg =
+    next.imageGen && typeof next.imageGen === 'object' ? (next.imageGen as Record<string, unknown>) : null;
+  if (imgCfg && typeof imgCfg.model === 'string' && imgCfg.model.trim()) {
+    const imgBase =
+      (typeof imgCfg.baseUrl === 'string' && imgCfg.baseUrl.trim()) ||
+      (typeof imgCfg.endpoint === 'string' && imgCfg.endpoint.trim().replace(/\/(images\/generations|responses)\/?$/i, '')) ||
+      '';
+    const isCodexImg =
+      imgCfg.provider === 'openai-codex' || imgBase.toLowerCase().includes('chatgpt.com/backend-api/codex');
+    const oauthAcctId = typeof imgCfg.oauthAccountId === 'string' ? imgCfg.oauthAccountId.trim() : '';
+    const apiKey = typeof imgCfg.apiKey === 'string' ? imgCfg.apiKey.trim() : '';
+    if (imgBase || oauthAcctId) {
+      const mediaProvId =
+        (typeof imgCfg.providerId === 'string' && imgCfg.providerId.trim()) ||
+        (isCodexImg ? 'prov-oauth-openai-codex' : 'admin-image-default');
+      const mediaModelId = `admin-img:${mediaProvId}:${imgCfg.model.trim()}`;
+      syncJsonFile('media.json', (obj) => {
+        obj.version = 1;
+        const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
+        const provEntry: Record<string, unknown> = {
+          id: mediaProvId,
+          name: typeof imgCfg.providerName === 'string' ? imgCfg.providerName : String(imgCfg.provider || 'OpenAI'),
+          adapter: isCodexImg ? 'chatgpt-codex-images' : 'openai-images',
+          baseUrl: (imgBase || 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, ''),
+          enabled: imgCfg.enabled !== false,
+          ...(oauthAcctId ? { oauthAccountId: oauthAcctId } : {}),
+          ...(apiKey && !oauthAcctId ? { apiKey } : {}),
+        };
+        obj.providers = [...prevProvs.filter((p) => p?.id !== mediaProvId), provEntry];
+
+        const prevModels = Array.isArray(obj.models) ? (obj.models as Array<Record<string, unknown>>) : [];
+        const modelEntry: Record<string, unknown> = {
+          id: mediaModelId,
+          providerId: mediaProvId,
+          model: imgCfg.model!.toString().trim(),
+          kind: 'image',
+          enabled: imgCfg.enabled !== false,
+          name: imgCfg.model!.toString().trim(),
+        };
+        obj.models = [...prevModels.filter((m) => m?.id !== mediaModelId), modelEntry];
+
+        const prevDefaults = obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
+        obj.defaults = { ...prevDefaults, image: mediaModelId };
+      });
+    }
+  }
+}
+
+function normalizeMediaConfig(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of MEDIA_SECTION_KEYS) {
+    const incoming = raw[key] && typeof raw[key] === 'object' && !Array.isArray(raw[key])
+      ? (raw[key] as Record<string, unknown>)
+      : {};
+    out[key] = { ...DEFAULT_MEDIA_CONFIG[key], ...incoming };
+  }
+  if (typeof raw.updatedAtMs === 'number') {
+    out.updatedAtMs = raw.updatedAtMs;
+  }
+  return out;
+}
+
+function mergeMediaSection(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...existing };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (k === 'apiKey' || k === 'hasApiKey' || k === 'clearApiKey') continue;
+    next[k] = v;
+  }
+  if (incoming.clearApiKey === true) {
+    next.apiKey = '';
+  } else if (typeof incoming.apiKey === 'string') {
+    const trimmed = incoming.apiKey.trim();
+    if (trimmed && trimmed !== '••••••••') {
+      next.apiKey = trimmed;
+    }
+    // empty string or mask preserves existing apiKey
+  }
+  return next;
+}
+
+function redactMediaConfig(stored: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of MEDIA_SECTION_KEYS) {
+    const secRaw = stored[key] && typeof stored[key] === 'object' && !Array.isArray(stored[key])
+      ? (stored[key] as Record<string, unknown>)
+      : {};
+    const rawKey = typeof secRaw.apiKey === 'string' ? secRaw.apiKey.trim() : '';
+    const copy: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(secRaw)) {
+      if (k === 'apiKey' || k === 'clearApiKey') continue;
+      copy[k] = v;
+    }
+    copy.hasApiKey = rawKey.length > 0;
+    out[key] = copy;
+  }
+  if (typeof stored.updatedAtMs === 'number') {
+    out.updatedAtMs = stored.updatedAtMs;
+  }
+  return out;
+}
+
+const KEY_OPTIONAL_PROVIDERS = new Set(['', 'demo', 'host-native', 'duckduckgo', 'local', 'ollama', 'none', 'builtin']);
+
+async function testMediaSection(
+  kind: MediaSectionKey,
+  cfg: Record<string, unknown>,
+): Promise<{ ok: boolean; kind: MediaSectionKey; latencyMs: number; message: string; detail: Record<string, unknown> }> {
+  const start = Date.now();
+  const provider = typeof cfg.provider === 'string' ? cfg.provider.trim().toLowerCase() : '';
+  const enabled = cfg.enabled !== false;
+  const rawUrl =
+    (typeof cfg.endpoint === 'string' && cfg.endpoint.trim()) ||
+    (typeof cfg.baseUrl === 'string' && cfg.baseUrl.trim()) ||
+    (typeof cfg.url === 'string' && cfg.url.trim()) ||
+    '';
+  const apiKey = typeof cfg.apiKey === 'string' ? cfg.apiKey.trim() : '';
+
+  if (!enabled) {
+    return {
+      ok: false,
+      kind,
+      latencyMs: Date.now() - start,
+      message: 'Service is disabled',
+      detail: { enabled: false, provider },
+    };
+  }
+
+  if (!rawUrl && KEY_OPTIONAL_PROVIDERS.has(provider)) {
+    return {
+      ok: true,
+      kind,
+      latencyMs: Date.now() - start,
+      message: `Built-in provider "${provider || 'default'}" ready`,
+      detail: { provider: provider || 'default', hasApiKey: Boolean(apiKey) },
+    };
+  }
+
+  if (rawUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return {
+        ok: false,
+        kind,
+        latencyMs: Date.now() - start,
+        message: `Invalid endpoint URL: ${rawUrl}`,
+        detail: { provider, url: rawUrl },
+      };
+    }
+    const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
+    const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (!isHttp && !(kind === 'realtimeVoice' && isWs)) {
+      return {
+        ok: false,
+        kind,
+        latencyMs: Date.now() - start,
+        message: `Unsupported URL protocol: ${parsed.protocol}`,
+        detail: { provider, protocol: parsed.protocol },
+      };
+    }
+    const isLocalHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+    const hasOAuth = typeof cfg.oauthAccountId === 'string' && cfg.oauthAccountId.trim().length > 0;
+    if (!apiKey && !hasOAuth && !isLocalHost && !KEY_OPTIONAL_PROVIDERS.has(provider)) {
+      return {
+        ok: false,
+        kind,
+        latencyMs: Date.now() - start,
+        message: 'API key is required for this provider',
+        detail: { provider, hasApiKey: false, url: parsed.origin },
+      };
+    }
+    if (hasOAuth && !apiKey) {
+      return {
+        ok: true,
+        kind,
+        latencyMs: Date.now() - start,
+        message: 'OAuth-managed provider ready',
+        detail: { provider, hasOAuth: true, origin: parsed.origin },
+      };
+    }
+    if (isWs) {
+      return {
+        ok: true,
+        kind,
+        latencyMs: Date.now() - start,
+        message: 'Realtime WebSocket URL valid',
+        detail: { provider, protocol: parsed.protocol, origin: parsed.host, hasApiKey: Boolean(apiKey) },
+      };
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 3500);
+    timer.unref?.();
+    try {
+      const headers: Record<string, string> = {};
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      let resp = await fetch(parsed.toString(), { method: 'HEAD', headers, signal: ac.signal });
+      if (resp.status === 405) {
+        resp = await fetch(parsed.toString(), { method: 'GET', headers, signal: ac.signal });
+      }
+      const reachable = resp.status > 0 && resp.status < 500;
+      return {
+        ok: reachable,
+        kind,
+        latencyMs: Date.now() - start,
+        message: reachable ? `Endpoint reachable (HTTP ${resp.status})` : `Endpoint returned HTTP ${resp.status}`,
+        detail: { provider, status: resp.status, origin: parsed.origin, hasApiKey: Boolean(apiKey) },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? (err.name === 'AbortError' ? 'Connection timed out (3.5s)' : err.message) : String(err);
+      return {
+        ok: false,
+        kind,
+        latencyMs: Date.now() - start,
+        message: msg,
+        detail: { provider, origin: parsed.origin, hasApiKey: Boolean(apiKey) },
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!apiKey && !KEY_OPTIONAL_PROVIDERS.has(provider)) {
+    return {
+      ok: false,
+      kind,
+      latencyMs: Date.now() - start,
+      message: `API key required for provider "${provider}"`,
+      detail: { provider, hasApiKey: false },
+    };
+  }
+
+  return {
+    ok: true,
+    kind,
+    latencyMs: Date.now() - start,
+    message: `Provider "${provider || 'default'}" configuration valid`,
+    detail: { provider: provider || 'default', hasApiKey: Boolean(apiKey) },
+  };
+}
+
 export async function handleAdminApi(
   req: IncomingMessage,
   res: ServerResponse,
@@ -152,10 +703,15 @@ export async function handleAdminApi(
   }
 
   /* -------------------------- Public Admin Routes -------------------------- */
+  const isLocalRequest = isLoopbackAdminRequest(req);
+
   if (sub === '/status' && method === 'GET') {
+    const initialized = deps.auth.isInitialized();
     sendJson(res, 200, {
       ok: true,
-      initialized: deps.auth.isInitialized(),
+      initialized,
+      isLocalRequest,
+      setupTokenRequired: !initialized && !isLocalRequest,
       hostVersion: HOST_VERSION,
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
     });
@@ -203,6 +759,14 @@ export async function handleAdminApi(
     const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
     adminRateLimiter.consumeOrThrow(`admin-setup:${remoteIp}`, 15, 60_000, 'too many setup attempts; retry later');
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const hdrTokRaw = req.headers['x-rokbot-setup-token'];
+    const hdrTok = Array.isArray(hdrTokRaw) ? hdrTokRaw[0] : hdrTokRaw;
+    const suppliedToken = (typeof body.setupToken === 'string' ? body.setupToken : typeof hdrTok === 'string' ? hdrTok : '').trim();
+    if (!isLocalRequest || suppliedToken.length > 0) {
+      if (!suppliedToken || !deps.auth.verifySetupToken(suppliedToken)) {
+        throw forbidden('invalid or missing setup token');
+      }
+    }
     const user = deps.auth.setupFirstRun({
       username: typeof body.username === 'string' ? body.username : 'admin',
       displayName: typeof body.displayName === 'string' ? body.displayName : 'Admin',
@@ -281,11 +845,15 @@ export async function handleAdminApi(
     const webClientAvailable = Boolean(
       deps.webDistDir && fs.existsSync(path.join(deps.webDistDir, 'index.html')),
     );
+    const initialized = deps.auth.isInitialized();
+    const setupTokenRequired = !initialized && !isLocalRequest;
     try {
       const auth = deps.auth.authenticateAdminSession(req, false);
       sendJson(res, 200, {
         authenticated: true,
-        initialized: deps.auth.isInitialized(),
+        initialized,
+        isLocalRequest,
+        setupTokenRequired,
         publicUrl,
         webLoginUrl,
         webClientAvailable,
@@ -299,7 +867,9 @@ export async function handleAdminApi(
     } catch {
       sendJson(res, 200, {
         authenticated: false,
-        initialized: deps.auth.isInitialized(),
+        initialized,
+        isLocalRequest,
+        setupTokenRequired,
         publicUrl,
         webLoginUrl,
         webClientAvailable,
@@ -464,6 +1034,58 @@ export async function handleAdminApi(
     const d30Period = usage.periods.find((p) => p.id === '30d');
     const computers = deps.cuaRelay.listComputers();
     const installedConns = deps.connectors.listInstalled();
+    const boxCfg = deps.boxManager.getPublicConfig();
+    const boxReady =
+      boxCfg.mode === 'none'
+        ? false
+        : boxCfg.mode === 'host'
+          ? true
+          : Boolean(boxCfg.remoteExecUrl && boxCfg.hasRemoteToken);
+    const updatesCfg = deps.updates?.getConfig();
+    const updatesStatus = deps.updates?.getStatus();
+    let updatesLatest: string | null = null;
+    if (updatesStatus) {
+      for (const k of ['web', 'mac', 'win', 'linux', 'android', 'ios'] as const) {
+        const p = updatesStatus.platforms?.[k];
+        if (p?.versionName) {
+          updatesLatest = `${k}: ${p.versionName}`;
+          break;
+        }
+      }
+    }
+    const invites = deps.db.getJsonScope<Record<string, unknown>[]>('invite_tokens', []);
+    const nowMs = Date.now();
+    const invitesActiveCount = invites.filter((inv) => {
+      if (inv.revokedAtMs) return false;
+      const exp = Number(inv.expiresAtMs ?? 0);
+      if (exp > 0 && exp <= nowMs) return false;
+      const maxUses = Number(inv.maxUses ?? 1);
+      const uses = Number(inv.uses ?? 0);
+      return uses < maxUses;
+    }).length;
+    const securityAuditCount = (
+      deps.db.db.prepare('SELECT COUNT(*) AS c FROM security_audit_logs').get() as { c: number } | undefined
+    )?.c ?? 0;
+    const skillsCount = (deps.db.db.prepare('SELECT COUNT(*) AS c FROM skills').get() as { c: number } | undefined)?.c ?? 0;
+    const automationsCount = deps.scheduler.listAll().length;
+    const hostSettings = deps.db.getHostSettings(auth.user.id);
+    const webhooksCount = (
+      deps.db.db.prepare('SELECT COUNT(*) AS c FROM webhooks').get() as { c: number } | undefined
+    )?.c ?? 0;
+    const rawMedia = deps.db.getJsonScope<Record<string, unknown>>('media_config', {});
+    const mediaConfigured = MEDIA_SECTION_KEYS.some((k) => {
+      const sec = rawMedia[k];
+      if (!sec || typeof sec !== 'object') return false;
+      const o = sec as Record<string, unknown>;
+      return Boolean(
+        (typeof o.apiKey === 'string' && o.apiKey.trim()) ||
+          (typeof o.endpoint === 'string' && o.endpoint.trim()) ||
+          (typeof o.baseUrl === 'string' && o.baseUrl.trim()) ||
+          (typeof o.url === 'string' && o.url.trim()),
+      );
+    });
+    const webClientAvailable = Boolean(deps.webDistDir && fs.existsSync(path.join(deps.webDistDir, 'index.html')));
+    const publicUrl = deps.origin ?? `${url.protocol}//${url.host}`;
     sendJson(res, 200, {
       ok: true,
       initialized: deps.auth.isInitialized(),
@@ -490,12 +1112,516 @@ export async function handleAdminApi(
       },
       devicesCount: deps.db.countActiveDevices(),
       usersCount: deps.db.countUsers(),
+      moduleSummaries: {
+        boxMode: boxCfg.mode,
+        boxReady,
+        updatesEnabled: Boolean(updatesCfg?.enabled),
+        updatesLatest,
+        invitesActiveCount,
+        securityAuditCount,
+        skillsCount,
+        automationsCount,
+        autoApproveEnabled: Boolean(hostSettings.autoReviewInstructions?.isEnabled),
+        webhooksCount,
+        mediaConfigured,
+        webClientAvailable,
+        publicUrl,
+      },
     });
     return true;
   }
 
+  if (sub === '/profile' && method === 'PATCH') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const cookies = parseCookies(req.headers.cookie);
+    const currentSessionId = cookies[ADMIN_COOKIE_NAME];
+    const changingPassword = typeof body.newPassword === 'string' && body.newPassword.length > 0;
+    const updated = deps.auth.updateAdminProfile(
+      auth.user.id,
+      {
+        displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+        currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : undefined,
+        newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+      },
+      { currentSessionId },
+    );
+    if (changingPassword) {
+      deps.db.recordSecurityAudit({
+        eventType: 'admin_password_changed',
+        actorUserId: auth.user.id,
+        targetId: auth.user.id,
+        remoteIp: req.socket.remoteAddress ?? '127.0.0.1',
+        outcome: 'allowed',
+        detail: { username: updated.username },
+      });
+    }
+    sendJson(res, 200, {
+      ok: true,
+      user: { id: updated.id, username: updated.username, displayName: updated.displayName, role: updated.role },
+    });
+    return true;
+  }
+
+  if (sub === '/usage/report' && method === 'GET') {
+    const tz = url.searchParams.get('timeZone') || 'UTC';
+    const range = url.searchParams.get('range') || '7d';
+    const offsetRaw = Number(url.searchParams.get('offset') ?? '0');
+    const limitRaw = Number(url.searchParams.get('limit') ?? '50');
+    const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 50;
+    const filters: Record<string, string> = {};
+    const agentParam = url.searchParams.get('agentId') ?? url.searchParams.get('agent');
+    const modelParam = url.searchParams.get('model');
+    const providerParam = url.searchParams.get('providerId') ?? url.searchParams.get('provider');
+    const userParam = url.searchParams.get('userId') ?? url.searchParams.get('user');
+    const statusParam = url.searchParams.get('status');
+    if (agentParam) filters.agent = agentParam;
+    if (modelParam) filters.model = modelParam;
+    if (providerParam) filters.provider = providerParam;
+    if (userParam) filters.user = userParam;
+    if (statusParam) filters.status = statusParam;
+
+    const report = buildUsageReport(deps.db, auth.user.id, 'admin', {
+      timeZone: tz,
+      range,
+      from: url.searchParams.get('from') ?? undefined,
+      to: url.searchParams.get('to') ?? undefined,
+      scope: 'all',
+      filters,
+      offset,
+      limit,
+    });
+    sendJson(res, 200, {
+      ...report,
+      filterOptions: {
+        bots: report.options.agent,
+        models: report.options.model,
+        providers: report.options.provider,
+        users: report.options.user,
+      },
+    });
+    return true;
+  }
+
+  if (sub === '/tasks/overview' && method === 'GET') {
+    const bots = deps.db.getTasksOverview(auth.user.id, 'admin');
+    const runningCount = bots.filter((b) => Boolean(b.isRunning)).length;
+    const defaultsKey = `proactive_defaults:${auth.user.id}`;
+    const defaults = {
+      ...ADMIN_DEFAULT_PROACTIVE_DEFAULTS,
+      ...deps.db.getJsonScope<Partial<typeof ADMIN_DEFAULT_PROACTIVE_DEFAULTS>>(defaultsKey, {}),
+    };
+    const history = deps.db
+      .getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, [])
+      .slice(0, 50);
+    const botConfigs: Record<string, unknown> = {};
+    for (const ag of deps.db.listAgentRecordsForUser(auth.user.id, 'admin')) {
+      const cfg = readProactiveBotRow(deps.db, ag.id);
+      if (cfg) botConfigs[ag.id] = cfg;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      bots,
+      runningCount,
+      proactive: {
+        settings: { ...defaults, bots: botConfigs },
+        history,
+      },
+    });
+    return true;
+  }
+
+  if (sub === '/proactive/settings' && (method === 'GET' || method === 'PUT')) {
+    const defaultsKey = `proactive_defaults:${auth.user.id}`;
+    let defaults = {
+      ...ADMIN_DEFAULT_PROACTIVE_DEFAULTS,
+      ...deps.db.getJsonScope<Partial<typeof ADMIN_DEFAULT_PROACTIVE_DEFAULTS>>(defaultsKey, {}),
+    };
+    if (method === 'PUT') {
+      const patch = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const incomingRaw =
+        patch.settings && typeof patch.settings === 'object' ? (patch.settings as Record<string, unknown>) : patch;
+      const flatPatch: Record<string, unknown> = {};
+      for (const k of [
+        'enabled',
+        'mode',
+        'personaAdapt',
+        'quietHours',
+        'maxDailyPerBot',
+        'minIntervalMinutes',
+        'checkInIntervalMinutes',
+        'milestoneReportMinutes',
+        'backoffAfterUnanswered',
+      ]) {
+        if (incomingRaw[k] !== undefined) flatPatch[k] = incomingRaw[k];
+      }
+      const dPatch =
+        incomingRaw.defaults && typeof incomingRaw.defaults === 'object'
+          ? { ...flatPatch, ...(incomingRaw.defaults as Record<string, unknown>) }
+          : Object.keys(flatPatch).length > 0
+            ? flatPatch
+            : null;
+      if (dPatch) {
+        defaults = {
+          ...defaults,
+          ...(typeof dPatch.enabled === 'boolean' ? { enabled: dPatch.enabled } : {}),
+          ...(dPatch.mode !== undefined
+            ? {
+                mode:
+                  mapCanonicalProactiveMode(dPatch.mode) === 'inherit'
+                    ? defaults.mode
+                    : (mapCanonicalProactiveMode(dPatch.mode) as 'off' | 'task_only' | 'full'),
+              }
+            : {}),
+          ...(typeof dPatch.personaAdapt === 'boolean' ? { personaAdapt: dPatch.personaAdapt } : {}),
+          ...(dPatch.quietHours && typeof dPatch.quietHours === 'object'
+            ? {
+                quietHours: {
+                  ...defaults.quietHours,
+                  ...(dPatch.quietHours as { enabled?: boolean; start?: string; end?: string }),
+                },
+              }
+            : {}),
+          ...(typeof dPatch.maxDailyPerBot === 'number' ? { maxDailyPerBot: Math.max(0, Math.round(dPatch.maxDailyPerBot)) } : {}),
+          ...(typeof dPatch.minIntervalMinutes === 'number' ? { minIntervalMinutes: Math.max(1, Math.round(dPatch.minIntervalMinutes)) } : {}),
+          ...(typeof dPatch.checkInIntervalMinutes === 'number' ? { checkInIntervalMinutes: Math.max(1, Math.round(dPatch.checkInIntervalMinutes)) } : {}),
+          ...(typeof dPatch.milestoneReportMinutes === 'number' ? { milestoneReportMinutes: Math.max(1, Math.round(dPatch.milestoneReportMinutes)) } : {}),
+          ...(typeof dPatch.backoffAfterUnanswered === 'number' ? { backoffAfterUnanswered: Math.max(1, Math.round(dPatch.backoffAfterUnanswered)) } : {}),
+        };
+        deps.db.setJsonScope(defaultsKey, defaults);
+      }
+      if (incomingRaw.bots && typeof incomingRaw.bots === 'object') {
+        for (const [botId, botCfg] of Object.entries(incomingRaw.bots as Record<string, unknown>)) {
+          if (!botCfg || typeof botCfg !== 'object') continue;
+          if (!deps.db.getAgentRecord(botId)) continue;
+          upsertProactiveBotRow(deps.db, botId, botCfg as Record<string, unknown>);
+        }
+      }
+    }
+    const agents = deps.db.listAgentRecordsForUser(auth.user.id, 'admin');
+    const botsMap: Record<string, Record<string, unknown>> = {};
+    for (const ag of agents) {
+      const cfg = readProactiveBotRow(deps.db, ag.id);
+      if (cfg) botsMap[ag.id] = cfg;
+    }
+    sendJson(res, 200, { ok: true, defaults, settings: defaults, bots: botsMap });
+    return true;
+  }
+
+  if (sub === '/proactive/history' && method === 'GET') {
+    const agentId = url.searchParams.get('agentId') ?? '';
+    const limitRaw = Number(url.searchParams.get('limit') ?? '50');
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
+    const all = deps.db.getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, []);
+    const entries = (agentId ? all.filter((e) => e.agentId === agentId) : all).slice(0, limit);
+    sendJson(res, 200, { ok: true, entries, history: entries });
+    return true;
+  }
+
+  const mapAdminSkillRow = (r: Record<string, unknown>) => {
+    const id = String(r.id);
+    let pendingReviewCount = 0;
+    try {
+      const pend = deps.db.db
+        .prepare("SELECT COUNT(*) AS c FROM skill_reviews WHERE skill_id = ? AND status = 'pending'")
+        .get(id) as { c: number } | undefined;
+      pendingReviewCount = Number(pend?.c ?? 0);
+    } catch {
+      pendingReviewCount = 0;
+    }
+    return {
+      id,
+      agentId: r.agent_id ? String(r.agent_id) : null,
+      name: String(r.name),
+      description: String(r.description ?? ''),
+      content: String(r.content ?? ''),
+      published: Boolean(r.published),
+      version: Number(r.version ?? 1),
+      authorType: String(r.author_type ?? 'user'),
+      turnId: r.turn_id ? String(r.turn_id) : null,
+      pendingReviewCount,
+      createdAtMs: Number(r.created_at_ms),
+      updatedAtMs: Number(r.updated_at_ms),
+    };
+  };
+
+  if (sub === '/skills' && (method === 'GET' || method === 'POST')) {
+    if (method === 'GET') {
+      const agentId = url.searchParams.get('agentId');
+      const rows = agentId
+        ? (deps.db.db
+            .prepare('SELECT * FROM skills WHERE agent_id = ? OR agent_id IS NULL ORDER BY updated_at_ms DESC')
+            .all(agentId) as Record<string, unknown>[])
+        : (deps.db.db.prepare('SELECT * FROM skills ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[]);
+      sendJson(res, 200, { ok: true, skills: rows.map(mapAdminSkillRow) });
+      return true;
+    }
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
+    if (agentId && !deps.db.getAgentRecord(agentId)) throw notFound(`agent not found: ${agentId}`);
+    const id = uuid();
+    const now = Date.now();
+    const name = String(body.name ?? 'Skill').trim() || 'Skill';
+    const description = String(body.description ?? '');
+    const content = String(body.content ?? '');
+    const published = body.published ? 1 : 0;
+    const authorType = typeof body.authorType === 'string' ? body.authorType : 'admin';
+    const turnId = typeof body.turnId === 'string' ? body.turnId : null;
+    deps.db.db
+      .prepare(
+        'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, version, author_type, turn_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
+      )
+      .run(id, agentId, name, description, content, auth.user.id, published, authorType, turnId, now, now);
+    deps.db.db
+      .prepare(
+        'INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, 1, ?, ?, ?, ?, ?)',
+      )
+      .run(uuid(), id, content, 'Initial revision', auth.user.id, published, now);
+    const created = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(id) as Record<string, unknown>;
+    sendJson(res, 201, { ok: true, skill: mapAdminSkillRow(created) });
+    return true;
+  }
+
+  const skillItemMatch = /^\/skills\/([^/]+)$/.exec(sub);
+  if (skillItemMatch) {
+    const skillId = decodeURIComponent(skillItemMatch[1]!);
+    const row = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`skill not found: ${skillId}`);
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, skill: mapAdminSkillRow(row) });
+      return true;
+    }
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const maxVer = (
+        deps.db.db.prepare('SELECT COALESCE(MAX(version), 0) AS m FROM skill_revisions WHERE skill_id = ?').get(skillId) as {
+          m: number;
+        }
+      ).m;
+      const currentVer = Number(row.version ?? maxVer ?? 1);
+      if (typeof body.expectedVersion === 'number' && body.expectedVersion !== currentVer) {
+        throw conflict(`skill version mismatch: expected ${body.expectedVersion}, actual ${currentVer}`);
+      }
+      const now = Date.now();
+      const nextVer = Math.max(maxVer, currentVer) + 1;
+      const nextAgentId =
+        body.agentId === null
+          ? null
+          : typeof body.agentId === 'string' && body.agentId.trim()
+            ? body.agentId.trim()
+            : row.agent_id
+              ? String(row.agent_id)
+              : null;
+      if (nextAgentId && !deps.db.getAgentRecord(nextAgentId)) throw notFound(`agent not found: ${nextAgentId}`);
+      const nextName = typeof body.name === 'string' ? body.name.trim() || String(row.name) : String(row.name);
+      const nextDesc = typeof body.description === 'string' ? body.description : String(row.description ?? '');
+      const nextContent = typeof body.content === 'string' ? body.content : String(row.content ?? '');
+      const nextPublished = body.published !== undefined ? (body.published ? 1 : 0) : Number(row.published ?? 0);
+      deps.db.db
+        .prepare(
+          'UPDATE skills SET agent_id = ?, name = ?, description = ?, content = ?, published = ?, version = ?, updated_at_ms = ? WHERE id = ?',
+        )
+        .run(nextAgentId, nextName, nextDesc, nextContent, nextPublished, nextVer, now, skillId);
+      deps.db.db
+        .prepare(
+          'INSERT INTO skill_revisions (id, skill_id, version, content, summary, author_id, published, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          uuid(),
+          skillId,
+          nextVer,
+          nextContent,
+          typeof body.summary === 'string' ? body.summary : `Updated v${nextVer}`,
+          auth.user.id,
+          nextPublished,
+          now,
+        );
+      const updated = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown>;
+      sendJson(res, 200, { ok: true, skill: mapAdminSkillRow(updated) });
+      return true;
+    }
+    if (method === 'DELETE') {
+      deps.db.db.prepare('DELETE FROM skills WHERE id = ?').run(skillId);
+      sendJson(res, 200, { ok: true, id: skillId });
+      return true;
+    }
+  }
+
+  if (sub === '/automations' && (method === 'GET' || method === 'POST')) {
+    if (method === 'GET') {
+      const agentId = url.searchParams.get('agentId');
+      const automations = agentId ? deps.scheduler.listForAgent(agentId) : deps.scheduler.listAll();
+      sendJson(res, 200, { ok: true, automations });
+      return true;
+    }
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? 'main').trim() || 'main';
+    if (!deps.db.getAgentRecord(agentId)) throw notFound(`agent not found: ${agentId}`);
+    const name = String(body.name ?? '').trim() || 'Routine';
+    const rawSchedule =
+      body.schedule && typeof body.schedule === 'object' && !Array.isArray(body.schedule)
+        ? (body.schedule as Record<string, unknown>)
+        : undefined;
+    const rawTrigger =
+      typeof body.triggerType === 'string'
+        ? body.triggerType
+        : typeof rawSchedule?.kind === 'string'
+          ? rawSchedule.kind
+          : undefined;
+    if (
+      rawTrigger !== undefined &&
+      rawTrigger !== 'cron' &&
+      rawTrigger !== 'webhook' &&
+      rawTrigger !== 'event' &&
+      rawTrigger !== 'manual'
+    ) {
+      throw badRequest('triggerType must be cron, webhook, event, or manual');
+    }
+    const triggerType = (rawTrigger ?? 'cron') as 'cron' | 'webhook' | 'event' | 'manual';
+    const timeZone =
+      typeof body.timeZone === 'string'
+        ? body.timeZone
+        : typeof rawSchedule?.timeZone === 'string'
+          ? rawSchedule.timeZone
+          : undefined;
+    const cron = triggerType !== 'cron' ? '' : String(body.cron ?? rawSchedule?.cron ?? '').trim();
+    const prompt = String(body.prompt ?? '').trim();
+    if (triggerType === 'cron' && (!cron || !isValidCron(cron))) throw badRequest('invalid cron expression');
+    if (!prompt) throw badRequest('prompt is required');
+    const created = deps.scheduler.createAutomation(agentId, {
+      name,
+      triggerType,
+      cron,
+      timeZone,
+      scheduleMeta: body.scheduleMeta && typeof body.scheduleMeta === 'object' ? (body.scheduleMeta as Record<string, unknown>) : undefined,
+      triggerPresentation: typeof body.triggerPresentation === 'string' ? body.triggerPresentation : undefined,
+      triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
+      eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
+      deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
+      prompt,
+      enabled: body.enabled !== false,
+    });
+    sendJson(res, 201, { ok: true, automation: created });
+    return true;
+  }
+
+  const autoItemMatch = /^\/automations\/([^/]+)(\/run|\/runs)?$/.exec(sub);
+  if (autoItemMatch) {
+    const autoId = decodeURIComponent(autoItemMatch[1]!);
+    const autoSub = autoItemMatch[2] ?? '';
+    const autoRow = deps.db.db.prepare('SELECT agent_id FROM automations WHERE id = ?').get(autoId) as
+      | { agent_id: string }
+      | undefined;
+    if (!autoRow) throw notFound(`automation not found: ${autoId}`);
+    if (autoSub === '/runs' && method === 'GET') {
+      sendJson(
+        res,
+        200,
+        deps.scheduler.listRuns(autoId, {
+          cursor: url.searchParams.get('cursor') ?? undefined,
+          limit: Number(url.searchParams.get('limit') ?? 30) || 30,
+        }),
+      );
+      return true;
+    }
+    if (autoSub === '/run' && method === 'POST') {
+      await deps.scheduler.triggerNow(autoRow.agent_id, autoId, undefined, 'manual');
+      sendJson(res, 200, { ok: true, id: autoId, triggered: true });
+      return true;
+    }
+    if (!autoSub && method === 'GET') {
+      sendJson(res, 200, { ok: true, automation: deps.scheduler.getAutomation(autoRow.agent_id, autoId) });
+      return true;
+    }
+    if (!autoSub && (method === 'PATCH' || method === 'PUT')) {
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const rawSchedule =
+        body.schedule && typeof body.schedule === 'object' && !Array.isArray(body.schedule)
+          ? (body.schedule as Record<string, unknown>)
+          : undefined;
+      const rawTrigger =
+        typeof body.triggerType === 'string'
+          ? body.triggerType
+          : typeof rawSchedule?.kind === 'string'
+            ? rawSchedule.kind
+            : undefined;
+      if (
+        rawTrigger !== undefined &&
+        rawTrigger !== 'cron' &&
+        rawTrigger !== 'webhook' &&
+        rawTrigger !== 'event' &&
+        rawTrigger !== 'manual'
+      ) {
+        throw badRequest('triggerType must be cron, webhook, event, or manual');
+      }
+      const triggerType = rawTrigger as 'cron' | 'webhook' | 'event' | 'manual' | undefined;
+      const timeZone =
+        typeof body.timeZone === 'string'
+          ? body.timeZone
+          : typeof rawSchedule?.timeZone === 'string'
+            ? rawSchedule.timeZone
+            : undefined;
+      const cron =
+        typeof body.cron === 'string'
+          ? body.cron
+          : typeof rawSchedule?.cron === 'string'
+            ? rawSchedule.cron
+            : undefined;
+      if ((triggerType === undefined || triggerType === 'cron') && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
+        throw badRequest('invalid cron expression');
+      }
+      const updated = deps.scheduler.updateAutomation(autoRow.agent_id, autoId, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        triggerType,
+        cron,
+        timeZone,
+        scheduleMeta: body.scheduleMeta && typeof body.scheduleMeta === 'object' ? (body.scheduleMeta as Record<string, unknown>) : undefined,
+        triggerPresentation: typeof body.triggerPresentation === 'string' ? body.triggerPresentation : undefined,
+        triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
+        eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
+        deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
+        prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      });
+      sendJson(res, 200, { ok: true, automation: updated });
+      return true;
+    }
+    if (!autoSub && method === 'DELETE') {
+      deps.scheduler.deleteAutomation(autoRow.agent_id, autoId);
+      sendJson(res, 200, { ok: true, id: autoId });
+      return true;
+    }
+  }
+
+  if (sub === '/notifications/test' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const now = Date.now();
+    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
+    const notif = {
+      id: uuid(),
+      type: 'test',
+      agentId,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : 'RokBot Test Notification',
+      body:
+        typeof body.body === 'string' && body.body.trim()
+          ? body.body.trim()
+          : 'This is a test notification sent from the Host Admin Console.',
+      createdAt: new Date(now).toISOString(),
+      deepLink: `/agents/${encodeURIComponent(agentId)}`,
+    };
+    const deliveredClients = deps.bus.hasForegroundClient(auth.user.id) ? 1 : 0;
+    deps.bus.publishNotification(auth.user.id, notif);
+    deps.bus.publish('notifications', { notification: notif, test: true }, { ownerUserId: auth.user.id, agentId });
+    sendJson(res, 200, { ok: true, deliveredClients, notification: notif });
+    return true;
+  }
+
   if (sub === '/model' && method === 'GET') {
-    sendJson(res, 200, deps.router.getPublicResponse(true));
+    const resp = deps.router.getPublicResponse(true);
+    sendJson(res, 200, {
+      ...resp,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+    });
     return true;
   }
 
@@ -505,6 +1631,7 @@ export async function handleAdminApi(
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ...updated,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
       pid: reloaded?.pid ?? process.pid,
       uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });
@@ -527,8 +1654,197 @@ export async function handleAdminApi(
           : undefined,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      autoImportChatProfiles: Boolean(body.autoImportChatProfiles),
     });
-    sendJson(res, 200, result);
+    if (result.profilesUpdated) {
+      deps.hotReloadConfig?.('models');
+    }
+    const syncedCatalogs = deps.router.getSyncedCatalogV2();
+    sendJson(res, 200, {
+      ...result,
+      syncedCatalog: result.providerId ? (syncedCatalogs[result.providerId] ?? null) : null,
+      ...(result.profilesUpdated ? { config: deps.router.getPublicResponse(true).config } : {}),
+    });
+    return true;
+  }
+
+  const provApplyDefaultMatch = /^\/model\/providers\/([^/]+)\/apply-default$/.exec(sub);
+  if (provApplyDefaultMatch && method === 'POST') {
+    const providerId = decodeURIComponent(provApplyDefaultMatch[1]!);
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const target = String(body.target ?? '').trim() as 'chat' | 'image' | 'stt' | 'tts' | 'realtime';
+    const model = String(body.model ?? '').trim();
+    const displayName = typeof body.displayName === 'string' && body.displayName.trim() ? body.displayName.trim() : model;
+    const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : undefined;
+    if (!['chat', 'image', 'stt', 'tts', 'realtime'].includes(target)) {
+      throw badRequest(`invalid target: ${target}`);
+    }
+    if (!model) throw badRequest('model is required');
+
+    const { config: rawCfg } = deps.db.getModelConfigRow();
+    const provider = rawCfg.providers.find((p) => p.id === providerId);
+    if (!provider) throw notFound(`provider not found: ${providerId}`);
+
+    if (target === 'chat') {
+      let profileId = '';
+      const synced = deps.router.getSyncedCatalogV2()[providerId]?.models ?? [];
+      const meta = synced.find((m) => m.id === model);
+      deps.db.mutateModelConfig((cfg) => {
+        let prof = cfg.profiles.find((pr) => pr.providerId === providerId && pr.model === model);
+        if (!prof) {
+          const ctx = meta?.contextWindowTokens ?? 128_000;
+          prof = {
+            id: `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: `${provider.name} · ${meta?.displayName || displayName}`,
+            providerId,
+            model,
+            efforts: (meta?.efforts && meta.efforts.length > 0
+              ? ['default', ...meta.efforts.filter((e) => e !== 'default')]
+              : ['default', 'low', 'medium', 'high']) as Array<'default' | 'low' | 'medium' | 'high'>,
+            contextWindowTokens: ctx,
+            summaryThresholdTokens: Math.round(ctx * 0.75),
+          };
+          cfg.profiles.push(prof);
+        }
+        profileId = prof.id;
+        cfg.defaultRoute = {
+          profileId: prof.id,
+          effort: cfg.defaultRoute?.effort ?? 'default',
+          fallbacks: cfg.defaultRoute?.fallbacks ?? [],
+        };
+        return { config: cfg };
+      });
+      const reloaded = deps.hotReloadConfig?.('models');
+      const modelResp = deps.router.getPublicResponse(true);
+      sendJson(res, 200, {
+        ok: true,
+        target: 'chat',
+        providerId,
+        model,
+        profileId,
+        config: modelResp.config,
+        pid: reloaded?.pid ?? process.pid,
+      });
+      return true;
+    }
+
+    const curRaw = deps.db.getJsonScope<Record<string, unknown>>('media_config', {});
+    const cur = normalizeMediaConfig(curRaw);
+    const next: Record<string, unknown> = { ...cur, updatedAtMs: Date.now() };
+    const isCodexOAuth =
+      provider.oauthProviderId === 'openai-codex' ||
+      provider.baseUrl.toLowerCase().includes('chatgpt.com/backend-api/codex');
+    const cleanBase = provider.baseUrl.replace(/\/+$/, '');
+    const provKey = provider.authType === 'oauth' ? '' : (provider.apiKey ?? '');
+    const oauthAcctId = provider.authType === 'oauth' ? (provider.oauthAccountId ?? '') : '';
+
+    if (target === 'image') {
+      next.imageGen = mergeMediaSection(cur.imageGen as Record<string, unknown>, {
+        enabled: true,
+        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        providerId: provider.id,
+        providerName: provider.name,
+        oauthAccountId: oauthAcctId,
+        baseUrl: cleanBase,
+        endpoint: isCodexOAuth ? `${cleanBase}/responses` : `${cleanBase}/images/generations`,
+        model,
+        ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
+      });
+    } else if (target === 'stt') {
+      const sttEndpoint =
+        isCodexOAuth || model === 'codex-transcribe'
+          ? 'https://chatgpt.com/backend-api/transcribe'
+          : `${cleanBase}/audio/transcriptions`;
+      next.stt = mergeMediaSection(cur.stt as Record<string, unknown>, {
+        enabled: true,
+        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        providerId: provider.id,
+        providerName: provider.name,
+        oauthAccountId: oauthAcctId,
+        baseUrl: cleanBase,
+        endpoint: sttEndpoint,
+        model,
+        ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
+      });
+    } else if (target === 'tts') {
+      next.tts = mergeMediaSection(cur.tts as Record<string, unknown>, {
+        enabled: true,
+        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        providerId: provider.id,
+        providerName: provider.name,
+        oauthAccountId: oauthAcctId,
+        baseUrl: cleanBase,
+        endpoint: `${cleanBase}/audio/speech`,
+        model,
+        ...(voice ? { voice } : {}),
+        ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
+      });
+    } else if (target === 'realtime') {
+      const wsBase = cleanBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+      next.realtimeVoice = mergeMediaSection(cur.realtimeVoice as Record<string, unknown>, {
+        enabled: true,
+        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        providerId: provider.id,
+        providerName: provider.name,
+        oauthAccountId: oauthAcctId,
+        baseUrl: `${wsBase}/realtime`,
+        url: `${wsBase}/realtime`,
+        endpoint: `${wsBase}/realtime`,
+        model,
+        ...(voice ? { voice } : {}),
+        ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
+      });
+    }
+
+    deps.db.setJsonScope('media_config', next);
+    syncMediaFilesFromAdminConfig(deps.db.dataDir, next);
+    const reloaded = deps.hotReloadConfig?.('media');
+    if (!reloaded) clearExternalServiceConfigCache();
+
+    sendJson(res, 200, {
+      ok: true,
+      target,
+      providerId,
+      model,
+      mediaConfig: redactMediaConfig(next),
+      pid: reloaded?.pid ?? process.pid,
+    });
+    return true;
+  }
+
+  const provCustomModelMatch = /^\/model\/providers\/([^/]+)\/custom-model$/.exec(sub);
+  if (provCustomModelMatch && method === 'POST') {
+    const providerId = decodeURIComponent(provCustomModelMatch[1]!);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const model = String(body.model ?? '').trim();
+    const modality =
+      body.modality === 'chat' ||
+      body.modality === 'image' ||
+      body.modality === 'stt' ||
+      body.modality === 'tts' ||
+      body.modality === 'realtime' ||
+      body.modality === 'embedding' ||
+      body.modality === 'video'
+        ? (body.modality as ModelModality)
+        : undefined;
+    const resAdd = deps.router.addCustomCatalogModel(providerId, {
+      model,
+      modality,
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      contextWindowTokens: typeof body.contextWindowTokens === 'number' ? body.contextWindowTokens : undefined,
+      enableProfile: Boolean(body.enableProfile),
+    });
+    if (resAdd.profileCreated) {
+      deps.hotReloadConfig?.('models');
+    }
+    const syncedCatalogs = deps.router.getSyncedCatalogV2();
+    sendJson(res, 200, {
+      ok: true,
+      entry: resAdd.entry,
+      ...(resAdd.profileCreated ? { profileCreated: resAdd.profileCreated } : {}),
+      syncedCatalog: syncedCatalogs[providerId] ?? null,
+      config: deps.router.getPublicResponse(true).config,
+    });
     return true;
   }
 
@@ -637,12 +1953,123 @@ export async function handleAdminApi(
       adminUserId: auth.user.id,
       models: Array.isArray(body.models) ? body.models.map(String) : undefined,
     });
+    const syncedCatalog = deps.router.getSyncedCatalogV2()[result.providerId];
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ...result,
+      syncedModelsCount: syncedCatalog?.models?.length ?? 0,
       pid: reloaded?.pid ?? process.pid,
       uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });
+    return true;
+  }
+
+  if (sub === '/model/oauth/quotas' && method === 'GET') {
+    if (!deps.oauthQuota) {
+      sendJson(res, 200, { ok: true, cards: [] });
+      return true;
+    }
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const rawRange = url.searchParams.get('range');
+    const range: QuotaHistoryRange =
+      rawRange === '7d' || rawRange === '30d' ? rawRange : 'cycle';
+    const cards = await deps.oauthQuota.listAllQuotaCards({ refresh, range });
+    sendJson(res, 200, { ok: true, cards });
+    return true;
+  }
+
+  if (sub === '/model/oauth/accounts/import' && method === 'POST') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+    const payload =
+      body.account && typeof body.account === 'object' && !Array.isArray(body.account)
+        ? (body.account as Record<string, unknown>)
+        : body;
+    const imported = deps.modelOAuth.importAccountPayload(payload, auth.user.id);
+    let syncedModelsCount = 0;
+    try {
+      const syncRes = await Promise.race([
+        deps.router.syncCatalog({ providerId: imported.providerId, autoImportChatProfiles: true }),
+        new Promise<null>((resolve) => {
+          const t = setTimeout(() => resolve(null), 6_000);
+          t.unref?.();
+        }),
+      ]);
+      if (syncRes && Array.isArray(syncRes.models)) syncedModelsCount = syncRes.models.length;
+    } catch {
+      // non-fatal
+    }
+    if (deps.oauthQuota) {
+      void deps.oauthQuota.fetchAndRecordQuota(imported.account.id, { force: true }).catch(() => {});
+    }
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      ...imported,
+      syncedModelsCount,
+      config: deps.router.getPublicResponse(true).config,
+      pid: reloaded?.pid ?? process.pid,
+    });
+    return true;
+  }
+
+  const oauthQuotaMatch = /^\/model\/oauth\/accounts\/([^/]+)\/quota$/.exec(sub);
+  if (oauthQuotaMatch && method === 'POST') {
+    if (!deps.oauthQuota) throw notFound('OAuth quota service unavailable');
+    const accountId = decodeURIComponent(oauthQuotaMatch[1]!);
+    const rawRange = url.searchParams.get('range');
+    const range: QuotaHistoryRange =
+      rawRange === '7d' || rawRange === '30d' ? rawRange : 'cycle';
+    const card = await deps.oauthQuota.fetchAndRecordQuota(accountId, { force: true, range });
+    sendJson(res, 200, { ok: true, card });
+    return true;
+  }
+
+  const oauthActivateMatch = /^\/model\/oauth\/accounts\/([^/]+)\/activate$/.exec(sub);
+  if (oauthActivateMatch && method === 'POST') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const accountId = decodeURIComponent(oauthActivateMatch[1]!);
+    const account = deps.modelOAuth.activateAccount(accountId);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      account,
+      config: deps.router.getPublicResponse(true).config,
+      pid: reloaded?.pid ?? process.pid,
+    });
+    return true;
+  }
+
+  const oauthPolicyMatch = /^\/model\/oauth\/accounts\/([^/]+)\/policy$/.exec(sub);
+  if (oauthPolicyMatch && (method === 'PUT' || method === 'PATCH' || method === 'POST')) {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const accountId = decodeURIComponent(oauthPolicyMatch[1]!);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const policyPatch =
+      body.policy && typeof body.policy === 'object' && !Array.isArray(body.policy)
+        ? (body.policy as Record<string, unknown>)
+        : body;
+    const account = deps.modelOAuth.updateAccountPolicy(accountId, policyPatch);
+    sendJson(res, 200, { ok: true, account });
+    return true;
+  }
+
+  const oauthExportMatch = /^\/model\/oauth\/accounts\/([^/]+)\/export$/.exec(sub);
+  if (oauthExportMatch && method === 'GET') {
+    if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
+    const accountId = decodeURIComponent(oauthExportMatch[1]!);
+    const payload = deps.modelOAuth.exportAccountPayload(accountId);
+    if (url.searchParams.get('download') === '1') {
+      const safeName = String(payload.accountLabel || accountId).replace(/[^a-zA-Z0-9._@-]+/g, '_');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="rokbot-oauth-${safeName}.json"`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(payload, null, 2));
+      return true;
+    }
+    sendJson(res, 200, payload);
     return true;
   }
 
@@ -770,13 +2197,142 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/model/providers/catalog' && method === 'GET') {
+    const pluginMgr = deps.providerPlugins ?? new ProviderPluginManager(deps.db);
+    const oauthInfo = deps.modelOAuth?.listCatalog() ?? { catalog: [], accounts: [] };
+    const countsByOAuthId = new Map<string, number>();
+    for (const acc of oauthInfo.accounts) {
+      countsByOAuthId.set(acc.oauthProviderId, (countsByOAuthId.get(acc.oauthProviderId) ?? 0) + 1);
+    }
+    const subIconMap: Record<string, { iconKey: string; shortName: string; riskNotice?: string }> = {
+      'openai-codex': { iconKey: 'openai', shortName: 'ChatGPT' },
+      'anthropic-claude': { iconKey: 'claude', shortName: 'Claude', riskNotice: '有封号风险' },
+      'google-gemini': { iconKey: 'geminicli', shortName: 'Gemini CLI' },
+      'github-copilot': { iconKey: 'githubcopilot', shortName: 'Copilot' },
+      'qwen-portal': { iconKey: 'qwen', shortName: 'Qwen' },
+      'custom-oauth': { iconKey: 'custom-oauth', shortName: '自定义 OAuth' },
+    };
+    const subscriptions = oauthInfo.catalog.map((tpl) => {
+      const meta = subIconMap[tpl.oauthProviderId] ?? { iconKey: tpl.oauthProviderId, shortName: tpl.displayName };
+      return {
+        ...tpl,
+        iconKey: meta.iconKey,
+        shortName: meta.shortName,
+        ...(meta.riskNotice ? { riskNotice: meta.riskNotice } : {}),
+        connectedCount: countsByOAuthId.get(tpl.oauthProviderId) ?? 0,
+      };
+    });
+
+    const installedPlugins = pluginMgr.listInstalled();
+    for (const inst of installedPlugins) {
+      if (inst.enabled && inst.manifest.authType === 'oauth' && inst.manifest.oauth) {
+        subscriptions.push({
+          oauthProviderId: inst.manifest.id,
+          displayName: inst.manifest.nameZh || inst.manifest.name,
+          shortName: inst.manifest.nameZh || inst.manifest.name,
+          iconKey: inst.manifest.iconKey || inst.manifest.id,
+          flowType: inst.manifest.oauth.flowType,
+          apiFormat: inst.manifest.apiFormat,
+          defaultBaseUrl: inst.manifest.baseUrl,
+          suggestedModels: inst.manifest.defaultModels,
+          supportsManualPaste: true,
+          supportsCustomEndpoints: true,
+          supportsClientSecret: false,
+          defaultScopes: inst.manifest.oauth.scopes ?? [],
+          ...(inst.manifest.riskNotice ? { riskNotice: inst.manifest.riskNotice } : {}),
+          connectedCount: countsByOAuthId.get(inst.manifest.id) ?? 0,
+        });
+      }
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      subscriptions,
+      commonProviders: COMMON_PROVIDER_CATALOG,
+      installedPlugins,
+      pluginMarketplace: pluginMgr.listMarketplace(),
+    });
+    return true;
+  }
+
+  if (sub === '/model/provider-plugins' && method === 'GET') {
+    const pluginMgr = deps.providerPlugins ?? new ProviderPluginManager(deps.db);
+    sendJson(res, 200, {
+      ok: true,
+      installed: pluginMgr.listInstalled(),
+      marketplace: pluginMgr.listMarketplace(),
+    });
+    return true;
+  }
+
+  if (sub === '/model/provider-plugins/install' && method === 'POST') {
+    const pluginMgr = deps.providerPlugins ?? new ProviderPluginManager(deps.db);
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    let plugin;
+    if (typeof body.pluginId === 'string' && body.pluginId.trim() && !body.manifest) {
+      plugin = pluginMgr.installFromMarketplace(body.pluginId.trim());
+    } else if (typeof body.url === 'string' && body.url.trim()) {
+      plugin = await pluginMgr.installFromUrl(body.url.trim());
+    } else {
+      const rawManifest = body.manifest ?? body;
+      plugin = pluginMgr.installFromManifest(rawManifest, 'custom-json');
+    }
+    sendJson(res, 200, {
+      ok: true,
+      plugin,
+      installed: pluginMgr.listInstalled(),
+      marketplace: pluginMgr.listMarketplace(),
+    });
+    return true;
+  }
+
+  const provPlugToggleMatch = /^\/model\/provider-plugins\/([^/]+)\/toggle$/.exec(sub);
+  if (provPlugToggleMatch && (method === 'POST' || method === 'PUT')) {
+    const pluginMgr = deps.providerPlugins ?? new ProviderPluginManager(deps.db);
+    const pluginId = decodeURIComponent(provPlugToggleMatch[1]!);
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const plugin = pluginMgr.toggle(pluginId, Boolean(body.enabled));
+    sendJson(res, 200, { ok: true, plugin });
+    return true;
+  }
+
+  const provPlugDelMatch = /^\/model\/provider-plugins\/([^/]+)$/.exec(sub);
+  if (provPlugDelMatch && method === 'DELETE') {
+    const pluginMgr = deps.providerPlugins ?? new ProviderPluginManager(deps.db);
+    const pluginId = decodeURIComponent(provPlugDelMatch[1]!);
+    const out = pluginMgr.uninstall(pluginId);
+    sendJson(res, 200, {
+      ...out,
+      installed: pluginMgr.listInstalled(),
+      marketplace: pluginMgr.listMarketplace(),
+    });
+    return true;
+  }
+
   if (sub === '/models/quick-connect' && method === 'POST') {
-    const body = (await readJson(req, 64 * 1024)) as QuickConnectBody;
+    const body = (await readJson(req, 64 * 1024)) as QuickConnectBody & { autoSync?: boolean };
     const result = quickConnectPreset(deps.db, body);
     const reloaded = deps.hotReloadConfig?.('models');
     if (!reloaded) deps.router.reloadFromDb();
+    let syncedModelsCount = 0;
+    if (body.autoSync === true) {
+      try {
+        const sr = await Promise.race([
+          deps.router.syncCatalog({ providerId: result.providerId, autoImportChatProfiles: false }),
+          new Promise<null>((resolve) => {
+            const t = setTimeout(() => resolve(null), 5_000);
+            t.unref?.();
+          }),
+        ]);
+        if (sr && Array.isArray(sr.models)) syncedModelsCount = sr.models.length;
+      } catch {
+        // non-fatal
+      }
+    }
     sendJson(res, 200, {
       ...result,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+      ...(syncedModelsCount ? { syncedModelsCount } : {}),
       pid: reloaded?.pid ?? process.pid,
       uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });
@@ -1117,69 +2673,56 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/media-config/test' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const rawKind = typeof body.kind === 'string' ? body.kind.trim() : '';
+    if (!(MEDIA_SECTION_KEYS as readonly string[]).includes(rawKind)) {
+      throw badRequest(`invalid media config kind: ${rawKind}`);
+    }
+    const kind = rawKind as MediaSectionKey;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingSec = (stored[kind] ?? {}) as Record<string, unknown>;
+    const overrideSec =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const mergedSec = mergeMediaSection(existingSec, overrideSec);
+    const result = await testMediaSection(kind, mergedSec);
+    sendJson(res, 200, result);
+    return true;
+  }
+
   if (sub === '/media-config' && (method === 'GET' || method === 'PUT' || method === 'POST')) {
-    const defaultMedia = {
-      realtimeVoice: { enabled: true, url: '', apiKey: '', model: 'gpt-4o-realtime-preview', voice: 'alloy' },
-      stt: { provider: 'host-native', model: 'whisper-1', language: 'auto' },
-      tts: { provider: 'host-native', model: 'tts-1', voice: 'alloy', speed: 1.0 },
-      imageGen: { enabled: true, provider: 'demo', model: 'gpt-image-1', size: '1024x1024' },
-      webSearch: { enabled: true, provider: 'duckduckgo', maxResults: 5 },
-    };
-    const cur = deps.db.getJsonScope<Record<string, unknown>>('media_config', defaultMedia);
+    const curRaw = deps.db.getJsonScope<Record<string, unknown>>('media_config', {});
+    const cur = normalizeMediaConfig(curRaw);
     if (method === 'GET') {
-      sendJson(res, 200, { ok: true, config: cur });
+      sendJson(res, 200, { ok: true, config: redactMediaConfig(cur) });
       return true;
     }
     const patch = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
-    const payload = patch.config && typeof patch.config === 'object' ? (patch.config as Record<string, unknown>) : patch;
-    const next: Record<string, unknown> = { ...cur, ...payload, updatedAtMs: Date.now() };
+    const payload =
+      patch.config && typeof patch.config === 'object' && !Array.isArray(patch.config)
+        ? (patch.config as Record<string, unknown>)
+        : patch;
+    const next: Record<string, unknown> = { ...cur, updatedAtMs: Date.now() };
+    for (const key of MEDIA_SECTION_KEYS) {
+      if (payload[key] && typeof payload[key] === 'object' && !Array.isArray(payload[key])) {
+        next[key] = mergeMediaSection(
+          cur[key] as Record<string, unknown>,
+          payload[key] as Record<string, unknown>,
+        );
+      }
+    }
     deps.db.setJsonScope('media_config', next);
 
-    // Sync Admin Media Config changes to voice.json / speech.json so external-services.ts picks them up live.
-    const dataDir = deps.db.dataDir;
-    const syncJsonFile = (filename: string, mutator: (obj: Record<string, unknown>) => void) => {
-      try {
-        const fp = path.join(dataDir, filename);
-        const existing = fs.existsSync(fp) ? (JSON.parse(fs.readFileSync(fp, 'utf8')) as Record<string, unknown>) : {};
-        mutator(existing);
-        fs.writeFileSync(fp, JSON.stringify(existing, null, 2), 'utf8');
-      } catch {
-        // non-fatal if read-only or malformed
-      }
-    };
-    const sttCfg = next.stt && typeof next.stt === 'object' ? (next.stt as Record<string, unknown>) : null;
-    if (sttCfg && (typeof sttCfg.endpoint === 'string' || typeof sttCfg.model === 'string')) {
-      syncJsonFile('speech.json', (obj) => {
-        if (typeof sttCfg.provider === 'string') obj.provider = sttCfg.provider;
-        if (typeof sttCfg.model === 'string') obj.model = sttCfg.model;
-        if (typeof sttCfg.language === 'string') obj.language = sttCfg.language;
-        if (typeof sttCfg.endpoint === 'string' && sttCfg.endpoint.trim()) obj.endpoint = sttCfg.endpoint.trim();
-        if (typeof sttCfg.apiKey === 'string' && sttCfg.apiKey.trim()) obj.apiKey = sttCfg.apiKey.trim();
-      });
-    }
-    const ttsCfg = next.tts && typeof next.tts === 'object' ? (next.tts as Record<string, unknown>) : null;
-    const rtCfg = next.realtimeVoice && typeof next.realtimeVoice === 'object' ? (next.realtimeVoice as Record<string, unknown>) : null;
-    if (ttsCfg || rtCfg) {
-      syncJsonFile('voice.json', (obj) => {
-        if (rtCfg && typeof rtCfg.enabled === 'boolean') obj.enabled = rtCfg.enabled;
-        const ttsObj = obj.tts && typeof obj.tts === 'object' ? (obj.tts as Record<string, unknown>) : {};
-        if (ttsCfg) {
-          if (typeof ttsCfg.provider === 'string') ttsObj.provider = ttsCfg.provider;
-          if (typeof ttsCfg.model === 'string') ttsObj.model = ttsCfg.model;
-          if (typeof ttsCfg.voice === 'string') ttsObj.voice = ttsCfg.voice;
-          if (typeof ttsCfg.speed === 'number') ttsObj.speed = ttsCfg.speed;
-          if (typeof ttsCfg.endpoint === 'string' && ttsCfg.endpoint.trim()) ttsObj.endpoint = ttsCfg.endpoint.trim();
-          if (typeof ttsCfg.apiKey === 'string' && ttsCfg.apiKey.trim()) ttsObj.apiKey = ttsCfg.apiKey.trim();
-        }
-        obj.tts = ttsObj;
-      });
-    }
+    // Sync Admin Media Config changes to voice.json / speech.json / media.json so external-services.ts picks them up live.
+    syncMediaFilesFromAdminConfig(deps.db.dataDir, next);
     const reloaded = deps.hotReloadConfig?.('media');
     if (!reloaded) clearExternalServiceConfigCache();
 
     sendJson(res, 200, {
       ok: true,
-      config: next,
+      config: redactMediaConfig(next),
       pid: reloaded?.pid ?? process.pid,
       uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });

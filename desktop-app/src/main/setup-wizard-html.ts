@@ -305,7 +305,35 @@ export function buildSetupWizardHtml(options: {
     display: flex; align-items: center; gap: 7px;
     font-size: 11.5px; color: var(--fg); cursor: pointer;
   }
-  .chk-row input { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
+  .chk-row input {
+    appearance: none; -webkit-appearance: none;
+    position: relative; flex-shrink: 0; margin: 0;
+    width: 15px; height: 15px; border-radius: 4px;
+    border: 1.5px solid var(--border-strong, rgba(17, 17, 17, 0.28));
+    background: var(--bg-card, #ffffff);
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .chk-row input:hover {
+    border-color: var(--accent);
+  }
+  .chk-row input:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(17, 17, 17, 0.16);
+  }
+  .chk-row input:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .chk-row input:checked::after {
+    content: "";
+    position: absolute;
+    left: 4px; top: 1px;
+    width: 4.5px; height: 8px;
+    border: solid var(--accent-fg, #ffffff);
+    border-width: 0 1.8px 1.8px 0;
+    transform: rotate(45deg);
+  }
   .cta-wrap {
     margin-top: 16px; display: flex; flex-direction: column; align-items: center; gap: 9px;
   }

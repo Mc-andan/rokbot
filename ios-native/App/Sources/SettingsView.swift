@@ -391,14 +391,18 @@ struct SettingsView: View {
                                             .font(.system(size: 16))
                                             .foregroundStyle(p.textPrimary)
                                             .frame(width: 22)
-                                        Picker(L10n.t("本地工具权限", "Local tool permission"), selection: Binding(
-                                            get: { localToolPermission },
-                                            set: { next in Task { await mutateToolPermission(next) } }
-                                        )) {
-                                            Text(L10n.t("始终询问", "Ask")).tag("ask")
-                                            Text(L10n.t("始终允许", "Always")).tag("always")
-                                            Text(L10n.t("从不", "Never")).tag("never")
-                                        }
+                                        RokBotDropdownSelect(
+                                            title: L10n.t("本地工具权限", "Local tool permission"),
+                                            selection: Binding(
+                                                get: { localToolPermission },
+                                                set: { next in Task { await mutateToolPermission(next) } }
+                                            ),
+                                            options: [
+                                                RokBotDropdownOption(value: "ask", label: L10n.t("始终询问", "Ask")),
+                                                RokBotDropdownOption(value: "always", label: L10n.t("始终允许", "Always")),
+                                                RokBotDropdownOption(value: "never", label: L10n.t("从不", "Never")),
+                                            ]
+                                        )
                                         .disabled(savingToolPerm)
                                     }
                                     .padding(.horizontal, 16)
@@ -437,14 +441,18 @@ struct SettingsView: View {
                                         .font(.system(size: 16))
                                         .foregroundStyle(p.textPrimary)
                                         .frame(width: 22)
-                                    Picker(L10n.t("通知频率", "Frequency"), selection: Binding(
-                                        get: { notificationFrequency },
-                                        set: { next in Task { await mutateNotificationFrequency(next) } }
-                                    )) {
-                                        Text(L10n.t("每条回复", "Every reply")).tag("every-reply")
-                                        Text(L10n.t("仅任务完成", "Task complete only")).tag("task-complete")
-                                        Text(L10n.t("仅需处理", "Needs attention only")).tag("attention-only")
-                                    }
+                                    RokBotDropdownSelect(
+                                        title: L10n.t("通知频率", "Frequency"),
+                                        selection: Binding(
+                                            get: { notificationFrequency },
+                                            set: { next in Task { await mutateNotificationFrequency(next) } }
+                                        ),
+                                        options: [
+                                            RokBotDropdownOption(value: "every-reply", label: L10n.t("每条回复", "Every reply")),
+                                            RokBotDropdownOption(value: "task-complete", label: L10n.t("仅任务完成", "Task complete only")),
+                                            RokBotDropdownOption(value: "attention-only", label: L10n.t("仅需处理", "Needs attention only")),
+                                        ]
+                                    )
                                     .disabled(savingFreq)
                                 }
                                 .padding(.horizontal, 16)
@@ -592,7 +600,7 @@ struct SettingsView: View {
                     .frame(height: 72)
                     .allowsHitTesting(false)
 
-                    HStack {
+                    HStack(spacing: 10) {
                         Button {
                             RokBotHaptics.lightClick()
                             dismiss()
@@ -609,6 +617,10 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
                         .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
                         .accessibilityLabel(L10n.t("关闭", "Close"))
+
+                        Text(L10n.t("设置", "Settings"))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(p.textPrimary)
 
                         Spacer()
 
@@ -797,7 +809,11 @@ struct SettingsView: View {
             ) { updated in
                 profileMeta = updated
             }
-        case .usage: UsageSettingsView(vm: vm)
+        case .usage:
+            UsageReportView(session: session, initialAgentId: nil) {
+                if !path.isEmpty { path.removeLast() }
+            }
+            .navigationBarBackButtonHidden(true)
         case .plugins: PluginMarketplaceView(session: session, embeddedInNavigation: true)
         case .connectors: ConnectorsView(session: session, embeddedInNavigation: true)
         case .avatarStyle: AvatarStyleView(session: session)
@@ -808,7 +824,11 @@ struct SettingsView: View {
         case .migrate: MigrateSettingsView(session: session)
         case .models: ModelsSettingsView(vm: vm, session: session)
         case .suggestions: InputSuggestionsView(session: session)
-        case .proactive: ProactiveSettingsView(session: session)
+        case .proactive:
+            RokBotProactiveSettingsView(
+                session: session,
+                onOpenModels: { path.append(.models) }
+            )
         case .taskProgress: TaskProgressBoardView(session: session)
         case .notifications:
             NotificationSoundsView(
@@ -2417,6 +2437,32 @@ private struct AppearanceSettingsView: View {
 
                 RokBotCardGroup {
                     HStack(spacing: 12) {
+                        Image(systemName: "text.word.spacing")
+                            .font(.system(size: 16))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("开启流式回答", "Streaming Replies"))
+                                .font(.system(size: RokBotType.navRowSize))
+                                .foregroundStyle(p.textPrimary)
+                            Text(L10n.t("关闭时等待回复完成后一次性展示完整内容（默认关闭）", "Show replies after generation finishes (default off)"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.textSecondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { session.streamingReplies },
+                            set: { enabled in session.setStreamingReplies(enabled) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(RokBotMonochromeToggleStyle())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                    RokBotDivider()
+
+                    HStack(spacing: 12) {
                         Image(systemName: "paintpalette")
                             .font(.system(size: 16))
                             .foregroundStyle(p.textPrimary)
@@ -3222,171 +3268,476 @@ private struct NotificationSoundsView: View {
 
 private struct UsageSettingsView: View {
     @Bindable var vm: SettingsViewModel
-    @Environment(\.colorScheme) private var scheme
-    @State private var period = "today"
-    @State private var selectedLabel: String? = nil
+    @Environment(\.dismiss) private var dismiss
 
-    private var selectedPoint: UsageHourlyPoint? {
-        guard let selectedLabel else { return nil }
-        return vm.usagePoints.first { $0.label == selectedLabel }
+    var body: some View {
+        RokBotUsageContentView(
+            session: nil,
+            settingsVM: vm,
+            initialAgentId: nil,
+            onDismiss: { dismiss() }
+        )
+    }
+}
+
+struct RokBotUsageContentView: View {
+    let session: AppSessionViewModel?
+    let settingsVM: SettingsViewModel?
+    let initialAgentId: String?
+    let onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var range = "7d"
+    @State private var scopeMode = "self"
+    @State private var chartMode = "model"
+    @State private var isLoading = true
+    @State private var isExporting = false
+    @State private var errorMessage: String?
+    @State private var report: UsageReportState?
+    @State private var selectedLabel: String?
+    @State private var shareFileURL: URL?
+    @State private var showShareSheet = false
+
+    private var activeHTTP: RokBotHTTPClient? {
+        session?.http
+    }
+
+    private var isMember: Bool {
+        false
+    }
+
+    private var chartPalette: [Color] {
+        scheme == .dark
+            ? [Color(rokHex: "#4DA3FF"), Color(rokHex: "#4CD964"), Color(rokHex: "#FFB340"), Color(rokHex: "#C77DFF"), Color(rokHex: "#FF6961"), Color(rokHex: "#64D2FF")]
+            : [Color(rokHex: "#0A84FF"), Color(rokHex: "#34C759"), Color(rokHex: "#FF9500"), Color(rokHex: "#AF52DE"), Color(rokHex: "#FF3B30"), Color(rokHex: "#5AC8FA")]
     }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
+        let pageBg = scheme == .dark ? p.bgPaper : p.bgSidebar
+
         VStack(spacing: 0) {
-            Picker("", selection: $period) {
-                Text(L10n.t("今天", "Today")).tag("today")
-                Text(L10n.t("7 天", "7 days")).tag("7d")
-                Text(L10n.t("30 天", "30 days")).tag("30d")
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: period) { _, next in
-                selectedLabel = nil
-                Task { await vm.loadUsage(period: next) }
+            // Custom RokBot header matching Android UsageScreen
+            HStack(spacing: 10) {
+                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
+                    onDismiss()
+                }
+                Text(L10n.t("用量统计", "Usage"))
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                CircleIconButton(systemName: "arrow.down.to.line", accessibilityLabel: L10n.t("导出 CSV", "Export CSV")) {
+                    Task { await exportCSV() }
+                }
+                .disabled(isExporting || report == nil)
+                CircleIconButton(systemName: "arrow.clockwise", accessibilityLabel: L10n.t("刷新", "Refresh")) {
+                    Task { await fetchUsage() }
+                }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(p.bgPaper)
+            .padding(.vertical, 8)
+            .background(pageBg)
 
-            RokBotDivider()
+            // Pinned period tabs directly beneath top bar while scrolling
+            RokBotSegmentedTabs(
+                options: [
+                    RokBotSegmentedTabOption(value: "today", label: L10n.t("今天", "Today")),
+                    RokBotSegmentedTabOption(value: "7d", label: L10n.t("7天", "7d")),
+                    RokBotSegmentedTabOption(value: "30d", label: L10n.t("30天", "30d")),
+                    RokBotSegmentedTabOption(value: "all", label: L10n.t("全部", "All")),
+                ],
+                selection: $range,
+                accentColor: p.textPrimary,
+                isCompact: true
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+            .background(pageBg)
+            .onChange(of: range) { _, _ in
+                selectedLabel = nil
+                Task { await fetchUsage() }
+            }
+
+            Rectangle().fill(p.borderSubtle).frame(height: 0.6)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    let total = vm.usageSummary?["total"]?.double ?? 0
-                    let input = vm.usageSummary?["input"]?.double ?? 0
-                    let output = vm.usageSummary?["output"]?.double ?? 0
-                    let reqs = vm.usageSummary?["requests"]?.int ?? 0
+                VStack(alignment: .leading, spacing: 12) {
+                    if !isMember && (report?.canViewAllUsers == true) {
+                        HStack(spacing: 8) {
+                            scopePill(key: "self", label: L10n.t("我的", "Mine"), palette: p)
+                            scopePill(key: "all", label: L10n.t("全部用户", "All users"), palette: p)
+                        }
+                    }
 
-                    RokBotCardGroup {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L10n.t("总 Tokens", "Total tokens"))
-                                .font(.caption)
-                                .foregroundStyle(p.textSecondary)
-                            Text(formatTokens(total))
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(p.textPrimary)
+                    if isLoading && report == nil {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(p.textPrimary)
+                            Spacer()
+                        }
+                        .padding(.vertical, 48)
+                    } else if let errorMessage, report == nil {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(errorMessage)
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.danger)
+                            Button {
+                                Task { await fetchUsage() }
+                            } label: {
+                                Text(L10n.t("重试", "Retry"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(p.danger)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                        .background(p.danger.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+                    } else {
+                        let data = report ?? UsageReportState()
 
-                    HStack(spacing: 12) {
-                        statCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
-                        statCard(title: L10n.t("输入", "Input"), value: formatTokens(input), palette: p)
-                        statCard(title: L10n.t("输出", "Output"), value: formatTokens(output), palette: p)
-                    }
+                        // 3 equal-width KPI cards matching Android UsageScreen
+                        HStack(spacing: 8) {
+                            kpiCard(
+                                label: "Tokens",
+                                value: formatCompactInt(data.tokens),
+                                deltaPct: pctDelta(Double(data.tokens), data.prevTokens.map(Double.init)),
+                                palette: p
+                            )
+                            kpiCard(
+                                label: L10n.t("费用", "Cost"),
+                                value: formatUsd(data.costUsd),
+                                deltaPct: pctDelta(data.costUsd, data.prevCostUsd),
+                                palette: p
+                            )
+                            kpiCard(
+                                label: L10n.t("请求数", "Requests"),
+                                value: formatCompactInt(data.requests),
+                                deltaPct: pctDelta(Double(data.requests), data.prevRequests.map(Double.init)),
+                                palette: p
+                            )
+                        }
 
-                    RokBotCardGroup {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text(L10n.t("Token 分布", "Token usage"))
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(p.textPrimary)
-                                Spacer()
-                                if let pt = selectedPoint {
-                                    HStack(spacing: 8) {
-                                        Text(pt.label)
-                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(p.textPrimary)
-                                        Text("In \(formatTokens(pt.inputTokens))")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(p.textPrimary)
-                                        Text("Out \(formatTokens(pt.outputTokens))")
-                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(p.warning)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(p.bgSurface2)
-                                    .clipShape(Capsule())
-                                } else if !vm.usagePoints.isEmpty {
-                                    Text(L10n.t("滑动图表查看明细", "Scrub chart to inspect"))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(p.textMuted)
-                                }
-                            }
+                        // Chart mode tabs
+                        RokBotSegmentedTabs(
+                            options: [
+                                RokBotSegmentedTabOption(value: "model", label: L10n.t("按模型", "By model")),
+                                RokBotSegmentedTabOption(value: "kind", label: L10n.t("按类型", "By type")),
+                                RokBotSegmentedTabOption(value: "requests", label: L10n.t("请求量", "Requests")),
+                            ],
+                            selection: $chartMode,
+                            accentColor: p.textPrimary,
+                            isCompact: true
+                        )
+                        .onChange(of: chartMode) { _, _ in selectedLabel = nil }
 
-                            if vm.usagePoints.isEmpty {
-                                Text(L10n.t("暂无明细数据", "No series data"))
-                                    .font(.caption)
-                                    .foregroundStyle(p.textSecondary)
-                                    .frame(height: 160)
-                                    .frame(maxWidth: .infinity)
-                            } else {
-                                Chart {
-                                    ForEach(vm.usagePoints) { pt in
-                                        BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.inputTokens))
-                                            .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.accent : p.accent.opacity(0.38))
-                                        BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.outputTokens))
-                                            .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.warning : p.warning.opacity(0.38))
+                        // Interactive stacked bar chart card
+                        chartCard(data: data, palette: p)
+
+                        // Breakdown card (model or kind)
+                        let activeBreakdown = chartMode == "kind" ? data.kinds : data.models
+                        if !activeBreakdown.isEmpty {
+                            Text(chartMode == "kind" ? L10n.t("分类明细", "Breakdown by type") : L10n.t("模型明细", "Breakdown by model"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.textMuted)
+                                .padding(.horizontal, 4)
+                                .padding(.top, 4)
+
+                            let maxVal = max(Int64(1), activeBreakdown.map(\.totalTokens).max() ?? 1)
+                            RokBotCardGroup {
+                                ForEach(Array(activeBreakdown.enumerated()), id: \.element.id) { idx, row in
+                                    let dotColor = chartPalette[idx % chartPalette.count]
+                                    VStack(spacing: 6) {
+                                        HStack(spacing: 8) {
+                                            Circle().fill(dotColor).frame(width: 9, height: 9)
+                                            Text(row.label)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(p.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 6)
+                                            Text("\(formatCompactInt(row.totalTokens)) tok · \(formatUsd(row.totalCostUsd))")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textSecondary)
+                                                .monospacedDigit()
+                                        }
+                                        GeometryReader { geo in
+                                            let frac = max(0.02, min(1.0, Double(row.totalTokens) / Double(maxVal)))
+                                            ZStack(alignment: .leading) {
+                                                RoundedRectangle(cornerRadius: 3).fill(p.bgSurface2)
+                                                RoundedRectangle(cornerRadius: 3)
+                                                    .fill(dotColor)
+                                                    .frame(width: geo.size.width * frac)
+                                            }
+                                        }
+                                        .frame(height: 5)
                                     }
-                                    if let selectedLabel {
-                                        RuleMark(x: .value("Selected", selectedLabel))
-                                            .foregroundStyle(p.textMuted.opacity(0.45))
-                                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    if idx < activeBreakdown.count - 1 { RokBotDivider() }
                                 }
-                                .chartXSelection(value: $selectedLabel)
-                                .onChange(of: selectedLabel) { oldVal, newVal in
-                                    if newVal != nil && newVal != oldVal {
-                                        RokBotHaptics.tick()
-                                    }
-                                }
-                                .frame(height: 210)
                             }
                         }
-                        .padding(16)
+
+                        // By-Bot breakdown card
+                        if !data.agents.isEmpty {
+                            Text(L10n.t("按 Bot 统计", "By Bot"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.textMuted)
+                                .padding(.horizontal, 4)
+                                .padding(.top, 4)
+
+                            RokBotCardGroup {
+                                ForEach(Array(data.agents.enumerated()), id: \.element.id) { idx, bot in
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bot.agentName.isEmpty ? bot.agentId : bot.agentName)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(p.textPrimary)
+                                                .lineLimit(1)
+                                            Text("\(formatCompactInt(bot.requests)) \(L10n.t("次请求", "requests"))")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textMuted)
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .trailing, spacing: 2) {
+                                            Text(formatCompactInt(bot.tokens))
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(p.textPrimary)
+                                                .monospacedDigit()
+                                            Text(formatUsd(bot.costUsd))
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(p.textSecondary)
+                                                .monospacedDigit()
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    if idx < data.agents.count - 1 { RokBotDivider() }
+                                }
+                            }
+                        }
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
             }
         }
-        .background(p.bgPaper.ignoresSafeArea())
-        .navigationBarHidden(false)
-        .navigationTitle(L10n.t("用量", "Usage"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(p.bgPaper, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .task { await vm.loadUsage(period: period) }
-    }
-
-    private func statCard(title: String, value: String, palette p: RokBotPalette) -> some View {
-        RokBotCardGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.caption).foregroundStyle(p.textSecondary)
-                Text(value).font(.headline).foregroundStyle(p.textPrimary)
+        .background(pageBg.ignoresSafeArea())
+        .navigationBarHidden(true)
+        .task(id: "\(range)|\(scopeMode)|\(initialAgentId ?? "")") {
+            await fetchUsage()
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let shareFileURL {
+                UsageCSVShareSheet(url: shareFileURL)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func formatTokens(_ val: Double) -> String {
-        let absVal = abs(val)
+    private struct UsageCSVShareSheet: UIViewControllerRepresentable {
+        let url: URL
+        func makeUIViewController(context: Context) -> UIActivityViewController {
+            UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        }
+        func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    }
+
+    private func scopePill(key: String, label: String, palette p: RokBotPalette) -> some View {
+        let selected = scopeMode == key
+        return Button {
+            if scopeMode != key {
+                RokBotHaptics.tick()
+                scopeMode = key
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(selected ? p.bgPaper : p.textSecondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selected ? p.textPrimary : p.bgPaper)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(selected ? p.textPrimary : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func kpiCard(label: String, value: String, deltaPct: Double?, palette p: RokBotPalette) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.textMuted)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .monospacedDigit()
+            if let deltaPct {
+                let up = deltaPct >= 0
+                let sign = up ? "+" : ""
+                Text("\(sign)\(Int(deltaPct.rounded()))%")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(up ? p.textSecondary : p.success)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 0.8))
+    }
+
+    private func chartCard(data: UsageReportState, palette p: RokBotPalette) -> some View {
+        let selectedBucket = selectedLabel.flatMap { lbl in data.buckets.first { $0.label == lbl } }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(
+                    chartMode == "requests"
+                        ? L10n.t("请求趋势", "Request trend")
+                        : L10n.t("Token 分布", "Token trend")
+                )
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(p.textPrimary)
+                Spacer()
+                if let b = selectedBucket {
+                    Text("\(b.label) · \(chartMode == "requests" ? "\(b.totalRequests)" : formatCompactInt(b.totalTokens)) · \(formatUsd(b.totalCostUsd))")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                } else if !data.buckets.isEmpty {
+                    Text(L10n.t("滑动图表查看明细", "Scrub chart to inspect"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.textMuted)
+                }
+            }
+
+            if data.buckets.isEmpty {
+                Text(L10n.t("暂无明细数据", "No series data"))
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+                    .frame(height: 160)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Chart {
+                    ForEach(data.buckets) { pt in
+                        let val: Double = chartMode == "requests" ? Double(pt.totalRequests) : Double(pt.totalTokens)
+                        let color = chartMode == "requests" ? chartPalette[1] : chartPalette[0]
+                        BarMark(
+                            x: .value("Time", pt.label),
+                            y: .value("Value", val)
+                        )
+                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? color : color.opacity(0.35))
+                        .cornerRadius(3)
+                    }
+                    if let selectedLabel {
+                        RuleMark(x: .value("Selected", selectedLabel))
+                            .foregroundStyle(p.textMuted.opacity(0.45))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                }
+                .chartXSelection(value: $selectedLabel)
+                .onChange(of: selectedLabel) { oldVal, newVal in
+                    if newVal != nil && newVal != oldVal {
+                        RokBotHaptics.tick()
+                    }
+                }
+                .frame(height: 200)
+            }
+        }
+        .padding(16)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 0.8))
+    }
+
+    private func fetchUsage() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            if let settingsVM {
+                report = try await settingsVM.fetchUsageReport(range: range, scope: scopeMode, agentId: initialAgentId)
+            } else if let http = activeHTTP {
+                do {
+                    let json = try await http.getUsageReport(range: range, scope: scopeMode, agentId: initialAgentId)
+                    report = UsageReportParser.parse(json, requestedScope: scopeMode, usedLegacyFallback: false)
+                } catch let err as RokBotError where err.statusCode == 404 {
+                    let legacy = try await http.getUsage(period: range)
+                    report = UsageReportParser.parse(legacy, requestedScope: scopeMode, usedLegacyFallback: true)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func exportCSV() async {
+        guard let report else { return }
+        isExporting = true
+        defer { isExporting = false }
+        let csv: String
+        if let http = activeHTTP, !report.usedLegacyFallback,
+           let remote = try? await http.getUsageReportCSV(range: range, scope: scopeMode, agentId: initialAgentId),
+           !remote.isEmpty {
+            csv = remote
+        } else {
+            csv = report.toCSV()
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rokbot-usage-\(range).csv")
+        if (try? csv.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            shareFileURL = url
+            showShareSheet = true
+        }
+    }
+
+    private func pctDelta(_ current: Double, _ prev: Double?) -> Double? {
+        guard let prev, prev > 0 else { return nil }
+        let pct = ((current - prev) / prev) * 100.0
+        return abs(pct) < 0.5 ? 0 : pct
+    }
+
+    private func formatCompactInt(_ v: Int64) -> String {
+        let absVal = Double(abs(v))
+        let val = Double(v)
         if L10n.isChinese {
             if absVal >= 100_000_000 {
-                let s = String(format: "%.2f", val / 100_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
-                return "\(s)亿"
+                return "\(String(format: "%.2f", val / 100_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression))亿"
             }
             if absVal >= 10_000 {
                 let s = absVal >= 1_000_000 ? String(format: "%.0f", val / 10_000) : String(format: "%.1f", val / 10_000).replacingOccurrences(of: ".0", with: "")
                 return "\(s)万"
             }
-            return "\(Int(val.rounded()))"
+            return "\(v)"
         }
         if absVal >= 1_000_000_000 {
-            let s = String(format: "%.2f", val / 1_000_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
-            return "\(s)B"
+            return "\(String(format: "%.2f", val / 1_000_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression))B"
         }
         if absVal >= 1_000_000 {
-            let s = String(format: "%.1f", val / 1_000_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
-            return "\(s)M"
+            return "\(String(format: "%.1f", val / 1_000_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression))M"
         }
         if absVal >= 1_000 {
-            let s = String(format: "%.1f", val / 1_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
-            return "\(s)K"
+            return "\(String(format: "%.1f", val / 1_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression))K"
         }
-        return "\(Int(val.rounded()))"
+        return "\(v)"
+    }
+
+    private func formatUsd(_ v: Double) -> String {
+        if v <= 0 { return "$0.00" }
+        if v < 0.01 { return String(format: "$%.4f", v) }
+        return String(format: "$%.2f", v)
     }
 }
 
@@ -3870,11 +4221,13 @@ private struct ModelsSettingsView: View {
 private struct ComputersSettingsView: View {
     @Bindable var vm: SettingsViewModel
     let session: AppSessionViewModel
+    @Environment(\.colorScheme) private var scheme
     @State private var showVNC = false
     @State private var vncURL: URL?
     @State private var vncToken: String?
 
     var body: some View {
+        let palette = RokBotPalette.forScheme(scheme)
         List {
             if vm.computers.isEmpty {
                 ContentUnavailableView(L10n.t("暂无可用电脑", "No computers"), systemImage: "desktopcomputer")
@@ -3913,7 +4266,13 @@ private struct ComputersSettingsView: View {
                         HStack {
                             Text(agent.name)
                             Spacer()
-                            Text(L10n.t("打开桌面", "Open VNC")).font(.caption).foregroundStyle(.blue)
+                            Text(L10n.t("打开桌面", "Open VNC"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(palette.bgSurface2)
+                                .clipShape(Capsule())
                         }
                     }
                 }
@@ -3932,25 +4291,50 @@ private struct ComputersSettingsView: View {
 private struct GlobalContextSettingsView: View {
     @Bindable var vm: SettingsViewModel
     let session: AppSessionViewModel
+    @State private var inspectingAgent: (id: String, name: String)?
 
     var body: some View {
         List(Array(vm.contextOverview.enumerated()), id: \.offset) { _, item in
             let aid = item["agentId"]?.text ?? ""
-            let used = item["usedTokens"]?.int ?? 0
-            let win = max(1, item["contextWindowTokens"]?.int ?? 1)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(session.home.agent(for: aid)?.name ?? aid).font(.headline)
-                    Spacer()
-                    Text(formatContextWindowLabel(usedTokens: used, contextWindowTokens: win))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            let name = session.home.agent(for: aid)?.name ?? aid
+            let used = max(0, item["usedTokens"]?.int ?? 0)
+            let win = max(0, item["contextWindowTokens"]?.int ?? 0)
+            let ratio: Double = win > 0 ? min(1.0, max(0.0, Double(used) / Double(win))) : 0
+            Button {
+                RokBotHaptics.lightClick()
+                inspectingAgent = (aid, name)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(name).font(.headline).foregroundStyle(.primary)
+                        Spacer()
+                        Text(win > 0
+                             ? "\(ContextWindowFormatting.formatTokens(Int64(used))) / \(ContextWindowFormatting.formatTokens(Int64(win))) (\(Int((ratio * 100).rounded()))%)"
+                             : "\(ContextWindowFormatting.formatTokens(Int64(used))) tok")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.18)).frame(height: 5)
+                            if ratio > 0 {
+                                Capsule().fill(ratio > 0.85 ? Color.orange : Color.primary)
+                                    .frame(width: max(4, geo.size.width * ratio), height: 5)
+                            }
+                        }
+                    }
+                    .frame(height: 5)
                 }
-                ProgressView(value: Double(used), total: Double(win))
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
+            .buttonStyle(.plain)
         }
         .navigationTitle(L10n.t("上下文", "Context"))
+        .sheet(isPresented: Binding(get: { inspectingAgent != nil }, set: { if !$0 { inspectingAgent = nil } })) {
+            if let target = inspectingAgent {
+                ContextInspectorView(agentId: target.id, agentName: target.name, session: session)
+            }
+        }
         .task { await vm.loadContextOverview() }
     }
 }
@@ -3973,11 +4357,11 @@ private struct GlobalLibrarySettingsView: View {
         let p = RokBotPalette.forScheme(scheme)
         List {
             if !session.home.agents.isEmpty {
-                Picker("Bot", selection: $selectedAgentId) {
-                    ForEach(session.home.agents) { a in
-                        Text(a.name).tag(a.id)
-                    }
-                }
+                RokBotDropdownSelect(
+                    title: "Bot",
+                    selection: $selectedAgentId,
+                    options: session.home.agents.map { RokBotDropdownOption(value: $0.id, label: $0.name) }
+                )
                 .onChange(of: selectedAgentId) { _, next in
                     Task { await reloadFiles(for: next) }
                 }
@@ -4360,6 +4744,10 @@ private struct UpdatesSettingsView: View {
     @State private var isSavingCfg = false
     @State private var isSyncing = false
     @State private var isPushing = false
+    @State private var adminOverview: AdminUpdatesOverviewModel?
+    @State private var isUpdatingHost = false
+    @State private var isUpdatingWeb = false
+    @State private var updatingComputerId: String? = nil
 
     private var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.34"
@@ -4414,7 +4802,63 @@ private struct UpdatesSettingsView: View {
                 }
             }
 
-            if session.isPaired {
+            if session.isPaired && canEditHostCfg {
+                if let ov = adminOverview {
+                    Section(L10n.t("管理员远程更新中心", "Admin Remote Updates")) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.t("Host 服务端", "Host Server"))
+                                Text("v\(ov.host.currentVersion)\(ov.host.latestVersion.map { " → v\($0)" } ?? "")")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(isUpdatingHost ? L10n.t("更新中…", "Updating…") : L10n.t("无感更新 Host", "Update Host")) {
+                                Task { await triggerHostUpdate() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(isUpdatingHost || ov.host.latestVersion == nil)
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Web UI")
+                                Text("v\(ov.web.currentVersion)\(ov.web.latestVersion.map { " → v\($0)" } ?? "")")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(isUpdatingWeb ? L10n.t("更新中…", "Updating…") : L10n.t("热更新 Web UI", "Update Web UI")) {
+                                Task { await triggerWebUpdate() }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .disabled(isUpdatingWeb || ov.web.latestVersion == nil)
+                        }
+
+                        ForEach(ov.computers) { pc in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(pc.online ? Color.green : Color.secondary.opacity(0.4))
+                                            .frame(width: 7, height: 7)
+                                        Text(pc.label)
+                                    }
+                                    Text("\(pc.platform.uppercased()) · \(pc.appVersion.map { "v\($0)" } ?? "-")\(pc.latestVersion.map { " → v\($0)" } ?? "")\(pc.updateState != "idle" && pc.updateState != "up_to_date" ? " · \(pc.updateState)" : "")")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(updatingComputerId == pc.id ? L10n.t("下发中…", "Sending…") : L10n.t("更新并重启", "Update")) {
+                                    Task { await triggerComputerUpdate(pc.id, targetVersion: pc.latestVersion) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(updatingComputerId == pc.id)
+                            }
+                        }
+                    }
+                }
+
                 Section(L10n.t("Host 更新后端配置", "Host Update Backend")) {
                     ForEach(["android", "ios", "mac", "web"], id: \.self) { plat in
                         let st = platformStatuses[plat]
@@ -4432,13 +4876,17 @@ private struct UpdatesSettingsView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
-                        Picker(L10n.t("频道", "Channel"), selection: Binding(
-                            get: { cfg.track },
-                            set: { hostCfg?.track = $0 }
-                        )) {
-                            Text("Stable").tag("stable")
-                            Text("Beta").tag("beta")
-                        }
+                        RokBotDropdownSelect(
+                            title: L10n.t("频道", "Channel"),
+                            selection: Binding(
+                                get: { cfg.track },
+                                set: { hostCfg?.track = $0 }
+                            ),
+                            options: [
+                                RokBotDropdownOption(value: "stable", label: "Stable"),
+                                RokBotDropdownOption(value: "beta", label: "Beta"),
+                            ]
+                        )
                         Toggle(L10n.t("自动检测上游", "Auto-check"), isOn: Binding(
                             get: { cfg.autoCheckEnabled },
                             set: { hostCfg?.autoCheckEnabled = $0 }
@@ -4487,8 +4935,49 @@ private struct UpdatesSettingsView: View {
             hostCfg = cfgRes.config
             platformStatuses = cfgRes.platforms
             upstreamUrlText = cfgRes.config.upstreamBaseUrl
+            if cfgRes.canEdit {
+                adminOverview = try? await session.http.getUpdatesOverview()
+            }
         }
         latestManifest = session.availableAppUpdate
+    }
+
+    private func triggerHostUpdate() async {
+        isUpdatingHost = true
+        defer { isUpdatingHost = false }
+        do {
+            let res = try await session.http.applyHostUpdate()
+            let v = res["version"]?.text ?? ""
+            session.showToast(L10n.t("Host 已无感更新至 v\(v)，正在重启…", "Host updated to v\(v), restarting…"))
+            adminOverview = try? await session.http.getUpdatesOverview()
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func triggerWebUpdate() async {
+        isUpdatingWeb = true
+        defer { isUpdatingWeb = false }
+        do {
+            let res = try await session.http.applyWebUpdate()
+            let v = res["version"]?.text ?? ""
+            session.showToast(L10n.t("Web UI 已热更新至 v\(v)", "Web UI updated to v\(v)"))
+            adminOverview = try? await session.http.getUpdatesOverview()
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func triggerComputerUpdate(_ computerId: String, targetVersion: String?) async {
+        updatingComputerId = computerId
+        defer { updatingComputerId = nil }
+        do {
+            _ = try await session.http.applyComputerUpdate(computerId: computerId, targetVersion: targetVersion)
+            session.showToast(L10n.t("已下发更新并自动重启指令", "Update & restart command sent"))
+            adminOverview = try? await session.http.getUpdatesOverview()
+        } catch {
+            session.showToast(error.localizedDescription)
+        }
     }
 
     private func checkNow() async {
@@ -4558,7 +5047,7 @@ struct AboutSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent(L10n.t("应用", "App"), value: "RokBot Native (iOS)")
+                LabeledContent(L10n.t("应用", "App"), value: "RokBot (iOS)")
                 LabeledContent("Bundle ID", value: "dev.rokbot.app")
                 LabeledContent(L10n.t("版本", "Version"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
                 LabeledContent(L10n.t("架构", "Architecture"), value: "Native Swift 6 + SwiftUI")

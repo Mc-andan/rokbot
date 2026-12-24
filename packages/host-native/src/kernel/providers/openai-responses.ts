@@ -14,6 +14,7 @@ import {
   type SseEvent,
   type StreamDecoder,
 } from './sse-lines.js';
+import { buildCodexOAuthHeaders } from '../model-catalog.js';
 import {
   ProviderError,
   type ChatMessage,
@@ -293,20 +294,6 @@ class OpenAiResponsesDecoder implements StreamDecoder {
   }
 }
 
-function extractChatGptAccountId(jwt?: string): string | null {
-  if (!jwt) return null;
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
-    const authClaim = payload['https://api.openai.com/auth'] as Record<string, unknown> | undefined;
-    const id = authClaim?.chatgpt_account_id;
-    return typeof id === 'string' && id.trim() ? id.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
 export function createOpenAiResponsesProvider(
   cfg: ProviderConfig,
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
@@ -353,14 +340,11 @@ export function createOpenAiResponsesProvider(
       if (cfg.apiKey) {
         headers.authorization = `Bearer ${cfg.apiKey}`;
       }
-      if (isCodexOAuth) {
-        headers.originator = 'codex_cli_rs';
-        headers['OpenAI-Beta'] = 'responses=experimental';
-        headers.Accept = 'text/event-stream';
-        const acctId = extractChatGptAccountId(cfg.apiKey);
-        if (acctId) {
-          headers['ChatGPT-Account-Id'] = acctId;
-        }
+      if (isCodexOAuth && cfg.apiKey) {
+        // Per Magpie codex_request.go: include originator, version, User-Agent, chatgpt-account-id,
+        // and omit OpenAI-Beta over HTTP so ChatGPT accepts newest models without 404.
+        const codexHeaders = buildCodexOAuthHeaders(cfg.apiKey, undefined, { stream: true });
+        Object.assign(headers, codexHeaders);
       }
       if (cfg.headers) {
         Object.assign(headers, cfg.headers);

@@ -149,8 +149,8 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('#06B6D4');
     expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('stop-color="blue"');
     expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit');
-    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit-rev');
-    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit-slow');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('rok-orb-orbit-rev');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('rok-orb-orbit-slow');
     expect(svgApi.livingLogo(156, 'hero', false)).toContain('viewBox="-80 -80 1184 1184"');
 
     for (const st of svgApi.styleOrder) {

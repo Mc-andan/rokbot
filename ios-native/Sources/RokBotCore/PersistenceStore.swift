@@ -169,9 +169,30 @@ public actor PersistenceStore {
     }
 
     public static func defaultDatabaseURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("RokBotNative", isDirectory: true).appendingPathComponent("rokbot-cache.sqlite")
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let newDir = base.appendingPathComponent("RokBot", isDirectory: true)
+        let newURL = newDir.appendingPathComponent("rokbot-cache.sqlite")
+        let legacyDir = base.appendingPathComponent("RokBotNative", isDirectory: true)
+        let legacyURL = legacyDir.appendingPathComponent("rokbot-cache.sqlite")
+
+        if !fm.fileExists(atPath: newURL.path), fm.fileExists(atPath: legacyURL.path) {
+            do {
+                try fm.createDirectory(at: newDir, withIntermediateDirectories: true)
+                for fileName in ["rokbot-cache.sqlite", "rokbot-cache.sqlite-wal", "rokbot-cache.sqlite-shm"] {
+                    let src = legacyDir.appendingPathComponent(fileName)
+                    let dst = newDir.appendingPathComponent(fileName)
+                    if fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) {
+                        try fm.moveItem(at: src, to: dst)
+                    }
+                }
+            } catch {
+                // Fall back to legacy path if migration fails so existing login/cache data is never lost.
+                return legacyURL
+            }
+        }
+        return newURL
     }
 
     private static func migrate(db: OpaquePointer?) throws {
@@ -480,6 +501,14 @@ public actor PersistenceStore {
 
     public func loadBotColorInChat() -> Bool {
         getCodable(Bool.self, forKey: Self.globalKey("botColorInChat")) ?? false
+    }
+
+    public func saveStreamingReplies(_ enabled: Bool) throws {
+        try setCodable(enabled, forKey: Self.globalKey("streamingReplies"))
+    }
+
+    public func loadStreamingReplies() -> Bool {
+        getCodable(Bool.self, forKey: Self.globalKey("streamingReplies")) ?? false
     }
 
     // MARK: Multi-Account & Onboarding (Round 16)

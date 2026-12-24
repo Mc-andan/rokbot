@@ -1562,6 +1562,7 @@ export class AgentKernel {
     // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
     const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
 
+    const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const maxSteps = 16;
     for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) break;
@@ -1572,6 +1573,7 @@ export class AgentKernel {
       let textEntryId: string | null = null;
       let textSeq: number | null = null;
       let textTs: number | null = null;
+      let markedComposing = false;
 
       let reasoningAccum = '';
       let reasoningEntryId: string | null = null;
@@ -1673,7 +1675,23 @@ export class AgentKernel {
             reasoningEntryId = null;
           }
 
-          if (!textEntryId) {
+          if (!streamingRepliesEnabled) {
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+            if (textTs === null) textTs = Date.now();
+            textAccum += event.delta;
+            if (!markedComposing) {
+              markedComposing = true;
+              this.db.updateAgentFields(convId, { isComposingMessage: true });
+              const rec = this.db.getAgentRecord(convId);
+              if (rec) {
+                this.bus.publish(
+                  'agent-upserted',
+                  { agent: this.db.toAgentSummary(rec) },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
+            }
+          } else if (!textEntryId) {
             if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
             textEntryId = `reply-${uuid().slice(0, 12)}`;
             textTs = Date.now();
@@ -1790,7 +1808,7 @@ export class AgentKernel {
         );
       }
 
-      // Finalize open text entry
+      // Finalize open text entry (or emit buffered non-streaming reply as a single message)
       if (textEntryId) {
         const doneMsg = this.db.updateTranscriptEntry(convId, {
           kind: 'send-message',
@@ -1806,6 +1824,23 @@ export class AgentKernel {
         this.bus.publish(
           'transcript',
           { type: 'updated', agentId: convId, entry: doneMsg },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      } else if (textAccum.trim().length > 0) {
+        textEntryId = `reply-${uuid().slice(0, 12)}`;
+        const doneMsg = this.db.appendTranscriptEntry(convId, {
+          kind: 'send-message',
+          id: textEntryId,
+          streaming: false,
+          requestId,
+          ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+          ...(author ? { author } : {}),
+          message: { type: 'text', content: textAccum },
+          timestampMs: textTs ?? Date.now(),
+        });
+        this.bus.publish(
+          'transcript',
+          { type: 'appended', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
       }

@@ -427,11 +427,11 @@ jobs:
               bash ios-native/scripts/build-signed-ios.sh
           else
             echo "No APPLE_API_PRIVATE_KEY secret configured; building unsigned iphoneos IPA."
-            ARCHIVE="$RUNNER_TEMP/RokBotNative.xcarchive"
+            ARCHIVE="$RUNNER_TEMP/RokBot.xcarchive"
             PAYLOAD="$RUNNER_TEMP/ipa-stage/Payload"
             xcodebuild archive \
-              -project ios-native/RokBotNative.xcodeproj \
-              -scheme RokBotNative \
+              -project ios-native/RokBot.xcodeproj \
+              -scheme RokBot \
               -configuration Release \
               -sdk iphoneos \
               -destination 'generic/platform=iOS' \
@@ -440,7 +440,7 @@ jobs:
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY=""
             mkdir -p "$PAYLOAD"
-            cp -R "$ARCHIVE/Products/Applications/RokBotNative.app" "$PAYLOAD/"
+            cp -R "$ARCHIVE/Products/Applications/RokBot.app" "$PAYLOAD/"
             (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/out-artifacts/RokBot-ios-v${IOS_VER}-unsigned.ipa" Payload)
           fi
           ls -lh out-artifacts/

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   Activity,
   BarChart3,
@@ -408,17 +409,13 @@ const PluginWidgetRenderer: React.FC<WidgetRendererProps> = ({
                   {tI18n(field.label, lang)}
                 </label>
                 {field.type === 'select' ? (
-                  <select
+                  <RokBotSelect
+                    size="sm"
                     value={String(formState[field.key] ?? '')}
-                    onChange={(e) => setFormState((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                    className="w-full h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-                  >
-                    {(field.options ?? []).map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
+                    options={(field.options ?? []).map((opt) => ({ value: opt, label: opt }))}
+                    onChange={(val) => setFormState((prev) => ({ ...prev, [field.key]: val }))}
+                    className="w-full"
+                  />
                 ) : (
                   <input
                     type={field.type === 'number' ? 'number' : 'text'}

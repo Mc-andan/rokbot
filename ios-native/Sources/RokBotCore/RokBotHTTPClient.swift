@@ -165,7 +165,13 @@ public actor RokBotHTTPClient {
     public func login(hostURL: URL, request: PairRequest) async throws -> PairResponse {
         let body = try JSONEncoder().encode(request)
         let req = try buildRequest(base: hostURL, method: "POST", path: "/connect/login", body: body, requiresAuth: false)
-        let (data, _) = try await execute(req, suppressUnauthorizedHook: true)
+        let data: Data
+        do {
+            (data, _) = try await execute(req, suppressUnauthorizedHook: true)
+        } catch let err as RokBotError where err.statusCode == 404 {
+            let fallbackReq = try buildRequest(base: hostURL, method: "POST", path: "/connect/pair", body: body, requiresAuth: false)
+            (data, _) = try await execute(fallbackReq, suppressUnauthorizedHook: true)
+        }
         return try JSONDecoder().decode(PairResponse.self, from: data)
     }
 
@@ -1799,7 +1805,64 @@ public actor RokBotHTTPClient {
     }
 
     public func compactContext(agentId: String, force: Bool = true) async throws -> JSONValue {
-        try await sendJSON("POST", path: "/local/context/\(urlEscaped(agentId))/compact", body: .object(["force": .bool(force)]))
+        try await sendJSON(
+            "POST",
+            path: "/local/context/\(urlEscaped(agentId))/compact",
+            body: .object(["force": .bool(force)]),
+            timeout: 300
+        )
+    }
+
+    public func getProactiveSettings() async throws -> ProactiveSettingsBundle {
+        let json = try await getJSON("/local/proactive/settings")
+        return ProactiveModelsParser.parseSettings(json)
+    }
+
+    public func updateProactiveSettings(_ settings: JSONValue) async throws -> ProactiveSettingsBundle {
+        let json = try await sendJSON("PUT", path: "/local/proactive/settings", body: settings, timeout: 20)
+        return ProactiveModelsParser.parseSettings(json)
+    }
+
+    public func getProactiveHistory(agentId: String? = nil, limit: Int = 25) async throws -> [ProactiveLogItem] {
+        var path = "/local/proactive/history?limit=\(max(1, limit))"
+        if let agentId, !agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            path += "&agentId=\(urlQueryValueEscaped(agentId.trimmingCharacters(in: .whitespacesAndNewlines)))"
+        }
+        let json = try await getJSON(path)
+        return ProactiveModelsParser.parseHistory(json)
+    }
+
+    public func triggerProactiveCheckIn(agentId: String, promptHint: String? = nil) async throws -> ProactiveTriggerResult {
+        var body: [String: JSONValue] = [:]
+        if let hint = promptHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            body["promptHint"] = .string(hint)
+        }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/proactive/\(urlEscaped(agentId))/trigger",
+            body: .object(body),
+            timeout: 90
+        )
+        return ProactiveTriggerResult(
+            decision: json["decision"]?.text ?? "silent",
+            preview: json["preview"]?.text ?? ""
+        )
+    }
+
+    public func getTasksOverview() async throws -> JSONValue {
+        try await getJSON("/local/tasks/overview")
+    }
+
+    public func getAgentTaskProgress(agentId: String) async throws -> JSONValue {
+        try await getJSON("/local/tasks/\(urlEscaped(agentId))")
+    }
+
+    public func nudgeAgentTask(agentId: String, message: String? = nil) async throws -> JSONValue {
+        var body: [String: JSONValue] = [:]
+        if let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+            body["message"] = .string(message)
+        }
+        return try await sendJSON("POST", path: "/local/tasks/\(urlEscaped(agentId))/nudge", body: .object(body), timeout: 30)
     }
 
     public func fetchSuggestions(
@@ -2307,8 +2370,116 @@ public actor RokBotHTTPClient {
         try await getJSON("/local/usage?timeZone=\(urlEscaped(timeZone))&period=\(urlEscaped(period))")
     }
 
-    public func getUsageReport(range: String = "today", timeZone: String = TimeZone.current.identifier) async throws -> JSONValue {
-        try await getJSON("/local/usage/report?timeZone=\(urlEscaped(timeZone))&range=\(urlEscaped(range))")
+    public func getUsageReport(
+        range: String = "today",
+        timeZone: String = TimeZone.current.identifier,
+        scope: String = "self",
+        agentId: String? = nil
+    ) async throws -> JSONValue {
+        var filters: [String: String] = [:]
+        if let agentId, !agentId.isEmpty { filters["agent"] = agentId }
+        return try await getUsageReportV2(
+            range: range,
+            from: nil,
+            to: nil,
+            timeZone: timeZone,
+            scope: scope,
+            filters: filters,
+            offset: 0,
+            limit: UsageReportV2.pageSize
+        )
+    }
+
+    public func getUsageReportV2(
+        range: String = "today",
+        from: String? = nil,
+        to: String? = nil,
+        timeZone: String = TimeZone.current.identifier,
+        scope: String = "self",
+        filters: [String: String] = [:],
+        offset: Int = 0,
+        limit: Int = UsageReportV2.pageSize
+    ) async throws -> JSONValue {
+        let safeRange = range.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "today" : range.trimmingCharacters(in: .whitespacesAndNewlines)
+        var path = "/local/usage/report?timeZone=\(urlQueryValueEscaped(timeZone))&range=\(urlQueryValueEscaped(safeRange))"
+        if safeRange == "custom", let from, !from.isEmpty, let to, !to.isEmpty {
+            path += "&from=\(urlQueryValueEscaped(from))&to=\(urlQueryValueEscaped(to))"
+        }
+        if !scope.isEmpty {
+            path += "&scope=\(urlQueryValueEscaped(scope))"
+        }
+        for key in UsageReportV2.filterKeys {
+            if let v = filters[key], !v.isEmpty {
+                path += "&\(key)=\(urlQueryValueEscaped(v))"
+            }
+        }
+        path += "&offset=\(max(0, offset))&limit=\(max(1, limit))"
+        return try await getJSON(path)
+    }
+
+    public func getUsageReportCSV(
+        range: String = "today",
+        timeZone: String = TimeZone.current.identifier,
+        scope: String = "self",
+        agentId: String? = nil
+    ) async throws -> String {
+        var filters: [String: String] = [:]
+        if let agentId, !agentId.isEmpty { filters["agent"] = agentId }
+        return try await getUsageReportCSVV2(
+            range: range,
+            from: nil,
+            to: nil,
+            timeZone: timeZone,
+            scope: scope,
+            filters: filters
+        )
+    }
+
+    public func getUsageReportCSVV2(
+        range: String = "today",
+        from: String? = nil,
+        to: String? = nil,
+        timeZone: String = TimeZone.current.identifier,
+        scope: String = "self",
+        filters: [String: String] = [:]
+    ) async throws -> String {
+        let safeRange = range.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "today" : range.trimmingCharacters(in: .whitespacesAndNewlines)
+        var path = "/local/usage/report?timeZone=\(urlQueryValueEscaped(timeZone))&range=\(urlQueryValueEscaped(safeRange))"
+        if safeRange == "custom", let from, !from.isEmpty, let to, !to.isEmpty {
+            path += "&from=\(urlQueryValueEscaped(from))&to=\(urlQueryValueEscaped(to))"
+        }
+        if !scope.isEmpty {
+            path += "&scope=\(urlQueryValueEscaped(scope))"
+        }
+        for key in UsageReportV2.filterKeys {
+            if let v = filters[key], !v.isEmpty {
+                path += "&\(key)=\(urlQueryValueEscaped(v))"
+            }
+        }
+        path += "&export=csv"
+        var req = try buildRequest(method: "GET", path: path, body: nil, timeout: 45)
+        req.setValue("text/csv, application/json;q=0.9", forHTTPHeaderField: "Accept")
+        let (data, _) = try await execute(req)
+        if let parsed = try? JSONValue.decode(data), let wrapped = parsed["csv"]?.text {
+            return wrapped
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    public func listSignedInDevices() async throws -> JSONValue {
+        do {
+            return try await getJSON("/local/devices")
+        } catch let err as RokBotError where err.statusCode == 404 {
+            return try await sendJSON("POST", path: "/api/listDevices", body: .object([:]))
+        }
+    }
+
+    public func revokeSignedInDevice(deviceId: String) async throws {
+        do {
+            _ = try await sendJSON("POST", path: "/local/devices/\(urlEscaped(deviceId))/revoke", body: .object([:]))
+        } catch let err as RokBotError where err.statusCode == 404 {
+            _ = try await sendJSON("POST", path: "/api/revokeDevice", body: .object(["deviceId": .string(deviceId)]))
+        }
     }
 
     public func getComputers() async throws -> JSONValue { try await getJSON("/local/computers") }
@@ -2398,7 +2569,7 @@ public actor RokBotHTTPClient {
     ) async throws -> JSONValue {
         var body: [String: JSONValue] = [
             "agentId": .string(agentId),
-            "audioProcessing": .string("native-aec-v1"),
+            "audioProcessing": .string("legacy"),
         ]
         let cleanVoiceId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validVoiceId = (cleanVoiceId?.isEmpty == false) ? cleanVoiceId : nil
@@ -2618,6 +2789,12 @@ public actor RokBotHTTPClient {
         s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
     }
 
+    private func urlQueryValueEscaped(_ s: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#?/%")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
     private func buildRequest(
         base: URL? = nil,
         method: String,
@@ -2770,6 +2947,88 @@ public actor RokBotHTTPClient {
             body: .object(["platform": .string(platform), "force": .bool(force)]),
             timeout: 20
         )
+    }
+
+    public func getUpdatesOverview(refresh: Bool = false) async throws -> AdminUpdatesOverviewModel {
+        let qs = refresh ? "?refresh=1" : ""
+        let json = try await getJSON("/local/updates/overview\(qs)")
+        return AdminUpdatesOverviewModel(json: json)
+    }
+
+    public func applyHostUpdate() async throws -> JSONValue {
+        return try await sendJSON("POST", path: "/local/updates/apply-host", body: .object([:]), timeout: 180)
+    }
+
+    public func applyWebUpdate() async throws -> JSONValue {
+        return try await sendJSON("POST", path: "/local/updates/apply-web", body: .object([:]), timeout: 120)
+    }
+
+    public func applyComputerUpdate(computerId: String, targetVersion: String? = nil) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["autoRestart": .bool(true)]
+        if let targetVersion, !targetVersion.isEmpty {
+            body["targetVersion"] = .string(targetVersion)
+        }
+        return try await sendJSON(
+            "POST",
+            path: "/local/updates/computers/\(urlEscaped(computerId))/apply",
+            body: .object(body),
+            timeout: 30
+        )
+    }
+}
+
+public struct RemoteComponentUpdateInfo: Sendable, Equatable {
+    public var currentVersion: String
+    public var latestVersion: String?
+    public var updateAvailable: Bool
+    public var releaseNotes: String?
+
+    public init(json: JSONValue) {
+        self.currentVersion = json["currentVersion"]?.text ?? "-"
+        self.latestVersion = json["latestVersion"]?.text
+        self.updateAvailable = json["updateAvailable"]?.bool ?? false
+        self.releaseNotes = json["releaseNotes"]?.text
+    }
+}
+
+public struct RemoteComputerUpdateTargetModel: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var platform: String
+    public var online: Bool
+    public var appVersion: String?
+    public var latestVersion: String?
+    public var updateAvailable: Bool
+    public var updateState: String
+    public var updateProgress: Int
+    public var updateError: String?
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty else { return nil }
+        self.id = id
+        self.label = json["label"]?.text ?? json["hostname"]?.text ?? id
+        self.platform = json["normalizedPlatform"]?.text ?? json["platform"]?.text ?? ""
+        self.online = json["online"]?.bool ?? false
+        self.appVersion = json["appVersion"]?.text
+        self.latestVersion = json["latestVersion"]?.text
+        self.updateAvailable = json["updateAvailable"]?.bool ?? false
+        self.updateState = json["updateState"]?.text ?? "idle"
+        self.updateProgress = json["updateProgress"]?.int ?? 0
+        self.updateError = json["updateError"]?.text
+    }
+}
+
+public struct AdminUpdatesOverviewModel: Sendable, Equatable {
+    public var canEdit: Bool
+    public var host: RemoteComponentUpdateInfo
+    public var web: RemoteComponentUpdateInfo
+    public var computers: [RemoteComputerUpdateTargetModel]
+
+    public init(json: JSONValue) {
+        self.canEdit = json["canEdit"]?.bool ?? false
+        self.host = RemoteComponentUpdateInfo(json: json["host"] ?? .object([:]))
+        self.web = RemoteComponentUpdateInfo(json: json["web"] ?? .object([:]))
+        self.computers = (json["computers"]?.array ?? []).compactMap(RemoteComputerUpdateTargetModel.init(json:))
     }
 }
 

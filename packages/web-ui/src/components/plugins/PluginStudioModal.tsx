@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { Code2, Sparkles } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
@@ -210,17 +211,19 @@ export const PluginStudioModal: React.FC = () => {
                 <label className="block text-[11.5px] font-semibold text-[var(--rok-text-secondary)] mb-1">
                   {bi('分类', 'Category', lang)}
                 </label>
-                <select
+                <RokBotSelect
+                  size="sm"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as typeof category)}
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-                >
-                  <option value="ui">UI & Theme</option>
-                  <option value="productivity">Productivity</option>
-                  <option value="development">Development</option>
-                  <option value="automation">Automation</option>
-                  <option value="ai">AI</option>
-                </select>
+                  options={[
+                    { value: 'ui', label: 'UI & Theme' },
+                    { value: 'productivity', label: 'Productivity' },
+                    { value: 'development', label: 'Development' },
+                    { value: 'automation', label: 'Automation' },
+                    { value: 'ai', label: 'AI' },
+                  ]}
+                  onChange={(val) => setCategory(val as typeof category)}
+                  className="w-full h-9"
+                />
               </div>
             </div>
 
@@ -267,17 +270,19 @@ export const PluginStudioModal: React.FC = () => {
                 <label className="block text-[11.5px] font-semibold text-[var(--rok-text-secondary)] mb-1">
                   {bi('挂载 UI 插槽', 'Mount UI Slot', lang)}
                 </label>
-                <select
-                  data-testid="studio-slot-select"
+                <RokBotSelect
+                  size="sm"
+                  testId="studio-slot-select"
                   value={slot}
-                  onChange={(e) => setSlot(e.target.value as PluginSlotName)}
-                  className="w-full h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-xs outline-none"
-                >
-                  <option value="botDetail.sections">botDetail.sections</option>
-                  <option value="chat.banner">chat.banner</option>
-                  <option value="home.banner">home.banner</option>
-                  <option value="settings.panel">settings.panel</option>
-                </select>
+                  options={[
+                    { value: 'botDetail.sections', label: 'botDetail.sections' },
+                    { value: 'chat.banner', label: 'chat.banner' },
+                    { value: 'home.banner', label: 'home.banner' },
+                    { value: 'settings.panel', label: 'settings.panel' },
+                  ]}
+                  onChange={(val) => setSlot(val as PluginSlotName)}
+                  className="w-full h-9"
+                />
               </div>
               <div>
                 <label className="block text-[11.5px] font-semibold text-[var(--rok-text-secondary)] mb-1">

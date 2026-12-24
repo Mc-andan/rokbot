@@ -151,9 +151,9 @@ struct FilePreviewSheet: View {
                         .accessibilityLabel(L10n.t("复制", "Copy"))
                     }
                     ShareLink(item: fileURL) {
-                        Image(systemName: "square.and.arrow.up")
+                        Image(systemName: "arrow.down.to.line")
                     }
-                    .accessibilityLabel(L10n.t("分享", "Share"))
+                    .accessibilityLabel(L10n.t("下载 / 保存", "Download / Save"))
                 }
             }
             .sheet(isPresented: $showQuickLook) {
@@ -388,15 +388,18 @@ struct DoubleSandboxedHTMLWebView: UIViewRepresentable {
     }
 
     private func loadSandboxed(into webView: WKWebView, coordinator: Coordinator) {
+        webView.isOpaque = true
+        webView.backgroundColor = .white
+        webView.scrollView.backgroundColor = .white
         let wrapped = DoubleSandboxedHTMLBuilder.buildOuterDocument(
             innerHTML: rawHTML,
-            isDark: isDark,
+            isDark: false,
             previewScale: scaleToFitPreview
         )
         if coordinator.lastLoadedHTML != wrapped {
             coordinator.lastLoadedHTML = wrapped
             coordinator.allowInitialLoad = true
-            webView.loadHTMLString(wrapped, baseURL: nil)
+            webView.loadHTMLString(wrapped, baseURL: URL(string: "https://rokbot-preview.local/"))
         }
     }
 
@@ -410,12 +413,13 @@ struct DoubleSandboxedHTMLWebView: UIViewRepresentable {
             decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
         ) {
             let urlStr = navigationAction.request.url?.absoluteString ?? ""
+            let isPreviewOrigin = urlStr.hasPrefix("https://rokbot-preview.local")
             if navigationAction.targetFrame?.isMainFrame == false &&
-                (urlStr == "about:srcdoc" || urlStr == "about:blank" || urlStr.isEmpty) {
+                (urlStr == "about:srcdoc" || urlStr == "about:blank" || urlStr.isEmpty || isPreviewOrigin) {
                 decisionHandler(.allow)
                 return
             }
-            if allowInitialLoad && (urlStr == "about:blank" || urlStr == "about:srcdoc" || urlStr.isEmpty) {
+            if allowInitialLoad && (urlStr == "about:blank" || urlStr == "about:srcdoc" || urlStr.isEmpty || isPreviewOrigin) {
                 if navigationAction.targetFrame?.isMainFrame == true {
                     allowInitialLoad = false
                 }
@@ -453,12 +457,13 @@ enum DoubleSandboxedHTMLBuilder {
         let hasShell = innerHTML.range(of: #"(?i)<!doctype|<html\b"#, options: .regularExpression) != nil
         let innerBody: String
         if hasShell {
+            let cspMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(strictCSP)\">"
             if let headRange = innerHTML.range(of: #"(?i)<head[^>]*>"#, options: .regularExpression) {
                 var patched = innerHTML
-                patched.insert(contentsOf: webRTCWipeScript, at: headRange.upperBound)
+                patched.insert(contentsOf: cspMeta + webRTCWipeScript, at: headRange.upperBound)
                 innerBody = patched
             } else {
-                innerBody = webRTCWipeScript + innerHTML
+                innerBody = cspMeta + webRTCWipeScript + innerHTML
             }
         } else {
             innerBody = """

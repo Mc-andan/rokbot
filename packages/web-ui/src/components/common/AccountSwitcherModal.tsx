@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
 import { Check, Plus, Trash2, UserPlus } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
@@ -184,12 +185,10 @@ export const AccountSwitcherModal: React.FC = () => {
             </div>
             {isDesktop && (
               <label className="flex items-center gap-2 text-[12px] text-[var(--rok-text-secondary)] cursor-pointer select-none pt-0.5">
-                <input
-                  type="checkbox"
-                  data-testid="switcher-add-tailcat-checkbox"
+                <RokBotCheckbox
+                  testId="switcher-add-tailcat-checkbox"
                   checked={preferTailcat || /^tailcat:\/\/connect\//i.test(hostUrl.trim()) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(hostUrl.trim())}
-                  onChange={(e) => setPreferTailcat(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-[var(--rok-accent)] cursor-pointer"
+                  onChange={(checked) => setPreferTailcat(checked)}
                 />
                 <span>{bi('尝试 Tailcat 连接（不可用时自动回退）', 'Try Tailcat connection (auto-fallback if unavailable)', lang)}</span>
               </label>

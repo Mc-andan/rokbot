@@ -15,10 +15,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "8C6B898F3F7F25FAE74A31BB"
-               BuildableName = "RokBotNative.app"
-               BlueprintName = "RokBotNative"
-               ReferencedContainer = "container:RokBotNative.xcodeproj">
+               BlueprintIdentifier = "983CCA642598A33CB6640EFF"
+               BuildableName = "RokBot.app"
+               BlueprintName = "RokBot"
+               ReferencedContainer = "container:RokBot.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -37,10 +37,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "8C6B898F3F7F25FAE74A31BB"
-            BuildableName = "RokBotNative.app"
-            BlueprintName = "RokBotNative"
-            ReferencedContainer = "container:RokBotNative.xcodeproj">
+            BlueprintIdentifier = "983CCA642598A33CB6640EFF"
+            BuildableName = "RokBot.app"
+            BlueprintName = "RokBot"
+            ReferencedContainer = "container:RokBot.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>

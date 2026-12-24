@@ -491,6 +491,7 @@ public struct HostSettings: Sendable, Hashable {
     public var collapsedSectionIds: [String] { raw["collapsedSectionIds"]?.array?.compactMap(\.string) ?? [] }
     public var hapticFeedbackEnabled: Bool { raw["hapticFeedbackEnabled"]?.bool ?? true }
     public var botColorInChatEnabled: Bool { raw["botColorInChatEnabled"]?.bool ?? false }
+    public var streamingReplies: Bool { raw["streamingReplies"]?.bool ?? false }
     public var notificationSound: String { raw["notificationSound"]?.text ?? "ping-1-open-blip" }
     public var playNotificationSound: Bool { raw["playNotificationSound"]?.bool ?? true }
     public var mainAgentId: String? { raw["mainAgentId"]?.text }
@@ -544,6 +545,29 @@ public struct PairResponse: Sendable, Codable, Hashable {
     public var gatewayUrl: String
     public var notificationUrl: String?
     public var user: PairUser?
+
+    public init(
+        deviceId: String,
+        token: String,
+        gatewayUrl: String = "",
+        notificationUrl: String? = nil,
+        user: PairUser? = nil
+    ) {
+        self.deviceId = deviceId
+        self.token = token
+        self.gatewayUrl = gatewayUrl
+        self.notificationUrl = notificationUrl
+        self.user = user
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.deviceId = try container.decode(String.self, forKey: .deviceId)
+        self.token = try container.decode(String.self, forKey: .token)
+        self.gatewayUrl = (try container.decodeIfPresent(String.self, forKey: .gatewayUrl)) ?? ""
+        self.notificationUrl = try container.decodeIfPresent(String.self, forKey: .notificationUrl)
+        self.user = try container.decodeIfPresent(PairUser.self, forKey: .user)
+    }
 }
 
 /// What the app persists (non-secret part) about a paired Host.

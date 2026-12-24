@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// RokBot Native for iOS — cleanroom core library.
+// RokBot for iOS — cleanroom core library.
 import PackageDescription
 
 let package = Package(

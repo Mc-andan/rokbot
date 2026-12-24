@@ -314,6 +314,11 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   });
 
   const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
+  const uiStreamingReplies = useUiStore((s) => s.streamingReplies);
+  const streamingRepliesEnabled =
+    hostSettings.streamingReplies !== undefined
+      ? Boolean(hostSettings.streamingReplies)
+      : uiStreamingReplies;
   const agentOutbox = useMemo(
     () => outboxItems.filter((i) => i.agentId === agentId),
     [outboxItems, agentId],
@@ -322,7 +327,20 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   // Pair tool-call + tool-result for secondary Run Inspector, keep stream clean
   // (surface screenshots only), and collapse consecutive inter-bot runs.
   const { transcriptRows, allImages, toolSteps } = useMemo(() => {
-    const visible = entries.filter(isEntryRenderable);
+    const visible = entries.filter((e) => {
+      if (!isEntryRenderable(e)) return false;
+      if (!streamingRepliesEnabled) {
+        const rec = e as { role?: string; isStreaming?: boolean; streaming?: boolean };
+        if (
+          rec.role !== 'user' &&
+          (e.kind === 'message' || e.kind === 'send-message' || e.kind === 'agent-message') &&
+          (rec.isStreaming === true || rec.streaming === true)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
     const resultMap = new Map<string, ToolResultTranscriptEntry>();
     for (const e of visible) {
       if (e.kind === 'tool-result') {
@@ -421,7 +439,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
     flushCommRun();
     return { transcriptRows: items, allImages: images, toolSteps: steps };
-  }, [agentId, entries]);
+  }, [agentId, entries, streamingRepliesEnabled]);
 
   useEffect(() => {
     onToolStepsChange?.(toolSteps);
@@ -473,7 +491,10 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const hasFailedSend =
     agentOutbox.length > 0 || optimistic.some((o) => o.status === 'failed');
   const hasOptimisticSending = optimistic.some((o) => o.status === 'sending' && !o.queued);
-  const hasStreamingEntry = useMemo(() => hasVisibleStreamingMessage(entries), [entries]);
+  const hasStreamingEntry = useMemo(
+    () => streamingRepliesEnabled && hasVisibleStreamingMessage(entries),
+    [entries, streamingRepliesEnabled],
+  );
   const inferredRunning = useMemo(() => inferActiveTranscriptRun(entries), [entries]);
   const lastEntry = entries[entries.length - 1];
   const hasTurnError =
@@ -1489,6 +1510,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   isComposingMessage={isComposingMessage}
                   needsUser={needsUser}
                   hasFailedSend={hasFailedSend}
+                  streamingRepliesEnabled={streamingRepliesEnabled}
                   lang={lang}
                 />
               );

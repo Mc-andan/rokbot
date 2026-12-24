@@ -693,24 +693,6 @@ private fun DrawScope.drawOrbStyle(
             haloAlpha = 0.78f,
             coreAlpha = 1f
         )
-        drawParticle(
-            angleRad = -t * 0.72 + 1.4,
-            orbitR = 0.37f * s,
-            haloR = 0.058f * s,
-            coreR = 0.021f * s,
-            haloColor = pal.accent,
-            haloAlpha = 0.68f,
-            coreAlpha = 0.92f
-        )
-        drawParticle(
-            angleRad = t * 0.55 + 3.6,
-            orbitR = 0.41f * s,
-            haloR = 0.048f * s,
-            coreR = 0.017f * s,
-            haloColor = Color.White,
-            haloAlpha = 0.58f,
-            coreAlpha = 0.85f
-        )
     }
 }
 

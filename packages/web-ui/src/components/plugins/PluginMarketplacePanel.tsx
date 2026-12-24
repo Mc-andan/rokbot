@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   Blocks,
   Cpu,
@@ -1118,10 +1119,11 @@ export const PluginMarketplacePanel: React.FC = () => {
                             }
                           />
                         ) : field.type === 'select' ? (
-                          <select
+                          <RokBotSelect
+                            size="sm"
                             value={String(configDraft[field.key] ?? field.defaultValue ?? '')}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                            options={(field.options ?? []).map((opt) => ({ value: opt, label: opt }))}
+                            onChange={(val) => {
                               setConfigDraft((prev) => ({ ...prev, [field.key]: val }));
                               setConfigErrors((prev) => {
                                 const next = { ...prev };
@@ -1129,14 +1131,8 @@ export const PluginMarketplacePanel: React.FC = () => {
                                 return next;
                               });
                             }}
-                            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-xs outline-none"
-                          >
-                            {(field.options ?? []).map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
+                            className="bg-[var(--rok-bg-card)]"
+                          />
                         ) : (
                           <input
                             type="text"

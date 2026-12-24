@@ -77,8 +77,13 @@ struct Perf60FpsTests {
         )
 
         vm.applyTranscriptListForTesting([e1, eHidden, e2, eApproval])
-        #expect(vm.visibleEntries.map(\.id) == ["u1", "a1", "apr-1"])
+        // Default streamingRepliesEnabled == false hides streaming assistant bubbles while keeping activity active.
+        #expect(vm.streamingRepliesEnabled == false)
+        #expect(vm.visibleEntries.map(\.id) == ["u1", "apr-1"])
         #expect(vm.entry(withId: "sys-1")?.id == "sys-1")
+        #expect(vm.isStreamingAssistantText == true)
+        vm.streamingRepliesEnabled = true
+        #expect(vm.visibleEntries.map(\.id) == ["u1", "a1", "apr-1"])
         #expect(vm.isStreamingAssistantText == true)
         #expect(vm.tailUserMessageFailed == true)
         #expect(vm.pendingApprovalsCount == 1)

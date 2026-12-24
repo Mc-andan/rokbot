@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { HostDatabase, type DeviceRow, type UserRole, type UserRow } from '../storage/db.js';
 import { hashPassword, verifyPassword } from './passwords.js';
@@ -12,8 +15,26 @@ import { HttpError, parseCookies } from '../util/http.js';
 
 export const ADMIN_COOKIE_NAME = 'rokbot_admin';
 export const WEB_COOKIE_NAME = 'rokbot_web';
+export const SETUP_TOKEN_FILE = 'setup-token';
+const SETUP_TOKEN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SETUP_TOKEN_CANONICAL_RE = /^RBK-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/i;
 const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_PASSWORD_LEN = 8;
+
+function generateSetupToken(): string {
+  const group = (): string => {
+    let out = '';
+    for (let i = 0; i < 4; i++) {
+      out += SETUP_TOKEN_ALPHABET[randomInt(SETUP_TOKEN_ALPHABET.length)];
+    }
+    return out;
+  };
+  return `RBK-${group()}-${group()}-${group()}`;
+}
+
+function normalizeSetupToken(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[\s-]+/g, '');
+}
 
 export interface AuthContext {
   user: UserRow;
@@ -60,6 +81,137 @@ export class AuthService {
     return this.db.hasAdminUser();
   }
 
+  getSetupTokenPath(): string {
+    return path.join(this.db.dataDir, SETUP_TOKEN_FILE);
+  }
+
+  private writeSetupTokenAtomic(token: string): void {
+    const target = this.getSetupTokenPath();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.${randomInt(1_000_000)}.tmp`;
+    fs.writeFileSync(tmp, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      // ignore chmod failures on filesystems that don't support POSIX modes
+    }
+    fs.renameSync(tmp, target);
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      // ignore chmod failures
+    }
+  }
+
+  getOrCreateSetupToken(): string {
+    const target = this.getSetupTokenPath();
+    try {
+      if (fs.existsSync(target)) {
+        const existing = fs.readFileSync(target, 'utf8').trim().toUpperCase();
+        if (SETUP_TOKEN_CANONICAL_RE.test(existing)) {
+          return existing;
+        }
+      }
+    } catch {
+      // fall through and regenerate
+    }
+    return this.regenerateSetupToken();
+  }
+
+  regenerateSetupToken(): string {
+    const token = generateSetupToken();
+    this.writeSetupTokenAtomic(token);
+    return token;
+  }
+
+  verifySetupToken(input: string): boolean {
+    if (typeof input !== 'string') return false;
+    const normalizedInput = normalizeSetupToken(input);
+    if (!normalizedInput) return false;
+    const target = this.getSetupTokenPath();
+    let storedRaw = '';
+    try {
+      if (!fs.existsSync(target)) return false;
+      storedRaw = fs.readFileSync(target, 'utf8');
+    } catch {
+      return false;
+    }
+    const normalizedStored = normalizeSetupToken(storedRaw);
+    if (!normalizedStored) return false;
+    const a = Buffer.from(normalizedInput, 'utf8');
+    const b = Buffer.from(normalizedStored, 'utf8');
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  clearSetupToken(): void {
+    try {
+      fs.unlinkSync(this.getSetupTokenPath());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  resetAdminPassword(newPassword: string, username?: string): { username: string; clearedSessions: number } {
+    if (!newPassword || newPassword.length < MIN_PASSWORD_LEN || newPassword.length > 128) {
+      throw new HttpError(400, `password must be ${MIN_PASSWORD_LEN}..128 characters`);
+    }
+    const trimmedUser = typeof username === 'string' ? username.trim() : '';
+    const target = trimmedUser ? this.db.getUserByUsername(trimmedUser) : this.db.getFirstAdminUser();
+    if (!target) {
+      throw new HttpError(404, trimmedUser ? `admin user not found: ${trimmedUser}` : 'no admin user found');
+    }
+    if (target.role !== 'admin') {
+      throw new HttpError(400, `user is not an admin: ${target.username}`);
+    }
+    const now = Date.now();
+    this.db.db
+      .prepare('UPDATE users SET password_hash = ?, updated_at_ms = ? WHERE id = ?')
+      .run(hashPassword(newPassword), now, target.id);
+    const del = this.db.db.prepare('DELETE FROM admin_sessions').run();
+    return { username: target.username, clearedSessions: del.changes };
+  }
+
+  updateAdminProfile(
+    userId: string,
+    patch: { displayName?: string; currentPassword?: string; newPassword?: string },
+    opts: { currentSessionId?: string } = {},
+  ): UserRow {
+    const user = this.db.getUserById(userId);
+    if (!user) {
+      throw new HttpError(404, `user not found: ${userId}`);
+    }
+    const now = Date.now();
+    if (patch.newPassword !== undefined && patch.newPassword !== '') {
+      const currentPw = typeof patch.currentPassword === 'string' ? patch.currentPassword : '';
+      if (!currentPw || !verifyPassword(currentPw, user.passwordHash)) {
+        throw new HttpError(401, 'current password is incorrect');
+      }
+      if (patch.newPassword.length < MIN_PASSWORD_LEN || patch.newPassword.length > 128) {
+        throw new HttpError(400, `password must be ${MIN_PASSWORD_LEN}..128 characters`);
+      }
+      this.db.db
+        .prepare('UPDATE users SET password_hash = ?, updated_at_ms = ? WHERE id = ?')
+        .run(hashPassword(patch.newPassword), now, user.id);
+      if (opts.currentSessionId) {
+        this.db.db
+          .prepare('DELETE FROM admin_sessions WHERE id != ?')
+          .run(sha256Hex(opts.currentSessionId));
+      }
+    }
+    if (patch.displayName !== undefined) {
+      const nextDisplay = patch.displayName.trim();
+      if (!nextDisplay || nextDisplay.length > 80) {
+        throw new HttpError(400, 'displayName must be 1..80 characters');
+      }
+      this.db.db
+        .prepare('UPDATE users SET display_name = ?, updated_at_ms = ? WHERE id = ?')
+        .run(nextDisplay, now, user.id);
+    }
+    return this.db.getUserById(user.id)!;
+  }
+
   setupFirstRun(params: { username?: string; displayName?: string; password: string }): UserRow {
     if (this.isInitialized()) {
       throw new HttpError(409, 'host is already initialized');
@@ -82,6 +234,7 @@ export class AuthService {
     };
     this.db.insertUser(user);
     this.ensureDefaultAgentForUser(user.id);
+    this.clearSetupToken();
     return user;
   }
 

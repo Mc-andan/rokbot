@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-Cleanroom deterministic generator for RokBotNative.xcodeproj.
+Cleanroom deterministic generator for RokBot.xcodeproj.
 Links the local Swift package `RokBotCore` (at `.`) and compiles `App/Sources/*.swift`
 with `App/Info.plist`, `App/Assets.xcassets`, and `App/Resources/Sounds/*.wav`.
 """
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT / "App"
 ASSETS_DIR = APP_DIR / "Assets.xcassets"
-PROJ_DIR = ROOT / "RokBotNative.xcodeproj"
+PROJ_DIR = ROOT / "RokBot.xcodeproj"
 SCHEME_DIR = PROJ_DIR / "xcshareddata" / "xcschemes"
 
 
@@ -63,8 +64,12 @@ def generate_pbxproj() -> None:
     id_resources_group = oid("group:resources")
     id_products_group = oid("group:products")
 
-    id_app_target = oid("target:RokBotNative")
-    id_app_product = oid("product:RokBotNative.app")
+    info_plist = plistlib.loads((APP_DIR / "Info.plist").read_bytes())
+    marketing_version = str(info_plist.get("CFBundleShortVersionString") or "0.1.44")
+    build_number = str(info_plist.get("CFBundleVersion") or "44")
+
+    id_app_target = oid("target:RokBot")
+    id_app_product = oid("product:RokBot.app")
     id_sources_phase = oid("phase:sources")
     id_frameworks_phase = oid("phase:frameworks")
     id_resources_phase = oid("phase:resources")
@@ -112,7 +117,7 @@ def generate_pbxproj() -> None:
 
     file_refs.append(f'\t\t{id_assets_ref} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "App/Assets.xcassets"; sourceTree = "<group>"; }};')
     file_refs.append(f'\t\t{id_info_plist_ref} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/Info.plist"; sourceTree = "<group>"; }};')
-    file_refs.append(f'\t\t{id_app_product} /* RokBotNative.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RokBotNative.app; sourceTree = BUILT_PRODUCTS_DIR; }};')
+    file_refs.append(f'\t\t{id_app_product} /* RokBot.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RokBot.app; sourceTree = BUILT_PRODUCTS_DIR; }};')
 
     src_group_children = "\n".join(f"\t\t\t\t{fref} /* {name} */," for fref, name in source_file_refs)
     res_group_children = "\n".join(
@@ -179,7 +184,7 @@ def generate_pbxproj() -> None:
 \t\t{id_products_group} /* Products */ = {{
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
-\t\t\t\t{id_app_product} /* RokBotNative.app */,
+\t\t\t\t{id_app_product} /* RokBot.app */,
 \t\t\t);
 \t\t\tname = Products;
 \t\t\tsourceTree = "<group>";
@@ -187,9 +192,9 @@ def generate_pbxproj() -> None:
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-\t\t{id_app_target} /* RokBotNative */ = {{
+\t\t{id_app_target} /* RokBot */ = {{
 \t\t\tisa = PBXNativeTarget;
-\t\t\tbuildConfigurationList = {id_app_config_list} /* Build configuration list for PBXNativeTarget "RokBotNative" */;
+\t\t\tbuildConfigurationList = {id_app_config_list} /* Build configuration list for PBXNativeTarget "RokBot" */;
 \t\t\tbuildPhases = (
 \t\t\t\t{id_sources_phase} /* Sources */,
 \t\t\t\t{id_frameworks_phase} /* Frameworks */,
@@ -199,12 +204,12 @@ def generate_pbxproj() -> None:
 \t\t\t);
 \t\t\tdependencies = (
 \t\t\t);
-\t\t\tname = RokBotNative;
+\t\t\tname = RokBot;
 \t\t\tpackageProductDependencies = (
 \t\t\t\t{id_pkg_prod} /* RokBotCore */,
 \t\t\t);
-\t\t\tproductName = RokBotNative;
-\t\t\tproductReference = {id_app_product} /* RokBotNative.app */;
+\t\t\tproductName = RokBot;
+\t\t\tproductReference = {id_app_product} /* RokBot.app */;
 \t\t\tproductType = "com.apple.product-type.application";
 \t\t}};
 /* End PBXNativeTarget section */
@@ -222,7 +227,7 @@ def generate_pbxproj() -> None:
 \t\t\t\t\t}};
 \t\t\t\t}};
 \t\t\t}};
-\t\t\tbuildConfigurationList = {id_proj_config_list} /* Build configuration list for PBXProject "RokBotNative" */;
+\t\t\tbuildConfigurationList = {id_proj_config_list} /* Build configuration list for PBXProject "RokBot" */;
 \t\t\tcompatibilityVersion = "Xcode 14.0";
 \t\t\tdevelopmentRegion = en;
 \t\t\thasScannedForEncodings = 0;
@@ -239,7 +244,7 @@ def generate_pbxproj() -> None:
 \t\t\tprojectDirPath = "";
 \t\t\tprojectRoot = "";
 \t\t\ttargets = (
-\t\t\t\t{id_app_target} /* RokBotNative */,
+\t\t\t\t{id_app_target} /* RokBot */,
 \t\t\t);
 \t\t}};
 /* End PBXProject section */
@@ -307,7 +312,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
-\t\t\t\tCURRENT_PROJECT_VERSION = 37;
+\t\t\t\tCURRENT_PROJECT_VERSION = {build_number};
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -315,7 +320,7 @@ def generate_pbxproj() -> None:
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 0.1.37;
+\t\t\t\tMARKETING_VERSION = {marketing_version};
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;
@@ -330,7 +335,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
-\t\t\t\tCURRENT_PROJECT_VERSION = 37;
+\t\t\t\tCURRENT_PROJECT_VERSION = {build_number};
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -338,7 +343,7 @@ def generate_pbxproj() -> None:
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 0.1.37;
+\t\t\t\tMARKETING_VERSION = {marketing_version};
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app;
 \t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;
@@ -350,7 +355,7 @@ def generate_pbxproj() -> None:
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-\t\t{id_proj_config_list} /* Build configuration list for PBXProject "RokBotNative" */ = {{
+\t\t{id_proj_config_list} /* Build configuration list for PBXProject "RokBot" */ = {{
 \t\t\tisa = XCConfigurationList;
 \t\t\tbuildConfigurations = (
 \t\t\t\t{id_proj_debug} /* Debug */,
@@ -359,7 +364,7 @@ def generate_pbxproj() -> None:
 \t\t\tdefaultConfigurationIsVisible = 0;
 \t\t\tdefaultConfigurationName = Release;
 \t\t}};
-\t\t{id_app_config_list} /* Build configuration list for PBXNativeTarget "RokBotNative" */ = {{
+\t\t{id_app_config_list} /* Build configuration list for PBXNativeTarget "RokBot" */ = {{
 \t\t\tisa = XCConfigurationList;
 \t\t\tbuildConfigurations = (
 \t\t\t\t{id_app_debug} /* Debug */,
@@ -411,9 +416,9 @@ def generate_pbxproj() -> None:
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "{id_app_target}"
-               BuildableName = "RokBotNative.app"
-               BlueprintName = "RokBotNative"
-               ReferencedContainer = "container:RokBotNative.xcodeproj">
+               BuildableName = "RokBot.app"
+               BlueprintName = "RokBot"
+               ReferencedContainer = "container:RokBot.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -433,18 +438,18 @@ def generate_pbxproj() -> None:
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "{id_app_target}"
-            BuildableName = "RokBotNative.app"
-            BlueprintName = "RokBotNative"
-            ReferencedContainer = "container:RokBotNative.xcodeproj">
+            BuildableName = "RokBot.app"
+            BlueprintName = "RokBot"
+            ReferencedContainer = "container:RokBot.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
 </Scheme>
 """
-    (SCHEME_DIR / "RokBotNative.xcscheme").write_text(scheme_xml)
+    (SCHEME_DIR / "RokBot.xcscheme").write_text(scheme_xml)
 
 
 if __name__ == "__main__":
     setup_assets()
     generate_pbxproj()
-    print("Generated RokBotNative.xcodeproj successfully.")
+    print("Generated RokBot.xcodeproj successfully.")

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { ArrowUp, Loader2, Sparkles, X } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { generateNonce } from '@/stores/chat-store';
@@ -86,20 +87,16 @@ export const SpotlightShell: React.FC = () => {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
-            <select
-              data-testid="spotlight-agent-select"
+            <RokBotSelect
+              size="pill"
+              testId="spotlight-agent-select"
               value={targetAgentId}
-              onChange={(e) => setTargetAgentId(e.target.value)}
-              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none max-w-[160px]"
-            >
-              {agents
+              options={agents
                 .filter((a) => !a.isHiddenFromSidebar)
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-            </select>
+                .map((a) => ({ value: a.id, label: a.name }))}
+              onChange={(val) => setTargetAgentId(val)}
+              className="max-w-[160px]"
+            />
           </div>
           <button
             type="button"

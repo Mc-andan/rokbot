@@ -1574,7 +1574,8 @@ fun ChatScreen(
         chatState.unreadAnchorEntryId,
         isZh,
         timeZone,
-        agent.isGroup
+        agent.isGroup,
+        homeState.streamingReplies
     ) {
         if (chatState.agentId != agentId) return@remember emptyList()
         val chronological = mutableListOf<ChatRowModel>()
@@ -1583,7 +1584,13 @@ fun ChatScreen(
         var lastAuthorId: String? = null
         var insertedNewDivider = false
         var insertedQueuedDivider = false
-        val items = chatState.normalizedItems
+        val items = if (homeState.streamingReplies) {
+            chatState.normalizedItems
+        } else {
+            chatState.normalizedItems.filterNot { item ->
+                item is NormalizedChatItem.MessageBubble && !item.isUser && item.isStreaming
+            }
+        }
         var idx = 0
 
         while (idx < items.size) {

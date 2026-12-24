@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { Copy, Download, Loader2, Share2, Sparkles, Upload } from 'lucide-react';
 import type { BotTemplate } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
@@ -126,18 +127,14 @@ export const TemplatesModal: React.FC = () => {
             <span>{bi('导出当前 Bot 为模板', 'Export Bot as Template', lang)}</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            <select
-              data-testid="template-export-agent-select"
+            <RokBotSelect
+              size="sm"
+              testId="template-export-agent-select"
               value={exportAgentId}
-              onChange={(e) => setExportAgentId(e.target.value)}
-              className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] outline-none"
-            >
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
+              options={agents.map((a) => ({ value: a.id, label: a.name }))}
+              onChange={(val) => setExportAgentId(val)}
+              className="h-9 bg-[var(--rok-bg-card)] border-[var(--rok-border)]"
+            />
             <input
               type="text"
               data-testid="template-export-name-input"

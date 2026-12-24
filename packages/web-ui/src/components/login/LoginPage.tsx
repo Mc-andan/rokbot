@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
 import {
   ArrowLeft,
   ArrowRight,
@@ -778,13 +779,12 @@ export const LoginPage: React.FC = () => {
                 data-testid="login-tailcat-option"
                 className="flex items-start gap-2.5 px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] cursor-pointer select-none hover:bg-[var(--rok-bg-surface-2)] transition"
               >
-                <input
-                  type="checkbox"
-                  data-testid="login-tailcat-checkbox"
+                <RokBotCheckbox
+                  testId="login-tailcat-checkbox"
                   checked={looksLikeTailcatAddress(hostUrl) || preferTailcat}
                   disabled={looksLikeTailcatAddress(hostUrl)}
-                  onChange={(e) => setPreferTailcat(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded accent-[var(--rok-accent)] cursor-pointer shrink-0"
+                  onChange={(checked) => setPreferTailcat(checked)}
+                  className="mt-0.5"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--rok-text-primary)]">

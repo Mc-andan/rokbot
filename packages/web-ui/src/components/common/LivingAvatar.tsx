@@ -573,20 +573,10 @@ const LivingStyleSvg: React.FC<{
         />
         {renderCalibratedFace()}
         {size >= 20 && (
-          <>
-            <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
-              <circle cx="50" cy="11" r="7.5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.92" />
-              <circle cx="50" cy="11" r="2.9" fill="#FFFFFF" />
-            </g>
-            <g className={isOrbActive ? 'rok-orb-satellite-2 rok-orb-satellite-2-active' : 'rok-orb-satellite-2'}>
-              <circle cx="85" cy="56" r="5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.72" />
-              <circle cx="85" cy="56" r="2.0" fill={highlight} />
-            </g>
-            <g className={isOrbActive ? 'rok-orb-satellite-3 rok-orb-satellite-3-active' : 'rok-orb-satellite-3'}>
-              <circle cx="19" cy="72" r="4.2" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.64" />
-              <circle cx="19" cy="72" r="1.6" fill="#FFFFFF" opacity="0.9" />
-            </g>
-          </>
+          <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
+            <circle cx="50" cy="11" r="7.5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.92" />
+            <circle cx="50" cy="11" r="2.9" fill="#FFFFFF" />
+          </g>
         )}
       </g>
     </svg>

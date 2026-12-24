@@ -216,17 +216,17 @@ describe('Round 28: Colorful Usage & Context, Fluid Orb, Shapes & Silky Chat', (
     expect(container.querySelector('.rok-orb-core-drift')).toBeTruthy();
     expect(container.querySelector('.rok-orb-specular')).toBeTruthy();
     expect(container.querySelector('.rok-orb-satellite')).toBeTruthy();
-    expect(container.querySelector('.rok-orb-satellite-2')).toBeTruthy();
-    expect(container.querySelector('.rok-orb-satellite-3')).toBeTruthy();
+    expect(container.querySelector('.rok-orb-satellite-2')).toBeNull();
+    expect(container.querySelector('.rok-orb-satellite-3')).toBeNull();
 
-    // Even when idleAnimated={false} (e.g. Sidebar / Transcript rows), Fluid Orb still shows flowing particles
+    // Even when idleAnimated={false} (e.g. Sidebar / Transcript rows), Fluid Orb still shows its single flowing particle
     const { container: staticOrb } = render(
       <RokBotLivingAvatar id="orb-static-row" name="Orb" avatarStyle="orb" avatarShape="blob" avatarColor="#1084FE" size={38} idleAnimated={false} />,
     );
     expect(staticOrb.querySelector('.rok-orb-core-drift')).toBeTruthy();
     expect(staticOrb.querySelector('.rok-orb-satellite')).toBeTruthy();
-    expect(staticOrb.querySelector('.rok-orb-satellite-2')).toBeTruthy();
-    expect(staticOrb.querySelector('.rok-orb-satellite-3')).toBeTruthy();
+    expect(staticOrb.querySelector('.rok-orb-satellite-2')).toBeNull();
+    expect(staticOrb.querySelector('.rok-orb-satellite-3')).toBeNull();
 
     useUiStore.setState({ newBotOpen: true });
     render(<NewBotDialog />);

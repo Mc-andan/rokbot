@@ -1122,7 +1122,8 @@ struct VNCWebViewSheet: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .frame(height: 38)
-                    .background(controller.watchPillPulse ? Color.blue.opacity(0.85) : Color(white: 0.16, opacity: 0.92))
+                    .background(controller.watchPillPulse ? Color.white.opacity(0.92) : Color(white: 0.16, opacity: 0.92))
+                    .foregroundStyle(controller.watchPillPulse ? Color.black : Color.white)
                     .clipShape(Capsule())
                     .overlay(
                         Capsule().stroke(
@@ -1224,12 +1225,12 @@ struct VNCWebViewSheet: View {
                 } label: {
                     Image(systemName: "keyboard")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(keyboardActive ? Color.black : Color.white)
                         .padding(.horizontal, 14)
                         .frame(height: 38)
-                        .background(keyboardActive ? Color.blue : Color(white: 0.16, opacity: 0.92))
+                        .background(keyboardActive ? Color.white : Color(white: 0.16, opacity: 0.92))
                         .clipShape(Capsule())
-                        .overlay(Capsule().stroke(keyboardActive ? Color.blue : Color.white.opacity(0.20), lineWidth: 0.75))
+                        .overlay(Capsule().stroke(keyboardActive ? Color.white : Color.white.opacity(0.20), lineWidth: 0.75))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.t("键盘", "Keyboard"))

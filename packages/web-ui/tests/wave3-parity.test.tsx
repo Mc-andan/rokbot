@@ -367,7 +367,8 @@ describe('Wave 3 Deep Parity & Redlines', () => {
 
     // 5. UpdatesAboutSettingsPanel: Updater channel, autoCheck, check & download
     render(<UpdatesAboutSettingsPanel />);
-    fireEvent.change(screen.getByTestId('settings-updater-channel-select'), { target: { value: 'beta' } });
+    await userEvent.click(screen.getByTestId('settings-updater-channel-select'));
+    await userEvent.click(await screen.findByRole('option', { name: 'Beta' }));
     expect(bridge.updater?.setChannel).toHaveBeenCalledWith('beta');
     await userEvent.click(screen.getByTestId('settings-download-update-btn'));
     expect(bridge.updater?.download).toHaveBeenCalled();

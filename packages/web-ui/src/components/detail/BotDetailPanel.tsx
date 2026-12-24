@@ -1434,21 +1434,22 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   )}
                 </div>
 
-                <select
-                  data-testid="detail-model-select"
+                <RokBotSelect
+                  size="sm"
+                  testId="detail-model-select"
                   disabled={modelUpdating}
                   value={botProfileId}
-                  onChange={(e) => void handleRouteChange(e.target.value)}
-                  className="sr-only"
-                  aria-label={bi('专属模型路由', 'Model Route', lang)}
-                >
-                  <option value="">{bi('跟随默认路由', 'Follow default route', lang)}</option>
-                  {summaryProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.model}){p.authType === 'oauth' ? ' · OAuth' : ''}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel={bi('专属模型路由', 'Model Route', lang)}
+                  options={[
+                    { value: '', label: bi('跟随默认路由', 'Follow default route', lang) },
+                    ...summaryProfiles.map((p) => ({
+                      value: p.id,
+                      label: `${p.name} (${p.model})${p.authType === 'oauth' ? ' · OAuth' : ''}`,
+                    })),
+                  ]}
+                  onChange={(val) => void handleRouteChange(val)}
+                  className="w-full"
+                />
 
                 <div className="space-y-1.5">
                   <button

@@ -273,7 +273,8 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
 
     // Switch to GPT-5.4 from BotDetailPanel -> Model subview (idle -> immediate)
     await userEvent.click(screen.getByTestId('detail-nav-model'));
-    await userEvent.selectOptions(screen.getByTestId('detail-model-select'), 'prof-gpt');
+    await userEvent.click(screen.getByTestId('detail-model-select'));
+    await userEvent.click(await screen.findByRole('option', { name: /GPT-5\.4/ }));
     await waitFor(() => expect(setBotSpy).toHaveBeenCalledTimes(1));
     expect(setBotSpy).toHaveBeenNthCalledWith(1, 'bot-1', {
       profileId: 'prof-gpt',
@@ -289,7 +290,8 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     });
 
     // Switch back to Host Default from BotDetailPanel -> Model subview
-    await userEvent.selectOptions(screen.getByTestId('detail-model-select'), '');
+    await userEvent.click(screen.getByTestId('detail-model-select'));
+    await userEvent.click(await screen.findByRole('option', { name: /Follow default route|跟随默认路由/ }));
     await waitFor(() => expect(setBotSpy).toHaveBeenCalledTimes(3));
     expect(setBotSpy).toHaveBeenNthCalledWith(3, 'bot-1', { profileId: null });
 
@@ -403,7 +405,8 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     render(<SettingsModal />);
     const select = await screen.findByTestId('models-default-route-select');
     expect(select).not.toBeDisabled();
-    await userEvent.selectOptions(select, 'prof-gpt');
+    await userEvent.click(select);
+    await userEvent.click(await screen.findByRole('option', { name: /GPT-5\.4/ }));
     await waitFor(() =>
       expect(defaultRouteSpy).toHaveBeenCalledWith({
         profileId: 'prof-gpt',

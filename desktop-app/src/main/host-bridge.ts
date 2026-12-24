@@ -25,6 +25,14 @@ export interface HostSseFrame {
 
 import { isTailcatAddress, normalizeTailcatLink } from './tailcat.js';
 
+export interface ActiveHostTransportTarget {
+  accountId: string;
+  deviceId: string;
+  baseUrl: string;
+  fallbackBaseUrl?: string;
+  token: string;
+}
+
 export interface HostBridgeOptions {
   store: CredentialStore;
   platform: DesktopPlatform;
@@ -442,6 +450,25 @@ export class HostBridge {
       }
     }
     return { url: account.gatewayUrl.replace(/\/+$/, ''), viaTailcat: false };
+  }
+
+  async getActiveTransportTarget(): Promise<ActiveHostTransportTarget | null> {
+    const creds = await this.store.getCredentials();
+    if (!creds) return null;
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
+    const directBase = creds.account.gatewayUrl.replace(/\/+$/, '');
+    const fallbackBaseUrl = effective.viaTailcat && directBase !== effective.url ? directBase : undefined;
+    return {
+      accountId: creds.account.id,
+      deviceId: creds.account.deviceId,
+      baseUrl: effective.url,
+      ...(fallbackBaseUrl ? { fallbackBaseUrl } : {}),
+      token: creds.token,
+    };
+  }
+
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl;
   }
 
   setForeground(focused: boolean): void {

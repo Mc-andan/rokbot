@@ -30,7 +30,7 @@ import java.security.MessageDigest;
 import java.util.Locale;
 
 /**
- * In-app incremental APK updater for RokBot Native Android.
+ * In-app incremental APK updater for RokBot Android.
  * Checks update manifests (paired Host /local/updates/android.json with Bearer auth,
  * direct external URLs, or Host /local/updates/fetch proxy), prefers RBDELTA1 incremental
  * patches matched by installed APK SHA-256, verifies target SHA-256 + signing certificate,

@@ -1193,8 +1193,6 @@ private struct OrbFlowingParticlesOverlay: View {
 
     var body: some View {
         let r1 = size * 0.39
-        let r2 = size * 0.37
-        let r3 = size * 0.41
         ZStack {
             particleDot(
                 coreSize: max(2.2, size * 0.060),
@@ -1207,34 +1205,6 @@ private struct OrbFlowingParticlesOverlay: View {
             .rotationEffect(.degrees(orbiting ? 360 : 0))
             .animation(
                 reduceMotion ? nil : .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false),
-                value: orbiting
-            )
-
-            particleDot(
-                coreSize: max(1.8, size * 0.044),
-                haloSize: max(4.2, size * 0.12),
-                haloColor: highlight,
-                haloOpacity: 0.72,
-                coreOpacity: 0.92
-            )
-            .offset(x: r2)
-            .rotationEffect(.degrees(orbiting ? 0 : 360))
-            .animation(
-                reduceMotion ? nil : .linear(duration: isActive ? 4.0 : 10.6).repeatForever(autoreverses: false),
-                value: orbiting
-            )
-
-            particleDot(
-                coreSize: max(1.4, size * 0.035),
-                haloSize: max(3.6, size * 0.10),
-                haloColor: .white,
-                haloOpacity: 0.60,
-                coreOpacity: 0.85
-            )
-            .offset(x: -r3 * 0.70, y: r3 * 0.71)
-            .rotationEffect(.degrees(orbiting ? 360 : 0))
-            .animation(
-                reduceMotion ? nil : .linear(duration: isActive ? 5.2 : 14.0).repeatForever(autoreverses: false),
                 value: orbiting
             )
         }
@@ -1283,6 +1253,7 @@ struct GroupLivingMosaicView: View {
     let members: [AgentSummary]
     var globalStyle: BotAvatarStyle = .orb
     var size: CGFloat = RokBotSize.listAvatar
+    var http: RokBotHTTPClient? = nil
 
     @Environment(\.colorScheme) private var scheme
 
@@ -1309,15 +1280,30 @@ struct GroupLivingMosaicView: View {
     }
 
     private func miniAvatar(_ member: AgentSummary, size: CGFloat) -> some View {
-        RokBotLivingAvatar(
-            style: member.explicitAvatarStyle ?? globalStyle,
-            seed: member.id,
-            name: member.name,
-            shape: member.avatarShape ?? "blob",
-            accentHex: member.avatarColor,
-            size: size,
-            isActive: member.isRunning
-        )
+        let hasCustom = (member.avatarDataUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            || (member.avatarUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        return Group {
+            if hasCustom {
+                AgentAvatarView(
+                    agent: member,
+                    members: [],
+                    size: size,
+                    showRunningDot: false,
+                    globalStyle: globalStyle,
+                    http: http
+                )
+            } else {
+                RokBotLivingAvatar(
+                    style: member.explicitAvatarStyle ?? globalStyle,
+                    seed: member.id,
+                    name: member.name,
+                    shape: member.avatarShape ?? "blob",
+                    accentHex: member.avatarColor,
+                    size: size,
+                    isActive: member.isRunning
+                )
+            }
+        }
     }
 }
 

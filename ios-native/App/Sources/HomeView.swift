@@ -27,6 +27,7 @@ struct HomeView: View {
     @State private var listWidth: CGFloat = 390
     @State private var avatarPressed: Bool = false
     @State private var failedOutboxCount: Int = 0
+    @State private var isHomeListScrolling: Bool = false
 
     // Full-screen in-place crossfade Search state (1:1 r7-android-search.png)
     @State private var isSearchActive: Bool = false
@@ -41,51 +42,32 @@ struct HomeView: View {
         session.home.agents.filter { $0.isHiddenFromSidebar }
     }
 
-    private var unreadBadgeCount: Int {
-        visibleAgents.filter { HomeArrangement.matchesUnreadFilter($0, filter: .unread) }.count
-    }
-
-    private var attentionBadgeCount: Int {
-        visibleAgents.filter { HomeArrangement.matchesUnreadFilter($0, filter: .attention) }.count
-    }
-
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let home = session.home
 
         ZStack(alignment: .bottom) {
-            // MARK: Main Home Content
-            VStack(spacing: 0) {
-                topBar(home: home, palette: p)
-
-                // Unread / Needs attention filter bar (visible whenever unread/attention alerts exist or filter is active)
-                if !visibleAgents.isEmpty && (home.unreadFilter != .all || unreadBadgeCount > 0 || attentionBadgeCount > 0) {
-                    UnreadFilterBar(
-                        activeFilter: home.unreadFilter,
-                        unreadCount: unreadBadgeCount,
-                        attentionCount: attentionBadgeCount,
-                        onSelect: { next in
-                            RokBotHaptics.tick()
-                            withAnimation(.easeInOut(duration: RokBotMotion.durFast)) {
-                                home.setUnreadFilter(next)
-                            }
-                        },
-                        onMarkAllRead: {
-                            RokBotHaptics.confirm()
-                            Task { try? await home.markAllAgentsRead() }
-                        }
-                    )
-                }
-
-                // Status Banners (UX_SPEC §3.5)
-                bannersView(palette: p)
-
-                // Main Roster List
+            // MARK: Main Home Content (scroll-safe floating top bar via safeAreaInset)
+            Group {
                 if home.flatAgents.isEmpty {
-                    emptyStateView(palette: p)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            bannersView(palette: p)
+                            emptyStateView(palette: p)
+                                .frame(minHeight: 420)
+                        }
+                        .padding(.bottom, 96)
+                    }
+                    .refreshable {
+                        await session.refreshAll()
+                        await refreshFailedOutboxCount()
+                        RokBotHaptics.confirm()
+                    }
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
+                            // Status Banners (UX_SPEC §3.5)
+                            bannersView(palette: p)
                             if home.isGroupedArrangement {
                                 if let pinnedSection = home.officialSections.first(where: {
                                     if case .pinned = $0.kind { return true }
@@ -146,11 +128,26 @@ struct HomeView: View {
 
                                         if !collapsed {
                                             if section.agents.isEmpty {
-                                                Text(L10n.t("暂无 Bot，长按 Bot 可移入此分组", "No Bots yet — long-press a Bot to move here"))
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(p.textMuted)
-                                                    .padding(.horizontal, 16)
-                                                    .padding(.vertical, 10)
+                                                if case .custom(let customSec) = section.kind {
+                                                    Button {
+                                                        RokBotHaptics.tick()
+                                                        editingBotsSection = customSec
+                                                    } label: {
+                                                        Text(L10n.t("暂无 Bot，点击添加或长按 Bot 移入此分组", "No Bots yet — tap to add or long-press a Bot to move here"))
+                                                            .font(.system(size: 13))
+                                                            .foregroundStyle(p.textMuted)
+                                                            .padding(.horizontal, 16)
+                                                            .padding(.vertical, 10)
+                                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                } else {
+                                                    Text(L10n.t("暂无 Bot", "No Bots yet"))
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(p.textMuted)
+                                                        .padding(.horizontal, 16)
+                                                        .padding(.vertical, 10)
+                                                }
                                             } else {
                                                 ForEach(section.agents) { agent in
                                                     agentRow(agent: agent, groupKey: HomeArrangement.groupFor(agent), listWidth: listWidth, home: home, palette: p)
@@ -174,6 +171,14 @@ struct HomeView: View {
                         .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
                         .animation(.interpolatingSpring(stiffness: 1000, damping: 63), value: home.settings.pinnedAgentIds)
                     }
+                    .modifier(TrackScrollPhaseModifier(isScrolling: $isHomeListScrolling))
+                    .onChange(of: isHomeListScrolling) { _, scrolling in
+                        if scrolling && openSwipeAgentId != nil {
+                            withAnimation(RokBotMotion.swipe) {
+                                openSwipeAgentId = nil
+                            }
+                        }
+                    }
                     .background(
                         GeometryReader { geo in
                             Color.clear
@@ -190,6 +195,23 @@ struct HomeView: View {
                         RokBotHaptics.confirm()
                     }
                 }
+
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                topBar(home: home, palette: p)
+                    .background(
+                        LinearGradient(
+                            gradient: Gradient(stops: [
+                                .init(color: p.bgPaper.opacity(0.94), location: 0.0),
+                                .init(color: p.bgPaper.opacity(0.76), location: 0.55),
+                                .init(color: p.bgPaper.opacity(0.0), location: 1.0)
+                            ]),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: .top)
+                        .allowsHitTesting(false)
+                    )
             }
             .opacity(isSearchActive ? 0 : 1)
             .allowsHitTesting(!isSearchActive)
@@ -203,6 +225,7 @@ struct HomeView: View {
                         endPoint: .bottom
                     )
                     .frame(height: 84)
+                    .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
 
                     HStack(spacing: 12) {
@@ -216,14 +239,12 @@ struct HomeView: View {
                                     .foregroundStyle(p.textPrimary)
                                 Image(systemName: "plus.circle.fill")
                                     .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                     .background(p.bgCard.clipShape(Circle()))
                                     .offset(x: 5, y: -4)
                             }
-                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
-                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                            .frame(width: 44, height: 44)
+                            .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
                         .contextMenu {
@@ -261,10 +282,8 @@ struct HomeView: View {
                                 Spacer()
                             }
                             .padding(.horizontal, 16)
-                            .frame(height: RokBotSize.circleButton)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
-                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                            .frame(height: 44)
+                            .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
                         .accessibilityLabel(L10n.t("搜索", "Search"))
@@ -309,6 +328,9 @@ struct HomeView: View {
         }
         .background(p.bgPaper.ignoresSafeArea())
         .onAppear {
+            if session.home.unreadFilter != .all {
+                session.home.setUnreadFilter(.all)
+            }
             Task { await refreshFailedOutboxCount() }
         }
         .onChange(of: session.home.agents.count) { _, _ in
@@ -512,16 +534,24 @@ struct HomeView: View {
 
     private func topBar(home: HomeViewModel, palette p: RokBotPalette) -> some View {
         HStack(spacing: 8) {
-            // Crisp User Avatar: single-tap -> Settings, long-press -> Account Switcher Sheet
-            UserProfileAvatarView(
-                name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
-                dataUrl: session.profileAvatarDataUrl,
-                size: RokBotSize.circleButton - 4
-            )
-            .padding(2)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
-            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+            // Crisp User Avatar (42pt frosted glass): single-tap -> Settings, long-press -> Account Switcher Sheet
+            ZStack(alignment: .topTrailing) {
+                UserProfileAvatarView(
+                    name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
+                    dataUrl: session.profileAvatarDataUrl,
+                    size: 38
+                )
+                .padding(2)
+                .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+
+                if session.availableAppUpdate != nil {
+                    Circle()
+                        .fill(p.blueAccent)
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(p.bgPaper, lineWidth: 1.5))
+                        .offset(x: 1, y: 1)
+                }
+            }
             .scaleEffect(avatarPressed ? 0.95 : 1.0)
             .animation(RokBotMotion.tactile, value: avatarPressed)
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
@@ -593,12 +623,10 @@ struct HomeView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(p.textPrimary)
-                    .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.06 : 0.04), radius: 6, y: 2)
+                    .frame(width: 42, height: 42)
+                    .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                     .contentShape(Circle())
             }
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
@@ -728,22 +756,46 @@ struct HomeView: View {
 
     private func agentRow(agent: AgentSummary, groupKey: HomeGroupKey, listWidth: CGFloat, home: HomeViewModel, palette p: RokBotPalette) -> some View {
         let pinned = home.isPinned(agent.id)
+        let isMain = home.isMainBot(agent)
         return AgentSwipeRow(
             agent: agent,
             isPinned: pinned,
             containerWidth: listWidth,
+            isListScrolling: isHomeListScrolling,
             openSwipeAgentId: $openSwipeAgentId,
             onOpen: { onOpenAgent(agent.id) },
             onTogglePin: {
-                Task { try? await home.togglePin(agent.id) }
+                Task {
+                    do {
+                        try await home.togglePin(agent.id)
+                        RokBotHaptics.confirm()
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
+                }
             },
             onToggleRead: {
-                Task { try? await home.toggleReadState(agent) }
+                Task {
+                    do {
+                        try await home.toggleReadState(agent)
+                        RokBotHaptics.confirm()
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
+                }
             },
             onHide: {
                 Task {
-                    try? await home.hideAgent(agent.id)
-                    session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
+                    do {
+                        try await home.hideAgent(agent.id)
+                        RokBotHaptics.confirm()
+                        session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
                 }
             }
         ) {
@@ -753,6 +805,7 @@ struct HomeView: View {
                 members: home.memberAvatars(for: agent),
                 draft: home.draftsByAgentId[agent.id],
                 isPinned: pinned,
+                isMain: isMain,
                 isOffline: session.connectionState != .connected || session.isSnapshotStale,
                 globalStyle: session.globalAvatarStyle,
                 timeZone: resolvedTimeZone,
@@ -814,9 +867,11 @@ struct HomeView: View {
                     .foregroundStyle(p.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text("\(section.agents.count)")
-                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(p.textMuted)
+                if collapsed {
+                    Text("\(section.agents.count)")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(p.textMuted)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(p.textMuted)
@@ -874,26 +929,29 @@ struct HomeView: View {
     private func emptyStateView(palette p: RokBotPalette) -> some View {
         VStack(spacing: 14) {
             Spacer()
-            if session.home.unreadFilter != .all && !visibleAgents.isEmpty {
-                Image(systemName: session.home.unreadFilter == .attention ? "checkmark.circle" : "tray")
+            if session.connectionState == .connecting && session.home.agents.isEmpty {
+                ProgressView()
+                    .tint(p.textPrimary)
+                Text(L10n.t("正在同步 Bot 列表…", "Loading Bots…"))
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(p.textSecondary)
+            } else if session.connectionState != .connected && session.home.agents.isEmpty {
+                Image(systemName: "wifi.slash")
                     .font(.system(size: 44))
                     .foregroundStyle(p.textMuted)
-                Text(
-                    session.home.unreadFilter == .attention
-                        ? L10n.t("没有待处理的对话", "Nothing needs attention")
-                        : L10n.t("全部已读", "All caught up")
-                )
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(p.textPrimary)
+                Text(L10n.t("暂时无法连接到 Host", "Unable to reach Host"))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
                 Button {
-                    RokBotHaptics.tick()
-                    session.home.setUnreadFilter(.all)
+                    RokBotHaptics.lightClick()
+                    session.reconnectNow()
+                    Task { await session.refreshAll() }
                 } label: {
-                    Text(L10n.t("查看全部", "Show all"))
+                    Text(L10n.t("重试连接", "Retry"))
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(p.accentText)
-                        .padding(.horizontal, 20)
-                        .frame(height: 38)
+                        .padding(.horizontal, 22)
+                        .frame(height: 40)
                         .background(p.accent)
                         .clipShape(Capsule())
                 }
@@ -915,6 +973,18 @@ struct HomeView: View {
                         .padding(.horizontal, 20)
                         .frame(height: 40)
                         .background(p.accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    showNewBotForm = true
+                } label: {
+                    Text(L10n.t("新建 Bot", "New Bot"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 20)
+                        .frame(height: 38)
+                        .background(p.bgSurface2)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -950,7 +1020,15 @@ struct HomeView: View {
         let isUnread = HomeArrangement.groupFor(agent) == .unread || agent.hasUnread || agent.unreadCount > 0
 
         Button {
-            Task { try? await session.home.toggleReadState(agent) }
+            Task {
+                do {
+                    try await session.home.toggleReadState(agent)
+                    RokBotHaptics.confirm()
+                } catch {
+                    RokBotHaptics.reject()
+                    session.showToast(error.localizedDescription)
+                }
+            }
         } label: {
             Label(
                 isUnread ? L10n.t("标为已读", "Mark Read") : L10n.t("标为未读", "Mark Unread"),
@@ -960,7 +1038,16 @@ struct HomeView: View {
 
         if isPinned {
             Button {
-                Task { try? await session.home.togglePin(agent.id) }
+                Task {
+                    do {
+                        try await session.home.togglePin(agent.id)
+                        RokBotHaptics.confirm()
+                        session.showToast(L10n.t("已取消置顶", "Unpinned"))
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
+                }
             } label: {
                 Label(L10n.t("取消置顶", "Unpin"), systemImage: "pin.slash")
             }
@@ -990,7 +1077,16 @@ struct HomeView: View {
             }
         } else {
             Button {
-                Task { try? await session.home.togglePin(agent.id) }
+                Task {
+                    do {
+                        try await session.home.togglePin(agent.id)
+                        RokBotHaptics.confirm()
+                        session.showToast(L10n.t("已置顶到首页", "Pinned to Home"))
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
+                }
             } label: {
                 Label(L10n.t("置顶", "Pin"), systemImage: "pin")
             }
@@ -1023,8 +1119,14 @@ struct HomeView: View {
                 ForEach(customSections) { sec in
                     Button {
                         Task {
-                            try? await session.home.moveAgent(agent.id, toSectionId: sec.id)
-                            session.showToast(L10n.t("已移入「\(sec.displayTitle)」", "Moved to \"\(sec.displayTitle)\""))
+                            do {
+                                try await session.home.moveAgent(agent.id, toSectionId: sec.id)
+                                RokBotHaptics.confirm()
+                                session.showToast(L10n.t("已移入「\(sec.displayTitle)」", "Moved to \"\(sec.displayTitle)\""))
+                            } catch {
+                                RokBotHaptics.reject()
+                                session.showToast(error.localizedDescription)
+                            }
                         }
                     } label: {
                         if currentSection?.id == sec.id {
@@ -1038,8 +1140,14 @@ struct HomeView: View {
                     Divider()
                     Button {
                         Task {
-                            try? await session.home.moveAgent(agent.id, toSectionId: nil)
-                            session.showToast(L10n.t("已移至其他 Bot", "Moved to Other Bots"))
+                            do {
+                                try await session.home.moveAgent(agent.id, toSectionId: nil)
+                                RokBotHaptics.confirm()
+                                session.showToast(L10n.t("已移至其他 Bot", "Moved to Other Bots"))
+                            } catch {
+                                RokBotHaptics.reject()
+                                session.showToast(error.localizedDescription)
+                            }
                         }
                     } label: {
                         Label(L10n.t("移出分组（其他 Bot）", "Remove from Group"), systemImage: "minus.circle")
@@ -1068,8 +1176,14 @@ struct HomeView: View {
 
         Button(role: .destructive) {
             Task {
-                try? await session.home.hideAgent(agent.id)
-                session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
+                do {
+                    try await session.home.hideAgent(agent.id)
+                    RokBotHaptics.confirm()
+                    session.showToast(L10n.t("已隐藏，可在列表底部恢复", "Hidden — restore from Hidden Bots"))
+                } catch {
+                    RokBotHaptics.reject()
+                    session.showToast(error.localizedDescription)
+                }
             }
         } label: {
             Label(L10n.t("隐藏", "Hide"), systemImage: "eye.slash")
@@ -1085,7 +1199,20 @@ struct HomeView: View {
             }
 
             Button {
-                Task { try? await session.home.toggleNotifications(agent) }
+                Task {
+                    do {
+                        try await session.home.toggleNotifications(agent)
+                        RokBotHaptics.confirm()
+                        session.showToast(
+                            agent.notifyOnUpdatesEnabled
+                                ? L10n.t("已静音此 Bot 通知", "Notifications muted")
+                                : L10n.t("已开启此 Bot 通知", "Notifications enabled")
+                        )
+                    } catch {
+                        RokBotHaptics.reject()
+                        session.showToast(error.localizedDescription)
+                    }
+                }
             } label: {
                 Label(
                     agent.notifyOnUpdatesEnabled ? L10n.t("关闭通知", "Mute notifications") : L10n.t("开启通知", "Enable notifications"),
@@ -1107,72 +1234,7 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Unread / Attention Filter Bar & Failures / Hidden Controls
-
-private struct UnreadFilterBar: View {
-    let activeFilter: HomeUnreadFilter
-    let unreadCount: Int
-    let attentionCount: Int
-    let onSelect: (HomeUnreadFilter) -> Void
-    var onMarkAllRead: (() -> Void)? = nil
-
-    @Environment(\.colorScheme) private var scheme
-
-    private var options: [(HomeUnreadFilter, String, Int)] {
-        var list: [(HomeUnreadFilter, String, Int)] = [
-            (.all, HomeUnreadFilter.all.label, 0),
-            (.unread, HomeUnreadFilter.unread.label, unreadCount),
-        ]
-        if attentionCount > 0 || activeFilter == .attention {
-            list.append((.attention, HomeUnreadFilter.attention.label, attentionCount))
-        }
-        return list
-    }
-
-    var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(options, id: \.0.id) { filter, label, count in
-                    let isSelected = activeFilter == filter
-                    let title = count > 0 ? "\(label) · \(count)" : label
-                    Button {
-                        onSelect(filter)
-                    } label: {
-                        Text(title)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? p.accentText : p.textSecondary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                            .background(isSelected ? p.accent : p.bgSurface2)
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                }
-
-                if unreadCount > 0, let onMarkAllRead {
-                    Button(action: onMarkAllRead) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(L10n.t("全部已读", "Mark all read"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(p.blueAccent)
-                        .padding(.horizontal, 11)
-                        .frame(height: 30)
-                        .background(p.blueAccent.opacity(0.12))
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
-        }
-    }
-}
+// MARK: - Failures & Hidden Controls
 
 private struct FailuresButton: View {
     let count: Int
@@ -1362,6 +1424,7 @@ private struct PinnedTile<MenuContent: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RokBotRowPressStyle(pressedScale: 0.96))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu {
             menuContent()
         } preview: {
@@ -1498,6 +1561,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     let agent: AgentSummary
     let isPinned: Bool
     var containerWidth: CGFloat = 390
+    var isListScrolling: Bool = false
     @Binding var openSwipeAgentId: String?
     let onOpen: () -> Void
     let onTogglePin: () -> Void
@@ -1625,7 +1689,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                 .animation(.easeOut(duration: 0.16), value: trailingFullSwipeArmed)
             }
 
-            // Foreground row
+            // Foreground row: native .contextMenu for instant tactile lift & live preview popup + scroll-safe swipe
             Button {
                 if let openId = openSwipeAgentId {
                     withAnimation(RokBotMotion.swipe) {
@@ -1633,6 +1697,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         if openId == agent.id { offsetX = 0 }
                     }
                 } else {
+                    RokBotHaptics.lightClick()
                     onOpen()
                 }
             } label: {
@@ -1640,7 +1705,8 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                     .background(p.bgPaper)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(RokBotRowPressStyle())
+            .buttonStyle(RokBotRowPressStyle(pressedScale: 0.985))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contextMenu {
                 contextMenuContent()
             } preview: {
@@ -1656,6 +1722,8 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
             if !agent.isHiddenFromSidebar {
                 isHiding = false
                 isHeightCollapsed = false
+                offsetX = 0
+                trailingFullSwipeArmed = false
             }
         }
         .onChange(of: agent.isHiddenFromSidebar) { _, hidden in
@@ -1667,13 +1735,13 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
             }
         }
         .simultaneousGesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            DragGesture(minimumDistance: 20, coordinateSpace: .local)
                 .onChanged { val in
-                    guard !isHiding else { return }
+                    guard !isHiding, !isListScrolling else { return }
                     if axisLock == nil {
                         let dx = abs(val.translation.width)
                         let dy = abs(val.translation.height)
-                        if dx > dy * 1.25 {
+                        if dx > dy * 1.6 {
                             axisLock = .horizontal
                             dragStartOffset = offsetX
                             if openSwipeAgentId != nil && openSwipeAgentId != agent.id {
@@ -2010,6 +2078,7 @@ private struct AgentListRow: View, Equatable {
     let members: [AgentSummary]
     let draft: AgentDraft?
     let isPinned: Bool
+    var isMain: Bool = false
     let isOffline: Bool
     let globalStyle: BotAvatarStyle
     let timeZone: TimeZone
@@ -2023,6 +2092,7 @@ private struct AgentListRow: View, Equatable {
             && lhs.members == rhs.members
             && lhs.draft == rhs.draft
             && lhs.isPinned == rhs.isPinned
+            && lhs.isMain == rhs.isMain
             && lhs.isOffline == rhs.isOffline
             && lhs.globalStyle == rhs.globalStyle
             && lhs.timeZone == rhs.timeZone
@@ -2032,16 +2102,22 @@ private struct AgentListRow: View, Equatable {
         let p = RokBotPalette.forScheme(scheme)
         let previewText = rowPreview
         HStack(spacing: 14) {
-            RunningAvatarPulseWrapper(isRunning: groupKey == .running) {
-                AgentAvatarView(
-                    agent: agent,
-                    members: members,
-                    size: 48,
-                    showRunningDot: false,
-                    dimmed: isOffline,
-                    globalStyle: globalStyle,
-                    http: http
-                )
+            ZStack(alignment: .bottomTrailing) {
+                RunningAvatarPulseWrapper(isRunning: groupKey == .running) {
+                    AgentAvatarView(
+                        agent: agent,
+                        members: members,
+                        size: 48,
+                        showRunningDot: false,
+                        dimmed: isOffline,
+                        globalStyle: globalStyle,
+                        http: http
+                    )
+                }
+                if isMain {
+                    NotchedMainStarBadge(bgColor: p.bgPaper)
+                        .offset(x: 3, y: 3)
+                }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -2123,7 +2199,17 @@ private struct AgentListRow: View, Equatable {
             }
         case .unread, .read:
             let rich = agent.rawPreviewText
-            formatted = rich.isEmpty && agent.isGroup ? L10n.t("群聊", "Group Chat") : rich
+            if !rich.isEmpty {
+                formatted = rich
+            } else if agent.isGroup {
+                formatted = L10n.t("群聊", "Group Chat")
+            } else if !agent.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                formatted = agent.title
+            } else if !agent.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                formatted = TranscriptNormaliser.stripMarkdownForPreview(agent.description)
+            } else {
+                formatted = L10n.t("开始对话", "Start a conversation")
+            }
         }
 
         if agent.isGroup, let authorId = agent.lastMessageAuthorId,
@@ -2436,10 +2522,8 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 12)
-                .frame(height: RokBotSize.circleButton)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
-                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                .frame(height: 44)
+                .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
 
                 Button {
                     RokBotHaptics.tick()
@@ -2449,10 +2533,8 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
                     Image(systemName: "xmark")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
-                        .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().stroke(p.glassStroke, lineWidth: 0.75))
-                        .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                        .frame(width: 44, height: 44)
+                        .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.t("关闭搜索", "Close search"))
@@ -2969,12 +3051,11 @@ private struct NotificationBellButton: View {
         let tint: Color = isGrouped ? p.warning : p.textPrimary
         ZStack(alignment: .topTrailing) {
             Image(systemName: "bell")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(tint)
-                .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(isGrouped ? p.warning.opacity(0.35) : p.glassStroke, lineWidth: 0.75))
-                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                .frame(width: 42, height: 42)
+                .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                .overlay(Circle().stroke(isGrouped ? p.warning.opacity(0.45) : Color.clear, lineWidth: 1))
 
             if hasUnreadNotifications {
                 Circle()
@@ -4163,17 +4244,25 @@ private struct NotificationsCenterSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Picker(L10n.t("分类", "Category"), selection: $selectedTab) {
-                        Text(session.unreadNotificationCount > 0
-                             ? L10n.t("通知 (\(session.unreadNotificationCount))", "Notifications (\(session.unreadNotificationCount))")
-                             : L10n.t("通知", "Notifications"))
-                        .tag(NotificationsInboxTab.notifications)
-                        Text(session.unreadActivityInboxCount > 0
-                             ? L10n.t("动态 (\(session.unreadActivityInboxCount))", "Activity (\(session.unreadActivityInboxCount))")
-                             : L10n.t("动态", "Activity"))
-                        .tag(NotificationsInboxTab.activity)
-                    }
-                    .pickerStyle(.segmented)
+                    RokBotSegmentedTabs(
+                        options: [
+                            RokBotSegmentedTabOption(
+                                value: NotificationsInboxTab.notifications,
+                                label: session.unreadNotificationCount > 0
+                                    ? L10n.t("通知 (\(session.unreadNotificationCount))", "Notifications (\(session.unreadNotificationCount))")
+                                    : L10n.t("通知", "Notifications")
+                            ),
+                            RokBotSegmentedTabOption(
+                                value: NotificationsInboxTab.activity,
+                                label: session.unreadActivityInboxCount > 0
+                                    ? L10n.t("动态 (\(session.unreadActivityInboxCount))", "Activity (\(session.unreadActivityInboxCount))")
+                                    : L10n.t("动态", "Activity")
+                            ),
+                        ],
+                        selection: $selectedTab,
+                        accentColor: p.textPrimary,
+                        isCompact: true
+                    )
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }

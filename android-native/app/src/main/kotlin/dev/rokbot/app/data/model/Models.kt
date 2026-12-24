@@ -605,6 +605,8 @@ data class HostSettings(
     val notificationSound: String = "ping-1-open-blip",
     @Serializable(with = LenientBooleanSerializer::class)
     val playNotificationSound: Boolean = true,
+    @Serializable(with = LenientBooleanSerializer::class)
+    val streamingReplies: Boolean = false,
     val mainAgentId: String? = null
 )
 
@@ -2225,4 +2227,46 @@ data class VoiceTransferResponse(
     val toAgentId: String = "",
     val toAgentName: String = "",
     val handoffGreeting: String? = null
+)
+
+@Serializable
+data class RemoteComponentUpdateInfo(
+    val currentVersion: String = "-",
+    val latestVersion: String? = null,
+    val updateAvailable: Boolean = false,
+    val releaseNotes: String? = null
+)
+
+@Serializable
+data class RemoteComputerUpdateInfo(
+    val id: String = "",
+    val label: String? = null,
+    val hostname: String? = null,
+    val platform: String = "",
+    val normalizedPlatform: String? = null,
+    val online: Boolean = false,
+    val appVersion: String? = null,
+    val latestVersion: String? = null,
+    val updateAvailable: Boolean = false,
+    val updateState: String = "idle",
+    val updateProgress: Int = 0,
+    val updateError: String? = null
+)
+
+@Serializable
+data class AdminUpdatesOverviewResponse(
+    val ok: Boolean = true,
+    val canEdit: Boolean = false,
+    val host: RemoteComponentUpdateInfo = RemoteComponentUpdateInfo(),
+    val web: RemoteComponentUpdateInfo = RemoteComponentUpdateInfo(),
+    val computers: List<RemoteComputerUpdateInfo> = emptyList()
+)
+
+@Serializable
+data class RemoteUpdateActionResponse(
+    val ok: Boolean = true,
+    val version: String? = null,
+    val previousVersion: String? = null,
+    val message: String? = null,
+    val restarting: Boolean = false
 )

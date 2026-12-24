@@ -172,7 +172,7 @@ describe('r53 cold-start cache hydration and in-app delta update UI', () => {
     render(<UpdatesAboutSettingsPanel />);
 
     const changelogCard = await screen.findByTestId('settings-changelog-card');
-    expect(changelogCard.textContent).toContain('v0.1.6');
+    expect(changelogCard.textContent).toContain('v0.1.16');
     await waitFor(() => {
       expect(getCfg).toHaveBeenCalledTimes(1);
     });

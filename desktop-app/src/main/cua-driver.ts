@@ -14,6 +14,7 @@ import { createOsInputDriver, type OsExecRunner } from './cua-os-drivers.js';
 import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
 import { MUTATING_CUA_ACTIONS, type LocalPermissionStore } from './local-permissions.js';
+import { computeLegacyMachineId, LegacyHostComputerBridge } from './legacy-host-computer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -196,6 +197,15 @@ function normalizeActionName(raw: string): string {
     cua_clipboard_write: 'cua_clipboard_write',
     wait: 'cua_wait',
     cua_wait: 'cua_wait',
+    computer_screenshot: 'cua_screenshot',
+    computer_click: 'cua_click',
+    computer_move: 'cua_mouse_move',
+    computer_drag: 'cua_drag',
+    computer_type: 'cua_type_text',
+    computer_key: 'cua_hotkey',
+    computer_scroll: 'cua_scroll',
+    computer_wait: 'cua_wait',
+    computer_check_permissions: 'cua_permissions',
   };
   return map[clean] ?? clean;
 }
@@ -234,6 +244,10 @@ export class CuaDriver {
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  getPlatform(): DesktopPlatform {
+    return this.platform;
   }
 
   isEmergencyStopped(): boolean {
@@ -343,6 +357,7 @@ export class CuaDriver {
   async executeCommand(
     toolOrAction: string,
     rawArgs: Record<string, unknown> = {},
+    execOpts?: { skipPermissionCheck?: boolean },
   ): Promise<Record<string, unknown>> {
     const action = normalizeActionName(toolOrAction);
     const startedAt = Date.now();
@@ -356,7 +371,7 @@ export class CuaDriver {
       throw new Error('CUA driver halted by emergency stop');
     }
 
-    if (this.permissionStore) {
+    if (this.permissionStore && !execOpts?.skipPermissionCheck) {
       const appName = typeof rawArgs.appName === 'string' ? rawArgs.appName.trim() : undefined;
       const target =
         appName ||
@@ -1085,6 +1100,17 @@ export interface CuaHostRelayOptions {
   label?: string;
   pollIntervalMs?: number;
   permissionStore?: LocalPermissionStore;
+  userDataDir?: string;
+  enableLegacyBridge?: boolean;
+  onUnauthorized?: (accountId: string) => void;
+  getDesktopMeta?: () => {
+    appVersion: string;
+    updateChannel?: string;
+    updateState?: string;
+    updateProgress?: number;
+    latestVersion?: string;
+  };
+  onRemoteUpdateCommand?: (cmd: Record<string, unknown>) => void;
 }
 
 export class CuaHostRelay {
@@ -1095,11 +1121,21 @@ export class CuaHostRelay {
   private readonly label: string;
   private readonly basePollMs: number;
   private readonly permissionStore?: LocalPermissionStore;
+  private readonly userDataDir?: string;
+  private readonly enableLegacyBridge: boolean;
+  private readonly onUnauthorized?: (accountId: string) => void;
+  private readonly getDesktopMeta?: CuaHostRelayOptions['getDesktopMeta'];
+  private readonly onRemoteUpdateCommand?: CuaHostRelayOptions['onRemoteUpdateCommand'];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private registeredAccountId: string | null = null;
   private unsupportedAccountId: string | null = null;
+  private legacyBridge: LegacyHostComputerBridge | null = null;
+  private legacyAccountId: string | null = null;
+  private syncedLegacyPermAccountId: string | null = null;
   private errorBackoffMs = 0;
+  private lastHeartbeatAtMs = 0;
+  private lastUpdatePollAtMs = 0;
 
   constructor(options: CuaHostRelayOptions) {
     this.driver = options.driver;
@@ -1109,6 +1145,83 @@ export class CuaHostRelay {
     this.label = options.label ?? os.hostname() ?? 'RokBot Desktop';
     this.basePollMs = Math.max(400, options.pollIntervalMs ?? 1200);
     this.permissionStore = options.permissionStore;
+    this.userDataDir = options.userDataDir;
+    this.enableLegacyBridge = options.enableLegacyBridge !== false;
+    this.onUnauthorized = options.onUnauthorized;
+    this.getDesktopMeta = options.getDesktopMeta;
+    this.onRemoteUpdateCommand = options.onRemoteUpdateCommand;
+  }
+
+  getEffectiveMachineId(account?: { id?: string; deviceId?: string } | null): string {
+    if (
+      account?.deviceId &&
+      account.id &&
+      (this.legacyAccountId === account.id || this.unsupportedAccountId === account.id)
+    ) {
+      return computeLegacyMachineId(this.driver.getPlatform(), account.deviceId);
+    }
+    return this.machineId;
+  }
+
+  refreshLegacyCatalog(): void {
+    if (this.legacyBridge) {
+      void this.legacyBridge.refreshCatalog().catch(() => undefined);
+    }
+  }
+
+  private stopLegacyBridge(): void {
+    if (this.legacyBridge) {
+      this.legacyBridge.stop();
+      this.legacyBridge = null;
+    }
+    this.legacyAccountId = null;
+    this.syncedLegacyPermAccountId = null;
+  }
+
+  private ensureLegacyBridge(account: { id: string; deviceId?: string }): void {
+    if (!this.enableLegacyBridge) return;
+    if (this.legacyBridge && this.legacyAccountId === account.id) {
+      void this.legacyBridge.refreshCatalog().catch(() => undefined);
+      return;
+    }
+    this.stopLegacyBridge();
+    this.legacyAccountId = account.id;
+    const bridge = new LegacyHostComputerBridge({
+      driver: this.driver,
+      hostBridge: this.hostBridge,
+      permissionStore: this.permissionStore,
+      userDataDir: this.userDataDir,
+      label: this.label,
+      platform: this.driver.getPlatform(),
+      onUnauthorized: this.onUnauthorized,
+    });
+    this.legacyBridge = bridge;
+    bridge.start();
+
+    if (this.permissionStore && this.syncedLegacyPermAccountId !== account.id) {
+      this.syncedLegacyPermAccountId = account.id;
+      const legacyId = account.deviceId
+        ? computeLegacyMachineId(this.driver.getPlatform(), account.deviceId)
+        : undefined;
+      void this.hostBridge
+        .rpc<{
+          localToolPermission?: unknown;
+          localToolPermissionByMachineId?: Record<string, unknown>;
+        }>('getHostSettings', {})
+        .then(async (settings) => {
+          if (this.legacyAccountId !== account.id || !this.permissionStore) return;
+          const byMachine =
+            settings?.localToolPermissionByMachineId &&
+            typeof settings.localToolPermissionByMachineId === 'object'
+              ? settings.localToolPermissionByMachineId
+              : undefined;
+          const candidate = (legacyId ? byMachine?.[legacyId] : undefined) ?? settings?.localToolPermission;
+          if (candidate === 'ask' || candidate === 'always' || candidate === 'never') {
+            await this.permissionStore.setPermission(candidate).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   start(): void {
@@ -1117,21 +1230,43 @@ export class CuaHostRelay {
     this.scheduleNext(150);
   }
 
+  reconnect(): void {
+    this.stopLegacyBridge();
+    this.registeredAccountId = null;
+    this.unsupportedAccountId = null;
+    this.errorBackoffMs = 0;
+    this.lastHeartbeatAtMs = 0;
+    if (!this.running) {
+      this.start();
+      return;
+    }
+    this.scheduleNext(10);
+    void this.registerNow().catch(() => undefined);
+  }
+
   stop(): void {
     this.running = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    this.stopLegacyBridge();
   }
 
   async registerNow(): Promise<void> {
     const account = await this.store.getActiveAccount();
     if (!account) {
       this.registeredAccountId = null;
+      this.unsupportedAccountId = null;
+      this.stopLegacyBridge();
       return;
     }
     const status = await this.driver.getStatus();
+    const meta = this.getDesktopMeta?.();
+    const permissionNever = this.permissionStore
+      ? (await this.permissionStore.getPermission()) === 'never'
+      : false;
+    const cuaEnabled = !permissionNever && status.enabled;
     const res = await this.hostBridge.request({
       method: 'POST',
       path: '/local/computers/register',
@@ -1143,23 +1278,35 @@ export class CuaHostRelay {
         platform: status.platform,
         arch: process.arch,
         connected: true,
-        cuaEnabled: status.enabled,
-        cuaReady: status.enabled && !status.emergencyStopped,
+        cuaEnabled,
+        cuaReady: cuaEnabled && !status.emergencyStopped,
         displays: status.displays,
         permissions: status.permissions,
         capabilities: status.capabilities,
         tools: [...CUA_TOOL_NAMES],
+        ...(meta
+          ? {
+              appVersion: meta.appVersion,
+              updateChannel: meta.updateChannel,
+              updateState: meta.updateState,
+              updateProgress: meta.updateProgress,
+              latestVersion: meta.latestVersion,
+            }
+          : {}),
       },
     });
     if (res.status === 404 || res.status === 405 || res.status === 501) {
-      // Legacy Host does not expose /local/computers/register; stop polling this host to avoid 404 spam.
+      // Legacy Host does not expose /local/computers/register; switch to Legacy SSE provider channels.
       this.unsupportedAccountId = account.id;
       this.registeredAccountId = null;
+      this.ensureLegacyBridge(account);
       return;
     }
     if (res.status >= 200 && res.status < 300) {
+      this.stopLegacyBridge();
       this.unsupportedAccountId = null;
       this.registeredAccountId = account.id;
+      this.lastHeartbeatAtMs = Date.now();
     }
   }
 
@@ -1168,14 +1315,38 @@ export class CuaHostRelay {
     if (!account) {
       this.registeredAccountId = null;
       this.unsupportedAccountId = null;
+      this.stopLegacyBridge();
       return 0;
     }
     if (this.unsupportedAccountId === account.id) {
+      if (this.enableLegacyBridge && (!this.legacyBridge || this.legacyAccountId !== account.id)) {
+        this.ensureLegacyBridge(account);
+      }
       return 0;
     }
     if (this.registeredAccountId !== account.id) {
       await this.registerNow();
       if (this.unsupportedAccountId === account.id) return 0;
+    } else if (Date.now() - this.lastHeartbeatAtMs > 45_000) {
+      await this.registerNow().catch(() => undefined);
+    }
+    if (this.onRemoteUpdateCommand && Date.now() - this.lastUpdatePollAtMs > 8_000) {
+      this.lastUpdatePollAtMs = Date.now();
+      try {
+        const upRes = await this.hostBridge.request({
+          method: 'GET',
+          path: `/local/updates/computers/${encodeURIComponent(this.machineId)}/pending`,
+          responseType: 'json',
+        });
+        if (upRes.status >= 200 && upRes.status < 300) {
+          const cmd = (upRes.body as { command?: Record<string, unknown> | null } | null)?.command;
+          if (cmd && typeof cmd === 'object') {
+            this.onRemoteUpdateCommand(cmd);
+          }
+        }
+      } catch {
+        // Ignore older hosts without remote desktop update endpoint
+      }
     }
     if (!this.driver.isEnabled() || this.driver.isEmergencyStopped()) {
       return 0;

@@ -24,10 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +49,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.rokbot.app.data.model.AdminUpdatesOverviewResponse
+import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.CircleIconButton
+import dev.rokbot.app.ui.components.InsetDivider
 import dev.rokbot.app.ui.components.InsetGroup
 import dev.rokbot.app.ui.components.RokBotSwitch
 import dev.rokbot.app.ui.components.SquircleShape
@@ -107,7 +114,8 @@ private fun sanitizeUpdateError(raw: String, isZh: Boolean): String {
 fun AppUpdateScreen(
     onBack: () -> Unit,
     startDownload: Boolean = false,
-    autoInstall: Boolean = false
+    autoInstall: Boolean = false,
+    repository: ChatRepository? = null
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -133,6 +141,35 @@ fun AppUpdateScreen(
     var autoInstallWhenReady by remember { mutableStateOf(startDownload || autoInstall) }
     var installAfterPermission by remember { mutableStateOf(false) }
     var showUnknownSourcesDialog by remember { mutableStateOf(false) }
+
+    // Admin-only Remote Update Center state (Host, Web UI, Desktop computers)
+    val scope = rememberCoroutineScope()
+    var adminOverview by remember { mutableStateOf<AdminUpdatesOverviewResponse?>(null) }
+    var adminOverviewLoading by remember { mutableStateOf(false) }
+    var adminActionBusy by remember { mutableStateOf<String?>(null) }
+    var adminStatusNotice by remember { mutableStateOf<String?>(null) }
+
+    fun refreshAdminOverview(forceRefresh: Boolean = false) {
+        val repo = repository ?: return
+        if (adminOverviewLoading) return
+        adminOverviewLoading = true
+        scope.launch {
+            runCatching { repo.api.getUpdatesOverview(refresh = forceRefresh) }
+                .onSuccess { resp ->
+                    adminOverview = if (resp.canEdit) resp else null
+                }
+                .onFailure {
+                    // Non-admins receive 403; stay hidden silently.
+                }
+            adminOverviewLoading = false
+        }
+    }
+
+    LaunchedEffect(repository) {
+        if (repository != null) {
+            refreshAdminOverview(forceRefresh = false)
+        }
+    }
 
     fun triggerInstall() {
         val apk = AppUpdater.stagedApk()
@@ -751,6 +788,286 @@ fun AppUpdateScreen(
             }
 
             Spacer(Modifier.height(14.dp))
+
+            val overview = adminOverview
+            if (repository != null && overview != null && overview.canEdit) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = tr("管理员远程更新中心", "Admin Remote Updates"),
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        onClick = { refreshAdminOverview(forceRefresh = true) },
+                        enabled = !adminOverviewLoading && adminActionBusy == null,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (adminOverviewLoading) tr("刷新中…", "Refreshing…") else tr("刷新", "Refresh"),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                InsetGroup {
+                    // Host Seamless Self-Update
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("Host 服务（无感更新）", "Host Service (Seamless)"),
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            val hostSub = buildString {
+                                append("v").append(overview.host.currentVersion)
+                                val latest = overview.host.latestVersion
+                                if (!latest.isNullOrBlank()) {
+                                    append(" → v").append(latest)
+                                }
+                            }
+                            Text(
+                                text = hostSub,
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        val hostBusy = adminActionBusy == "host"
+                        OutlinedButton(
+                            onClick = {
+                                if (adminActionBusy != null) return@OutlinedButton
+                                adminActionBusy = "host"
+                                adminStatusNotice = if (isZh) "正在无感更新 Host 服务…" else "Updating Host seamlessly…"
+                                scope.launch {
+                                    runCatching { repository.api.applyHostUpdate() }
+                                        .onSuccess { res ->
+                                            adminStatusNotice = if (res.restarting) {
+                                                if (isZh) "Host 已更新，正在平滑重启…" else "Host updated, restarting smoothly…"
+                                            } else {
+                                                if (isZh) "Host 更新已触发" else "Host update triggered"
+                                            }
+                                            delay(2500L)
+                                            refreshAdminOverview(forceRefresh = false)
+                                        }
+                                        .onFailure { err ->
+                                            adminStatusNotice = err.message ?: if (isZh) "Host 更新失败" else "Host update failed"
+                                        }
+                                    adminActionBusy = null
+                                }
+                            },
+                            enabled = adminActionBusy == null,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.border),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    hostBusy -> tr("更新中…", "Updating…")
+                                    overview.host.updateAvailable -> tr("无感更新", "Update")
+                                    else -> tr("重新应用", "Re-apply")
+                                },
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    InsetDivider()
+
+                    // Web UI Hot Update
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("Web UI（热更新）", "Web UI (Hot Update)"),
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            val webSub = buildString {
+                                append("v").append(overview.web.currentVersion)
+                                val latest = overview.web.latestVersion
+                                if (!latest.isNullOrBlank()) {
+                                    append(" → v").append(latest)
+                                }
+                            }
+                            Text(
+                                text = webSub,
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        val webBusy = adminActionBusy == "web"
+                        OutlinedButton(
+                            onClick = {
+                                if (adminActionBusy != null) return@OutlinedButton
+                                adminActionBusy = "web"
+                                adminStatusNotice = if (isZh) "正在热更新 Web UI…" else "Hot-updating Web UI…"
+                                scope.launch {
+                                    runCatching { repository.api.applyWebUpdate() }
+                                        .onSuccess { res ->
+                                            adminStatusNotice = if (isZh) {
+                                                "Web UI 已更新至 v${res.version.orEmpty()}"
+                                            } else {
+                                                "Web UI updated to v${res.version.orEmpty()}"
+                                            }
+                                            refreshAdminOverview(forceRefresh = false)
+                                        }
+                                        .onFailure { err ->
+                                            adminStatusNotice = err.message ?: if (isZh) "Web UI 更新失败" else "Web UI update failed"
+                                        }
+                                    adminActionBusy = null
+                                }
+                            },
+                            enabled = adminActionBusy == null,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.border),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    webBusy -> tr("更新中…", "Updating…")
+                                    overview.web.updateAvailable -> tr("热更新", "Hot Update")
+                                    else -> tr("重新应用", "Re-apply")
+                                },
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    // Desktop Computers Remote Update + Auto Restart
+                    overview.computers.forEach { comp ->
+                        InsetDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = null,
+                                tint = if (comp.online) colors.textPrimary else colors.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = comp.label?.takeIf { it.isNotBlank() }
+                                        ?: comp.hostname?.takeIf { it.isNotBlank() }
+                                        ?: comp.id,
+                                    color = colors.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val statusLine = buildString {
+                                    append(if (comp.online) tr("在线", "Online") else tr("离线", "Offline"))
+                                    if (!comp.appVersion.isNullOrBlank()) append(" · v").append(comp.appVersion)
+                                    if (!comp.latestVersion.isNullOrBlank() && comp.updateAvailable) {
+                                        append(" → v").append(comp.latestVersion)
+                                    }
+                                    if (comp.updateState.isNotBlank() && comp.updateState != "idle" && comp.updateState != "up-to-date") {
+                                        append(" · ").append(comp.updateState)
+                                        if (comp.updateProgress in 1..99) append(" ").append(comp.updateProgress).append("%")
+                                    }
+                                }
+                                Text(
+                                    text = statusLine,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            val compKey = "comp:${comp.id}"
+                            val compBusy = adminActionBusy == compKey
+                            OutlinedButton(
+                                onClick = {
+                                    if (adminActionBusy != null) return@OutlinedButton
+                                    adminActionBusy = compKey
+                                    adminStatusNotice = if (isZh) "已向桌面端发送更新指令…" else "Sending update command…"
+                                    scope.launch {
+                                        runCatching {
+                                            repository.api.applyComputerUpdate(
+                                                computerId = comp.id,
+                                                targetVersion = comp.latestVersion
+                                            )
+                                        }.onSuccess {
+                                            adminStatusNotice = if (isZh) {
+                                                "已通知该电脑更新并自动重启"
+                                            } else {
+                                                "Remote update & auto-restart queued"
+                                            }
+                                            delay(1500L)
+                                            refreshAdminOverview(forceRefresh = false)
+                                        }.onFailure { err ->
+                                            adminStatusNotice = err.message ?: if (isZh) "发送更新指令失败" else "Failed to queue update"
+                                        }
+                                        adminActionBusy = null
+                                    }
+                                },
+                                enabled = adminActionBusy == null && comp.online,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (compBusy) tr("发送中…", "Sending…") else tr("更新并重启", "Update & Restart"),
+                                    color = if (comp.online) colors.textPrimary else colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!adminStatusNotice.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = adminStatusNotice.orEmpty(),
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
 
             Text(
                 text = tr(

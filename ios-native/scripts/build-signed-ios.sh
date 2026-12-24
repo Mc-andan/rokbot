@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Sign and package RokBotNative for iphoneos using Team 33R6USA42W & App Store Connect API (.p8).
+# Sign and package RokBot for iphoneos using Team 33R6USA42W & App Store Connect API (.p8).
 # 1) When iOS devices are registered on Team 33R6USA42W, uses automatic provisioning + xcodebuild -exportArchive.
 # 2) When Team 33R6USA42W has 0 registered devices, builds an iphoneos Release archive and signs
-#    RokBotNative.app with "Apple Development: Created via API (Q94W878YZC)" (TeamIdentifier=33R6USA42W)
+#    RokBot.app with "Apple Development: Created via API (Q94W878YZC)" (TeamIdentifier=33R6USA42W)
 #    and packages a dev-signed .ipa into dist/RokBot-ios-v0.1.32-devsigned.ipa.
 # Never prints private key material.
 set -uo pipefail
@@ -44,7 +44,7 @@ else
 fi
 chmod 600 "$API_KEY_PATH"
 
-ARCHIVE_PATH="$TMPD/RokBotNative.xcarchive"
+ARCHIVE_PATH="$TMPD/RokBot.xcarchive"
 EXPORT_DIR="$TMPD/export"
 PLIST_PATH="$TMPD/ExportOptions.plist"
 DERIVED_DIR="$TMPD/derived"
@@ -57,8 +57,8 @@ try_auto_archive() {
   local bid="$1"
   rm -rf "$ARCHIVE_PATH" "$DERIVED_DIR"
   xcodebuild archive \
-    -project "$IOS_DIR/RokBotNative.xcodeproj" \
-    -scheme RokBotNative \
+    -project "$IOS_DIR/RokBot.xcodeproj" \
+    -scheme RokBot \
     -configuration Release \
     -sdk iphoneos \
     -destination 'generic/platform=iOS' \
@@ -121,8 +121,8 @@ else
   echo "NOTE: Team $TEAM_ID has 0 registered iOS devices; producing Release iphoneos archive signed with Team $TEAM_ID Apple Development identity."
   rm -rf "$ARCHIVE_PATH" "$DERIVED_DIR"
   xcodebuild archive \
-    -project "$IOS_DIR/RokBotNative.xcodeproj" \
-    -scheme RokBotNative \
+    -project "$IOS_DIR/RokBot.xcodeproj" \
+    -scheme RokBot \
     -configuration Release \
     -sdk iphoneos \
     -destination 'generic/platform=iOS' \
@@ -142,8 +142,8 @@ else
     echo "ERROR: No valid Apple Development identity in keychain for Team $TEAM_ID." >&2
     exit 1
   fi
-  echo "Signing archived RokBotNative.app with: $DEV_IDENTITY"
-  ARCHIVE_APP="$ARCHIVE_PATH/Products/Applications/RokBotNative.app"
+  echo "Signing archived RokBot.app with: $DEV_IDENTITY"
+  ARCHIVE_APP="$ARCHIVE_PATH/Products/Applications/RokBot.app"
   if [ ! -d "$ARCHIVE_APP" ]; then
     echo "ERROR: Archived .app not found at $ARCHIVE_APP" >&2
     exit 1
@@ -151,7 +151,7 @@ else
   codesign --force --deep --sign "$DEV_IDENTITY" --timestamp=none "$ARCHIVE_APP" || exit 1
 
   mkdir -p "$TMPD/Payload" "$(dirname "$OUT_DEVSIGNED_IPA")"
-  ditto "$ARCHIVE_APP" "$TMPD/Payload/RokBotNative.app"
+  ditto "$ARCHIVE_APP" "$TMPD/Payload/RokBot.app"
   (cd "$TMPD" && zip -qry "$OUT_DEVSIGNED_IPA" Payload) || exit 1
   TARGET_IPA="$OUT_DEVSIGNED_IPA"
 fi

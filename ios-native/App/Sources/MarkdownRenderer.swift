@@ -244,7 +244,6 @@ struct MarkdownRenderer: View {
             }
         }
         .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)
-        .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == InlineBotMentionHelper.scheme,
                let host = url.host?.removingPercentEncoding,
@@ -981,17 +980,6 @@ struct StandaloneMarkdownTableCard: View {
             .onPreferenceChange(TableScrollMetricsKey.self) { metrics in
                 contentMetrics = metrics
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { val in
-                        if canScrollHorizontally && abs(val.translation.width) > abs(val.translation.height) {
-                            onTableDragActive?(true)
-                        }
-                    }
-                    .onEnded { _ in
-                        onTableDragActive?(false)
-                    }
-            )
 
             // 26 x 4pt live bottom scroll track cue
             HStack {

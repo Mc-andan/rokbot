@@ -312,6 +312,13 @@ CREATE TABLE IF NOT EXISTS registered_computers (
   displays_json TEXT NOT NULL DEFAULT '[]',
   permissions_json TEXT NOT NULL DEFAULT '{}',
   tools_json TEXT NOT NULL DEFAULT '[]',
+  app_version TEXT,
+  update_channel TEXT,
+  update_state TEXT NOT NULL DEFAULT 'idle',
+  update_progress INTEGER NOT NULL DEFAULT 0,
+  latest_version TEXT,
+  update_error TEXT,
+  update_updated_at_ms INTEGER,
   last_seen_at_ms INTEGER NOT NULL,
   created_at_ms INTEGER NOT NULL
 );
@@ -380,6 +387,17 @@ CREATE TABLE IF NOT EXISTS model_oauth_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_model_oauth_sess_state ON model_oauth_sessions(state);
 CREATE INDEX IF NOT EXISTS idx_model_oauth_sess_exp ON model_oauth_sessions(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS model_oauth_quota_history (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES model_oauth_accounts(id) ON DELETE CASCADE,
+  window_name TEXT NOT NULL,
+  used_percent REAL NOT NULL,
+  resets_at_ms INTEGER,
+  span_sec INTEGER,
+  recorded_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_quota_hist_acct ON model_oauth_quota_history(account_id, window_name, recorded_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS usage_ledger (
   id TEXT PRIMARY KEY,
@@ -797,5 +815,11 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'token_usage_events', 'generation_ms', 'INTEGER');
   ensureColumn(db, 'usage_ledger', 'ttft_ms', 'INTEGER');
   ensureColumn(db, 'usage_ledger', 'generation_ms', 'INTEGER');
+  ensureColumn(db, 'model_oauth_accounts', 'plan_type', 'TEXT');
+  ensureColumn(db, 'model_oauth_accounts', 'chatgpt_account_id', 'TEXT');
+  ensureColumn(db, 'model_oauth_accounts', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'model_oauth_accounts', 'policy_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'model_oauth_accounts', 'last_quota_json', 'TEXT');
+  ensureColumn(db, 'model_oauth_accounts', 'last_quota_at_ms', 'INTEGER');
   return db;
 }

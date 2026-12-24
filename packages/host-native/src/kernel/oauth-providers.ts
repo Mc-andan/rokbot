@@ -14,6 +14,11 @@ import { badRequest, conflict, notFound } from '../util/http.js';
 import { newToken, uuid } from '../util/ids.js';
 import { decryptVaultSecret, encryptVaultSecret, type EncryptedSecretBlob } from '../util/vault-crypto.js';
 import { generatePkcePair } from '../connectors/oauth.js';
+import {
+  extractChatGptAccountIdFromToken,
+  extractChatGptPlanFromToken,
+  formatPlanTypeLabel,
+} from './model-catalog.js';
 import type { FetchLike } from './providers/types.js';
 
 export interface OAuthProviderTemplate extends OAuthProviderCatalogItem {
@@ -405,6 +410,11 @@ export interface CompleteModelOAuthInput {
 
 export interface ModelOAuthManagerOptions {
   onCompleted?: () => void;
+  onAccountConnected?: (info: {
+    accountId: string;
+    providerId: string;
+    oauthProviderId: string;
+  }) => Promise<void> | void;
   enableLoopbackListeners?: boolean;
 }
 
@@ -415,6 +425,7 @@ export class ModelOAuthManager {
     { server: http.Server; timer: ReturnType<typeof setTimeout>; expectedPath: string }
   >();
   private readonly onCompleted?: () => void;
+  private readonly onAccountConnected?: ModelOAuthManagerOptions['onAccountConnected'];
   private readonly enableLoopbackListeners: boolean;
 
   constructor(
@@ -423,6 +434,7 @@ export class ModelOAuthManager {
     opts: ModelOAuthManagerOptions = {},
   ) {
     this.onCompleted = opts.onCompleted;
+    this.onAccountConnected = opts.onAccountConnected;
     this.enableLoopbackListeners = opts.enableLoopbackListeners ?? true;
   }
 
@@ -583,10 +595,65 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
 
   getTemplate(oauthProviderId: string): OAuthProviderTemplate {
     const tpl = MODEL_OAUTH_PROVIDERS.find((p) => p.oauthProviderId === oauthProviderId);
-    if (!tpl) {
-      throw badRequest(`unsupported oauthProviderId: ${oauthProviderId}`);
+    if (tpl) return tpl;
+    // Allow installed & enabled OAuth provider plugins to initiate sign-in flows.
+    try {
+      const installed = this.db.getJsonScope<
+        Array<{
+          enabled?: boolean;
+          manifest?: {
+            id?: string;
+            name?: string;
+            nameZh?: string;
+            apiFormat?: ApiFormat;
+            baseUrl?: string;
+            defaultModels?: string[];
+            authType?: string;
+            oauth?: {
+              flowType?: 'pkce' | 'device';
+              authUrl?: string;
+              tokenUrl?: string;
+              clientId?: string;
+              scopes?: string[];
+              redirectUri?: string;
+            };
+          };
+        }>
+      >('model_provider_plugins', []);
+      const match = Array.isArray(installed)
+        ? installed.find(
+            (ip) =>
+              ip?.enabled !== false &&
+              ip?.manifest?.id === oauthProviderId &&
+              ip?.manifest?.authType === 'oauth' &&
+              ip?.manifest?.oauth?.authUrl &&
+              ip?.manifest?.oauth?.tokenUrl,
+          )
+        : undefined;
+      if (match?.manifest?.oauth) {
+        const m = match.manifest;
+        const oa = m.oauth!;
+        return {
+          oauthProviderId: m.id!,
+          displayName: m.nameZh || m.name || m.id!,
+          flowType: oa.flowType === 'device' ? 'device' : 'pkce',
+          apiFormat: m.apiFormat || 'openai',
+          defaultBaseUrl: m.baseUrl || '',
+          authUrl: oa.authUrl!,
+          tokenUrl: oa.tokenUrl!,
+          defaultClientId: oa.clientId,
+          defaultRedirectUri: oa.redirectUri,
+          suggestedModels: Array.isArray(m.defaultModels) ? [...m.defaultModels] : [],
+          supportsManualPaste: true,
+          supportsCustomEndpoints: true,
+          supportsClientSecret: false,
+          defaultScopes: Array.isArray(oa.scopes) ? [...oa.scopes] : [],
+        };
+      }
+    } catch {
+      // fall through to standard error
     }
-    return tpl;
+    throw badRequest(`unsupported oauthProviderId: ${oauthProviderId}`);
   }
 
   listCatalog(): { catalog: OAuthProviderCatalogItem[]; accounts: OAuthAccountSummary[] } {
@@ -1411,7 +1478,21 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       decodeJwtLabel(accessToken) ||
       `${tpl.displayName} Account`;
 
-    const accountId = `moauth_${uuid().slice(0, 16)}`;
+    const idToken = typeof tokJson.id_token === 'string' ? tokJson.id_token : null;
+    const chatgptAccountId =
+      extractChatGptAccountIdFromToken(accessToken) ||
+      extractChatGptAccountIdFromToken(idToken) ||
+      (typeof tokJson.account_id === 'string' && tokJson.account_id.trim() ? tokJson.account_id.trim() : null);
+    const planType =
+      extractChatGptPlanFromToken(accessToken) ||
+      extractChatGptPlanFromToken(idToken) ||
+      (typeof tokJson.plan_type === 'string' ? formatPlanTypeLabel(tokJson.plan_type) : null);
+
+    // Re-auth of same provider + label updates existing row in-place; different label pools as sibling account
+    const existingSameLabel = this.db.db
+      .prepare('SELECT id FROM model_oauth_accounts WHERE provider_id = ? AND LOWER(account_label) = LOWER(?) LIMIT 1')
+      .get(providerId, accountLabel) as { id: string } | undefined;
+    const accountId = existingSameLabel ? existingSameLabel.id : `moauth_${uuid().slice(0, 16)}`;
     const now = Date.now();
     const accessTokenEnc = encryptBlobJson(this.db.dataDir, accessToken);
     const refreshTokenEnc = refreshToken ? encryptBlobJson(this.db.dataDir, refreshToken) : null;
@@ -1423,31 +1504,70 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
         : [...tpl.suggestedModels];
 
     const tx = this.db.db.transaction(() => {
+      // Mark siblings inactive so the newly connected account becomes active
       this.db.db
-        .prepare(
-          `INSERT INTO model_oauth_accounts (
-            id, provider_id, oauth_provider_id, account_label, auth_mode, client_id, client_secret_enc,
-            token_url, scopes_json, access_token_enc, refresh_token_enc, exchange_token_enc,
-            expires_at_ms, status, last_error, created_at_ms, updated_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?, ?)`,
-        )
-        .run(
-          accountId,
-          providerId,
-          oauthProviderId,
-          accountLabel,
-          authMode,
-          clientId,
-          clientSecretEnc,
-          tokenUrl,
-          JSON.stringify(scopes),
-          accessTokenEnc,
-          refreshTokenEnc,
-          exchangeTokenEnc,
-          expiresAtMs,
-          now,
-          now,
-        );
+        .prepare('UPDATE model_oauth_accounts SET is_active = 0 WHERE provider_id = ? AND id != ?')
+        .run(providerId, accountId);
+
+      if (existingSameLabel) {
+        this.db.db
+          .prepare(
+            `UPDATE model_oauth_accounts
+             SET oauth_provider_id = ?, account_label = ?, auth_mode = ?, client_id = ?,
+                 client_secret_enc = COALESCE(?, client_secret_enc), token_url = ?, scopes_json = ?,
+                 access_token_enc = ?, refresh_token_enc = COALESCE(?, refresh_token_enc),
+                 exchange_token_enc = COALESCE(?, exchange_token_enc), expires_at_ms = ?,
+                 plan_type = COALESCE(?, plan_type), chatgpt_account_id = COALESCE(?, chatgpt_account_id),
+                 is_active = 1, status = 'connected', last_error = NULL, updated_at_ms = ?
+             WHERE id = ?`,
+          )
+          .run(
+            oauthProviderId,
+            accountLabel,
+            authMode,
+            clientId,
+            clientSecretEnc,
+            tokenUrl,
+            JSON.stringify(scopes),
+            accessTokenEnc,
+            refreshTokenEnc,
+            exchangeTokenEnc,
+            expiresAtMs,
+            planType,
+            chatgptAccountId,
+            now,
+            accountId,
+          );
+      } else {
+        this.db.db
+          .prepare(
+            `INSERT INTO model_oauth_accounts (
+              id, provider_id, oauth_provider_id, account_label, auth_mode, client_id, client_secret_enc,
+              token_url, scopes_json, access_token_enc, refresh_token_enc, exchange_token_enc,
+              expires_at_ms, plan_type, chatgpt_account_id, is_active, policy_json, status, last_error,
+              created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', 'connected', NULL, ?, ?)`,
+          )
+          .run(
+            accountId,
+            providerId,
+            oauthProviderId,
+            accountLabel,
+            authMode,
+            clientId,
+            clientSecretEnc,
+            tokenUrl,
+            JSON.stringify(scopes),
+            accessTokenEnc,
+            refreshTokenEnc,
+            exchangeTokenEnc,
+            expiresAtMs,
+            planType,
+            chatgptAccountId,
+            now,
+            now,
+          );
+      }
 
       const profilesCreated: ModelProfile[] = [];
       this.db.mutateModelConfig((cfg) => {
@@ -1461,12 +1581,13 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
           oauthAccountId: accountId,
           accountLabel,
           oauthStatus: 'connected',
+          ...(planType ? { planType } : {}),
           ...(expiresAtMs !== null ? { oauthExpiresAtMs: expiresAtMs } : {}),
         };
 
         const existingIdx = cfg.providers.findIndex((p) => p.id === providerId);
         if (existingIdx >= 0) {
-          cfg.providers[existingIdx] = nextProvider;
+          cfg.providers[existingIdx] = { ...cfg.providers[existingIdx]!, ...nextProvider };
         } else {
           cfg.providers.push(nextProvider);
         }
@@ -1526,6 +1647,19 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
 
     const profilesCreated = tx();
     const account = this.getAccountSummary(accountId)!;
+    if (this.onAccountConnected) {
+      try {
+        await Promise.race([
+          Promise.resolve(this.onAccountConnected({ accountId, providerId, oauthProviderId })),
+          new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 6_000);
+            t.unref?.();
+          }),
+        ]);
+      } catch {
+        // non-fatal: model sync / quota fetch must never fail OAuth completion
+      }
+    }
     return { providerId, account, profilesCreated };
   }
 
@@ -1756,6 +1890,324 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
     return summary;
   }
 
+  async resolveAccessTokenWithMeta(
+    accountId: string,
+    opts: { forceRefresh?: boolean } = {},
+  ): Promise<{
+    token: string;
+    oauthProviderId: string;
+    providerId: string;
+    chatgptAccountId: string | null;
+    accountLabel: string;
+  }> {
+    const token = await this.resolveAccessToken(accountId, opts);
+    const row = this.db.db
+      .prepare('SELECT oauth_provider_id, provider_id, chatgpt_account_id, account_label FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`OAuth account not found: ${accountId}`);
+    const storedAcctId =
+      typeof row.chatgpt_account_id === 'string' && row.chatgpt_account_id.trim()
+        ? row.chatgpt_account_id.trim()
+        : null;
+    const derivedAcctId =
+      storedAcctId ||
+      (String(row.oauth_provider_id) === 'openai-codex' ? extractChatGptAccountIdFromToken(token) : null);
+    return {
+      token,
+      oauthProviderId: String(row.oauth_provider_id),
+      providerId: String(row.provider_id),
+      chatgptAccountId: derivedAcctId,
+      accountLabel: String(row.account_label ?? ''),
+    };
+  }
+
+  getRawGitHubTokenForAccount(accountId: string): string | null {
+    const row = this.db.db
+      .prepare('SELECT access_token_enc FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as { access_token_enc?: string } | undefined;
+    if (!row?.access_token_enc) return null;
+    return decryptBlobJson(this.db.dataDir, row.access_token_enc);
+  }
+
+  activateAccount(accountId: string): OAuthAccountSummary {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`OAuth account not found: ${accountId}`);
+    const providerId = String(row.provider_id);
+    const now = Date.now();
+    const tx = this.db.db.transaction(() => {
+      this.db.db
+        .prepare('UPDATE model_oauth_accounts SET is_active = 0 WHERE provider_id = ?')
+        .run(providerId);
+      this.db.db
+        .prepare('UPDATE model_oauth_accounts SET is_active = 1, updated_at_ms = ? WHERE id = ?')
+        .run(now, accountId);
+
+      const summary = this.mapAccountSummary({ ...row, is_active: 1, updated_at_ms: now });
+      this.db.mutateModelConfig((cfg) => {
+        for (const p of cfg.providers) {
+          if (p.id === providerId) {
+            p.oauthAccountId = accountId;
+            p.accountLabel = summary.accountLabel;
+            if (summary.planType) p.planType = summary.planType;
+            p.oauthStatus = summary.status === 'connected' || summary.status === 'expiring' ? 'connected' : summary.status;
+            if (summary.expiresAtMs !== null && summary.expiresAtMs !== undefined) {
+              p.oauthExpiresAtMs = summary.expiresAtMs;
+            }
+          }
+        }
+        return { config: cfg };
+      });
+      return summary;
+    });
+    return tx();
+  }
+
+  updateAccountPolicy(accountId: string, policyPatch: Record<string, unknown>): OAuthAccountSummary {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`OAuth account not found: ${accountId}`);
+    let curPolicy: Record<string, unknown> = {};
+    try {
+      curPolicy = JSON.parse(String(row.policy_json ?? '{}')) as Record<string, unknown>;
+    } catch {
+      curPolicy = {};
+    }
+    const merged: Record<string, unknown> = { ...curPolicy };
+    for (const [k, v] of Object.entries(policyPatch)) {
+      if (typeof v === 'boolean' || typeof v === 'string' || typeof v === 'number' || v === null) {
+        merged[k] = v;
+      }
+    }
+    const now = Date.now();
+    this.db.db
+      .prepare('UPDATE model_oauth_accounts SET policy_json = ?, updated_at_ms = ? WHERE id = ?')
+      .run(JSON.stringify(merged), now, accountId);
+    const updated = this.getAccountSummary(accountId);
+    if (!updated) throw notFound(`OAuth account not found: ${accountId}`);
+    return updated;
+  }
+
+  exportAccountPayload(accountId: string): Record<string, unknown> {
+    const row = this.db.db
+      .prepare('SELECT * FROM model_oauth_accounts WHERE id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound(`OAuth account not found: ${accountId}`);
+    const accessToken = decryptBlobJson(this.db.dataDir, row.access_token_enc as string | null);
+    const refreshToken = decryptBlobJson(this.db.dataDir, row.refresh_token_enc as string | null);
+    let scopes: string[] = [];
+    let policy: Record<string, unknown> = {};
+    try {
+      scopes = JSON.parse(String(row.scopes_json ?? '[]')) as string[];
+    } catch {
+      scopes = [];
+    }
+    try {
+      policy = JSON.parse(String(row.policy_json ?? '{}')) as Record<string, unknown>;
+    } catch {
+      policy = {};
+    }
+    return {
+      format: 'rokbot-oauth-account-v1',
+      exportedAt: new Date().toISOString(),
+      oauthProviderId: String(row.oauth_provider_id),
+      providerId: String(row.provider_id),
+      accountLabel: String(row.account_label),
+      planType: typeof row.plan_type === 'string' ? row.plan_type : null,
+      chatgptAccountId: typeof row.chatgpt_account_id === 'string' ? row.chatgpt_account_id : null,
+      authMode: String(row.auth_mode ?? 'pkce'),
+      clientId: row.client_id ? String(row.client_id) : null,
+      tokenUrl: String(row.token_url),
+      scopes,
+      accessToken,
+      refreshToken,
+      expiresAtMs: row.expires_at_ms !== null && row.expires_at_ms !== undefined ? Number(row.expires_at_ms) : null,
+      policy,
+    };
+  }
+
+  importAccountPayload(
+    payload: Record<string, unknown>,
+    _adminUserId: string,
+  ): { account: OAuthAccountSummary; providerId: string } {
+    // Support both rokbot-oauth-account-v1 and Codex CLI auth.json format
+    const tokensObj =
+      payload.tokens && typeof payload.tokens === 'object' && !Array.isArray(payload.tokens)
+        ? (payload.tokens as Record<string, unknown>)
+        : null;
+
+    let oauthProviderId = typeof payload.oauthProviderId === 'string' ? payload.oauthProviderId.trim() : '';
+    let accessToken = '';
+    let refreshToken: string | null = null;
+    let idToken: string | null = null;
+    let accountLabel = typeof payload.accountLabel === 'string' ? payload.accountLabel.trim() : '';
+    let chatgptAccountId =
+      typeof payload.chatgptAccountId === 'string' && payload.chatgptAccountId.trim()
+        ? payload.chatgptAccountId.trim()
+        : null;
+    let planType = typeof payload.planType === 'string' && payload.planType.trim() ? payload.planType.trim() : null;
+    let expiresAtMs: number | null =
+      typeof payload.expiresAtMs === 'number' && Number.isFinite(payload.expiresAtMs) ? payload.expiresAtMs : null;
+
+    if (tokensObj && typeof tokensObj.access_token === 'string') {
+      oauthProviderId = oauthProviderId || 'openai-codex';
+      accessToken = tokensObj.access_token.trim();
+      refreshToken = typeof tokensObj.refresh_token === 'string' && tokensObj.refresh_token.trim()
+        ? tokensObj.refresh_token.trim()
+        : null;
+      idToken = typeof tokensObj.id_token === 'string' ? tokensObj.id_token.trim() : null;
+      if (typeof tokensObj.account_id === 'string' && tokensObj.account_id.trim()) {
+        chatgptAccountId = tokensObj.account_id.trim();
+      }
+    } else {
+      accessToken =
+        (typeof payload.accessToken === 'string' && payload.accessToken.trim()) ||
+        (typeof payload.access_token === 'string' && payload.access_token.trim()) ||
+        '';
+      refreshToken =
+        (typeof payload.refreshToken === 'string' && payload.refreshToken.trim()) ||
+        (typeof payload.refresh_token === 'string' && payload.refresh_token.trim()) ||
+        null;
+      idToken = typeof payload.id_token === 'string' ? payload.id_token.trim() : null;
+    }
+
+    if (!oauthProviderId) oauthProviderId = 'openai-codex';
+    if (!accessToken) throw badRequest('Imported account JSON is missing accessToken');
+
+    const tpl = this.getTemplate(oauthProviderId);
+    const providerId =
+      typeof payload.providerId === 'string' && payload.providerId.trim()
+        ? payload.providerId.trim()
+        : `prov-oauth-${oauthProviderId}`;
+    const providerName = tpl.displayName;
+    if (!chatgptAccountId) {
+      chatgptAccountId =
+        extractChatGptAccountIdFromToken(accessToken) || extractChatGptAccountIdFromToken(idToken);
+    }
+    if (!planType) {
+      planType = extractChatGptPlanFromToken(accessToken) || extractChatGptPlanFromToken(idToken);
+    }
+    if (!accountLabel) {
+      accountLabel =
+        (idToken ? decodeJwtLabel(idToken) : null) ||
+        decodeJwtLabel(accessToken) ||
+        `${tpl.displayName} Imported`;
+    }
+
+    const scopes = Array.isArray(payload.scopes)
+      ? payload.scopes.map(String)
+      : [...tpl.defaultScopes];
+    const policy =
+      payload.policy && typeof payload.policy === 'object' && !Array.isArray(payload.policy)
+        ? (payload.policy as Record<string, unknown>)
+        : {};
+    const tokenUrl =
+      typeof payload.tokenUrl === 'string' && payload.tokenUrl.trim() ? payload.tokenUrl.trim() : tpl.tokenUrl;
+    const clientId =
+      typeof payload.clientId === 'string' && payload.clientId.trim()
+        ? payload.clientId.trim()
+        : tpl.defaultClientId ?? null;
+    const authMode = payload.authMode === 'device' || payload.authMode === 'token' ? payload.authMode : 'pkce';
+
+    const existingSame = this.db.db
+      .prepare('SELECT id FROM model_oauth_accounts WHERE provider_id = ? AND LOWER(account_label) = LOWER(?) LIMIT 1')
+      .get(providerId, accountLabel) as { id: string } | undefined;
+    const accountId = existingSame ? existingSame.id : `moauth_${uuid().slice(0, 16)}`;
+    const now = Date.now();
+    const accessTokenEnc = encryptBlobJson(this.db.dataDir, accessToken);
+    const refreshTokenEnc = refreshToken ? encryptBlobJson(this.db.dataDir, refreshToken) : null;
+
+    const tx = this.db.db.transaction(() => {
+      this.db.db
+        .prepare('UPDATE model_oauth_accounts SET is_active = 0 WHERE provider_id = ? AND id != ?')
+        .run(providerId, accountId);
+      if (existingSame) {
+        this.db.db
+          .prepare(
+            `UPDATE model_oauth_accounts
+             SET oauth_provider_id = ?, account_label = ?, auth_mode = ?, client_id = ?,
+                 token_url = ?, scopes_json = ?, access_token_enc = ?,
+                 refresh_token_enc = COALESCE(?, refresh_token_enc), expires_at_ms = ?,
+                 plan_type = COALESCE(?, plan_type), chatgpt_account_id = COALESCE(?, chatgpt_account_id),
+                 policy_json = ?, is_active = 1, status = 'connected', last_error = NULL, updated_at_ms = ?
+             WHERE id = ?`,
+          )
+          .run(
+            oauthProviderId,
+            accountLabel,
+            authMode,
+            clientId,
+            tokenUrl,
+            JSON.stringify(scopes),
+            accessTokenEnc,
+            refreshTokenEnc,
+            expiresAtMs,
+            planType,
+            chatgptAccountId,
+            JSON.stringify(policy),
+            now,
+            accountId,
+          );
+      } else {
+        this.db.db
+          .prepare(
+            `INSERT INTO model_oauth_accounts (
+              id, provider_id, oauth_provider_id, account_label, auth_mode, client_id, client_secret_enc,
+              token_url, scopes_json, access_token_enc, refresh_token_enc, exchange_token_enc,
+              expires_at_ms, plan_type, chatgpt_account_id, is_active, policy_json, status, last_error,
+              created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, 'connected', NULL, ?, ?)`,
+          )
+          .run(
+            accountId,
+            providerId,
+            oauthProviderId,
+            accountLabel,
+            authMode,
+            clientId,
+            tokenUrl,
+            JSON.stringify(scopes),
+            accessTokenEnc,
+            refreshTokenEnc,
+            expiresAtMs,
+            planType,
+            chatgptAccountId,
+            JSON.stringify(policy),
+            now,
+            now,
+          );
+      }
+
+      this.db.mutateModelConfig((cfg) => {
+        const nextProvider: ModelProvider = {
+          id: providerId,
+          name: providerName,
+          apiFormat: tpl.apiFormat,
+          baseUrl: tpl.defaultBaseUrl ?? 'https://api.openai.com/v1',
+          authType: 'oauth',
+          oauthProviderId,
+          oauthAccountId: accountId,
+          accountLabel,
+          oauthStatus: 'connected',
+          ...(planType ? { planType } : {}),
+          ...(expiresAtMs !== null ? { oauthExpiresAtMs: expiresAtMs } : {}),
+        };
+        const idx = cfg.providers.findIndex((p) => p.id === providerId);
+        if (idx >= 0) {
+          cfg.providers[idx] = { ...cfg.providers[idx]!, ...nextProvider };
+        } else {
+          cfg.providers.push(nextProvider);
+        }
+        return { config: cfg };
+      });
+    });
+    tx();
+    const account = this.getAccountSummary(accountId)!;
+    return { account, providerId };
+  }
+
   deleteAccount(accountId: string, removeProvider = false): { ok: true; id: string } {
     const existing = this.db.db
       .prepare('SELECT id, provider_id FROM model_oauth_accounts WHERE id = ?')
@@ -1766,6 +2218,36 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
 
     const tx = this.db.db.transaction(() => {
       this.db.db.prepare('DELETE FROM model_oauth_accounts WHERE id = ?').run(accountId);
+      const sibling = this.db.db
+        .prepare(
+          'SELECT * FROM model_oauth_accounts WHERE provider_id = ? ORDER BY is_active DESC, updated_at_ms DESC LIMIT 1',
+        )
+        .get(existing.provider_id) as Record<string, unknown> | undefined;
+
+      if (sibling) {
+        const sibId = String(sibling.id);
+        this.db.db.prepare('UPDATE model_oauth_accounts SET is_active = 1 WHERE id = ?').run(sibId);
+        const sibSummary = this.mapAccountSummary({ ...sibling, is_active: 1 });
+        this.db.mutateModelConfig((cfg) => {
+          for (const p of cfg.providers) {
+            if (p.id === existing.provider_id) {
+              p.oauthAccountId = sibId;
+              p.accountLabel = sibSummary.accountLabel;
+              if (sibSummary.planType) p.planType = sibSummary.planType;
+              p.oauthStatus =
+                sibSummary.status === 'connected' || sibSummary.status === 'expiring'
+                  ? 'connected'
+                  : sibSummary.status;
+              if (sibSummary.expiresAtMs !== null && sibSummary.expiresAtMs !== undefined) {
+                p.oauthExpiresAtMs = sibSummary.expiresAtMs;
+              }
+            }
+          }
+          return { config: cfg };
+        });
+        return;
+      }
+
       this.db.mutateModelConfig((cfg) => {
         if (removeProvider) {
           const remainingProviders = cfg.providers.filter((p) => p.oauthAccountId !== accountId);
@@ -1860,6 +2342,15 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
     const authMode: OAuthAccountSummary['authMode'] =
       rawMode === 'device' || rawMode === 'token' ? rawMode : 'pkce';
 
+    const policy = (() => {
+      try {
+        const p = JSON.parse(String(r.policy_json ?? '{}')) as unknown;
+        return p && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : {};
+      } catch {
+        return {};
+      }
+    })();
+
     return {
       id: String(r.id),
       providerId: String(r.provider_id),
@@ -1871,6 +2362,11 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       status,
       expiresAtMs,
       lastError: r.last_error ? sanitizeOAuthErrorMessage(String(r.last_error)) : null,
+      planType: typeof r.plan_type === 'string' && r.plan_type ? r.plan_type : null,
+      isActive: Number(r.is_active ?? 1) !== 0,
+      chatgptAccountId:
+        typeof r.chatgpt_account_id === 'string' && r.chatgpt_account_id ? r.chatgpt_account_id : null,
+      policy,
       createdAtMs: Number(r.created_at_ms),
       updatedAtMs: Number(r.updated_at_ms),
     };

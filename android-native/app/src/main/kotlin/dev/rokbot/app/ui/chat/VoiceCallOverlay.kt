@@ -256,20 +256,29 @@ data class VadStepResult(
 class ClientSilenceVad(
     val speechThreshold: Float = 0.035f,
     val speechOnsetMs: Long = 120L,
-    val silenceCommitMs: Long = VOICE_VAD_SILENCE_MS
+    val silenceCommitMs: Long = VOICE_VAD_SILENCE_MS,
+    val bargeInThreshold: Float = 0.22f,
+    val bargeInOnsetMs: Long = 450L
 ) {
     var isSpeechActive: Boolean = false
         private set
     var hasUncommittedSpeech: Boolean = false
         private set
     private var consecutiveSpeechMs: Long = 0L
+    private var consecutiveBargeInMs: Long = 0L
     var silenceAfterSpeechMs: Long = 0L
         private set
 
-    fun onAudioFrame(rms: Float, frameDurationMs: Long, isMuted: Boolean): VadStepResult {
+    fun onAudioFrame(
+        rms: Float,
+        frameDurationMs: Long,
+        isMuted: Boolean,
+        isBotSpeaking: Boolean = false
+    ): VadStepResult {
         val safeFrameMs = frameDurationMs.coerceAtLeast(1L)
         if (isMuted) {
             consecutiveSpeechMs = 0L
+            consecutiveBargeInMs = 0L
             if (isSpeechActive || hasUncommittedSpeech) {
                 silenceAfterSpeechMs += safeFrameMs
                 if (silenceAfterSpeechMs >= silenceCommitMs) {
@@ -282,6 +291,24 @@ class ClientSilenceVad(
             }
             return VadStepResult()
         }
+
+        if (isBotSpeaking) {
+            consecutiveSpeechMs = 0L
+            silenceAfterSpeechMs = 0L
+            if (rms >= bargeInThreshold) {
+                consecutiveBargeInMs += safeFrameMs
+                if (consecutiveBargeInMs >= bargeInOnsetMs) {
+                    consecutiveBargeInMs = 0L
+                    isSpeechActive = true
+                    hasUncommittedSpeech = true
+                    return VadStepResult(speechStarted = true, isSpeechActive = true, silenceElapsedMs = 0L)
+                }
+            } else {
+                consecutiveBargeInMs = 0L
+            }
+            return VadStepResult(isSpeechActive = isSpeechActive, silenceElapsedMs = 0L)
+        }
+        consecutiveBargeInMs = 0L
 
         if (rms >= speechThreshold) {
             silenceAfterSpeechMs = 0L
@@ -334,6 +361,7 @@ class ClientSilenceVad(
         isSpeechActive = false
         hasUncommittedSpeech = false
         consecutiveSpeechMs = 0L
+        consecutiveBargeInMs = 0L
         silenceAfterSpeechMs = 0L
     }
 }
@@ -632,7 +660,6 @@ fun VoiceCallIsland(
         phase == VoiceCallPhase.FAILED -> tr("已断开", "Disconnected")
         isMuted -> tr("已静音 · 点击可取消", "Muted · Tap mic")
         activity == VoiceCallActivity.AGENT_SPEAKING -> tr("正在说话", "Speaking")
-        activity == VoiceCallActivity.AGENT_THINKING -> tr("思考中", "Thinking")
         activity == VoiceCallActivity.CALLER_SPEAKING -> tr("聆听中", "Listening")
         else -> tr("通话中 · 下拉展开", "On call · Pull to expand")
     }
@@ -1094,6 +1121,7 @@ private fun VoiceCallSessionContent(
     val mp3PlaybackJobRef = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val audioQueueGate = remember { VoiceAudioQueueGate() }
     val audioChunkQueue = remember { Channel<QueuedVoiceAudioChunk>(Channel.UNLIMITED) }
+    val pcmChunkQueue = remember { Channel<Pair<Long, ByteArray>>(Channel.UNLIMITED) }
     val responseDoneForCurrentIdRef = remember { mutableStateOf(false) }
     val currentResponseIdRef = remember { mutableStateOf<String?>(null) }
     val currentResponseItemIdRef = remember { mutableStateOf<String?>(null) }
@@ -1144,6 +1172,9 @@ private fun VoiceCallSessionContent(
         audioQueueGate.advanceGeneration()
         while (audioChunkQueue.tryReceive().isSuccess) {
             // Drain all queued sentence chunks on barge-in or hangup
+        }
+        while (pcmChunkQueue.tryReceive().isSuccess) {
+            // Drain all queued PCM chunks on barge-in or hangup
         }
         mp3PlaybackJobRef.value?.cancel()
         mp3PlaybackJobRef.value = null
@@ -1281,6 +1312,38 @@ private fun VoiceCallSessionContent(
             activity = VoiceCallActivity.AGENT_THINKING
         }
         return okCreate && okResp
+    }
+
+    fun commitPendingAssistantTranscriptIfNeeded() {
+        val replyText = transcriptLine.trim()
+        if (replyText.isNotBlank()) {
+            val last = liveTurns.lastOrNull()
+            if (last == null || last.role != "assistant" || last.text.trim() != replyText) {
+                liveTurns.add(
+                    LiveVoiceTurn(
+                        id = "a-${System.currentTimeMillis()}-${liveTurns.size}",
+                        role = "assistant",
+                        text = replyText,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        transcriptLine = ""
+    }
+
+    fun sendPlaybackDoneIfNeeded(webSocket: WebSocket?) {
+        val itemId = currentResponseItemIdRef.value
+        if (!itemId.isNullOrBlank() && webSocket != null) {
+            runCatching {
+                webSocket.send(
+                    buildJsonObject {
+                        put("type", "response.playback.done")
+                        put("item_id", itemId)
+                    }.toString()
+                )
+            }
+        }
     }
 
     fun recordCallReceiptOnce(ending: String) {
@@ -1526,28 +1589,6 @@ private fun VoiceCallSessionContent(
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
-        val track = runCatching {
-            val minPlayBuf = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            AudioTrack.Builder()
-                .setAudioAttributes(audioAttrs)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(maxOf(minPlayBuf, sampleRate))
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-                .also { it.play() }
-        }.getOrNull()
-        audioTrackRef.value = track
-
         val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         var focusRequest: AudioFocusRequest? = null
         val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -1572,6 +1613,8 @@ private fun VoiceCallSessionContent(
             }
         }
 
+        // Request audio focus & apply communication routing BEFORE creating AudioTrack
+        // so Android 12+ routes playback to the active speaker/earpiece/Bluetooth device.
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
@@ -1587,6 +1630,61 @@ private fun VoiceCallSessionContent(
             val initialRoute = if (btConnected) VoiceAudioRoute.BLUETOOTH else audioRoute
             audioRoute = initialRoute
             applyAudioRoutingCompat(audioMgr, initialRoute)
+        }
+
+        val track = runCatching {
+            val minPlayBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            AudioTrack.Builder()
+                .setAudioAttributes(audioAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minPlayBuf, sampleRate))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+                .also {
+                    it.setVolume(1.0f)
+                    it.play()
+                }
+        }.getOrNull()
+        audioTrackRef.value = track
+
+        val pcmQueueConsumerJob = scope.launch(Dispatchers.IO) {
+            for ((chunkGen, pcm) in pcmChunkQueue) {
+                if (phase == VoiceCallPhase.ENDING || userEndedCall) break
+                if (!audioQueueGate.shouldPlay(chunkGen) || pcm.isEmpty()) continue
+                val activeTrack = audioTrackRef.value ?: continue
+                if (activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { activeTrack.play() }
+                }
+                val written = runCatching { activeTrack.write(pcm, 0, pcm.size) }.getOrDefault(0)
+                if (written > 0) {
+                    playedAudioBytesRef.longValue += written.toLong()
+                    val frameRms = computePcm16Rms(pcm, written)
+                    scope.launch(Dispatchers.Main) {
+                        activity = VoiceCallActivity.AGENT_SPEAKING
+                        speakerRmsLevel = frameRms
+                        pushWaveformSample(frameRms)
+                    }
+                }
+                if (pcmChunkQueue.isEmpty && audioChunkQueue.isEmpty && responseDoneForCurrentIdRef.value) {
+                    scope.launch(Dispatchers.Main) {
+                        sendPlaybackDoneIfNeeded(wsRef.value)
+                        speakerRmsLevel = 0f
+                        if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                            activity = VoiceCallActivity.QUIET
+                        }
+                    }
+                }
+            }
         }
 
         val audioQueueConsumerJob = scope.launch {
@@ -1684,7 +1782,10 @@ private fun VoiceCallSessionContent(
                 if (mp3PlaybackJobRef.value === chunkJob) {
                     mp3PlaybackJobRef.value = null
                 }
-                if (audioChunkQueue.isEmpty && (responseDoneForCurrentIdRef.value || !audioQueueGate.shouldPlay(chunkGen))) {
+                if (audioChunkQueue.isEmpty && pcmChunkQueue.isEmpty && (responseDoneForCurrentIdRef.value || !audioQueueGate.shouldPlay(chunkGen))) {
+                    if (responseDoneForCurrentIdRef.value && audioQueueGate.shouldPlay(chunkGen)) {
+                        sendPlaybackDoneIfNeeded(wsRef.value)
+                    }
                     speakerRmsLevel = 0f
                     if (activity == VoiceCallActivity.AGENT_SPEAKING) {
                         activity = VoiceCallActivity.QUIET
@@ -1791,11 +1892,11 @@ private fun VoiceCallSessionContent(
                                         }
                                     }
                                     "response.created" -> {
+                                        commitPendingAssistantTranscriptIfNeeded()
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                         currentResponseIdRef.value = respId
                                         receivedMp3RespIdRef.value = null
                                         responseDoneForCurrentIdRef.value = false
-                                        transcriptLine = ""
                                         playedAudioBytesRef.longValue = 0L
                                         currentResponseItemIdRef.value = null
                                         activity = VoiceCallActivity.AGENT_THINKING
@@ -1807,12 +1908,12 @@ private fun VoiceCallSessionContent(
                                             currentResponseItemIdRef.value = id
                                         }
                                     }
-                                    "response.audio_transcript.delta", "response.text.delta", "response.output_text.delta" -> {
+                                    "response.audio_transcript.delta", "response.output_audio_transcript.delta", "response.text.delta", "response.output_text.delta" -> {
                                         activity = VoiceCallActivity.AGENT_SPEAKING
                                         val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                         transcriptLine += delta
                                     }
-                                    "response.audio_transcript.done", "response.text.done", "response.output_text.done" -> {
+                                    "response.audio_transcript.done", "response.output_audio_transcript.done", "response.text.done", "response.output_text.done" -> {
                                         if (transcriptLine.isBlank()) {
                                             val finalChunk = (
                                                 obj["transcript"]?.jsonPrimitive?.contentOrNull
@@ -1835,22 +1936,18 @@ private fun VoiceCallSessionContent(
                                             playSynthesizedAudio(bytes, ext, effectiveRespId)
                                         }
                                     }
-                                    "response.audio.delta" -> {
+                                    "response.audio.delta", "response.output_audio.delta" -> {
                                         val respId = obj["response_id"]?.jsonPrimitive?.contentOrNull
                                         if (respId != null && respId == receivedMp3RespIdRef.value) {
                                             return@launch
                                         }
                                         val itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull
                                         if (!itemId.isNullOrBlank()) currentResponseItemIdRef.value = itemId
-                                        val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: return@launch
+                                        val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: obj["audio"]?.jsonPrimitive?.contentOrNull ?: return@launch
                                         val pcm = Base64.decode(b64, Base64.DEFAULT)
-                                        val frameRms = computePcm16Rms(pcm)
                                         if (pcm.any { it.toInt() != 0 }) {
                                             activity = VoiceCallActivity.AGENT_SPEAKING
-                                            speakerRmsLevel = frameRms
-                                            pushWaveformSample(frameRms)
-                                            val written = runCatching { track?.write(pcm, 0, pcm.size) ?: 0 }.getOrDefault(0)
-                                            if (written > 0) playedAudioBytesRef.longValue += written.toLong()
+                                            pcmChunkQueue.trySend(audioQueueGate.currentGeneration() to pcm)
                                         }
                                     }
                                     "response.done" -> {
@@ -1858,19 +1955,10 @@ private fun VoiceCallSessionContent(
                                             ?: currentResponseIdRef.value
                                         responseDoneForCurrentIdRef.value = true
                                         val replyText = transcriptLine.trim()
-                                        transcriptLine = ""
-                                        if (replyText.isNotBlank()) {
-                                            liveTurns.add(
-                                                LiveVoiceTurn(
-                                                    id = "a-${System.currentTimeMillis()}-${liveTurns.size}",
-                                                    role = "assistant",
-                                                    text = replyText,
-                                                    timestampMs = System.currentTimeMillis()
-                                                )
-                                            )
-                                        }
+                                        commitPendingAssistantTranscriptIfNeeded()
                                         val alreadyHadAudio = receivedMp3RespIdRef.value == respId ||
                                             playedAudioBytesRef.longValue > 0L ||
+                                            !pcmChunkQueue.isEmpty ||
                                             mediaPlayerRef.value != null ||
                                             mp3PlaybackJobRef.value?.isActive == true
                                         if (replyText.isNotBlank() && !alreadyHadAudio) {
@@ -1886,17 +1974,19 @@ private fun VoiceCallSessionContent(
                                                 }
                                             }
                                         } else if (audioChunkQueue.isEmpty &&
+                                            pcmChunkQueue.isEmpty &&
                                             mediaPlayerRef.value == null &&
                                             mp3PlaybackJobRef.value?.isActive != true
                                         ) {
+                                            sendPlaybackDoneIfNeeded(webSocket)
                                             speakerRmsLevel = 0f
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }
                                     "response.cancelled" -> {
-                                        transcriptLine = ""
+                                        commitPendingAssistantTranscriptIfNeeded()
                                         speakerRmsLevel = 0f
-                                        if (mediaPlayerRef.value == null && mp3PlaybackJobRef.value?.isActive != true) {
+                                        if (mediaPlayerRef.value == null && mp3PlaybackJobRef.value?.isActive != true && pcmChunkQueue.isEmpty) {
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }
@@ -1969,7 +2059,9 @@ private fun VoiceCallSessionContent(
             wsJob.cancel()
             audioQueueGate.advanceGeneration()
             while (audioChunkQueue.tryReceive().isSuccess) {}
+            while (pcmChunkQueue.tryReceive().isSuccess) {}
             audioQueueConsumerJob.cancel()
+            pcmQueueConsumerJob.cancel()
             mp3PlaybackJobRef.value?.cancel()
             mp3PlaybackJobRef.value = null
             runCatching {
@@ -2007,7 +2099,11 @@ private fun VoiceCallSessionContent(
                     sampleRate = sampleRate,
                     isMutedProvider = { isMuted },
                     onLevel = { lvl, frameMs ->
-                        val vadResult = vadRef.onAudioFrame(lvl, frameMs, isMuted)
+                        val botSpeaking = activity == VoiceCallActivity.AGENT_SPEAKING ||
+                            mediaPlayerRef.value != null ||
+                            mp3PlaybackJobRef.value?.isActive == true ||
+                            !pcmChunkQueue.isEmpty
+                        val vadResult = vadRef.onAudioFrame(lvl, frameMs, isMuted, isBotSpeaking = botSpeaking)
                         scope.launch(Dispatchers.Main) {
                             micRmsLevel = lvl
                             hasUncommittedSpeech = vadRef.hasUncommittedSpeech
@@ -2053,12 +2149,12 @@ private fun VoiceCallSessionContent(
         phase == VoiceCallPhase.RECONNECTING -> tr("网络重连中…", "Reconnecting…")
         phase == VoiceCallPhase.FAILED -> tr("连接异常", "Call failed")
         phase == VoiceCallPhase.ENDING -> tr("正在挂断…", "Ending call…")
-        activity == VoiceCallActivity.AGENT_THINKING -> tr("正在思考…", "Thinking…")
-        activity == VoiceCallActivity.AGENT_SPEAKING -> tr("正在回复…", "Speaking…")
-        activity == VoiceCallActivity.CALLER_SPEAKING -> tr("正在倾听…", "Listening…")
-        isMuted -> tr("已静音 · 聊天可滚动", "Muted · chat live")
+        activity == VoiceCallActivity.AGENT_THINKING -> ""
+        activity == VoiceCallActivity.AGENT_SPEAKING -> ""
+        activity == VoiceCallActivity.CALLER_SPEAKING -> ""
+        isMuted -> tr("已静音", "Muted")
         micUnavailable -> tr("文本语音模式", "Text voice mode")
-        else -> "%02d:%02d · %s".format(elapsedSec / 60, elapsedSec % 60, tr("通话中", "Live"))
+        else -> ""
     }
 
     val effectiveLevel = when (activity) {
@@ -3057,12 +3153,14 @@ private fun VoiceCallExpandedPage(
                             fontWeight = FontWeight.SemiBold,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
-                        Text(
-                            text = "· $stateChipLabel",
-                            color = colors.textSecondary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        if (phase != VoiceCallPhase.LIVE || isMuted) {
+                            Text(
+                                text = "· $stateChipLabel",
+                                color = colors.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
 
@@ -3269,15 +3367,14 @@ private fun VoiceCallExpandedPage(
                     barCount = 18
                 )
 
-                AnimatedVisibility(visible = activity == VoiceCallActivity.AGENT_THINKING) {
-                    VoiceCallPendingBar(isZh = isZh, accentColor = accentColor)
+                // Do not show "正在识别与思考…" text while running; state is expressed via the top Bot animated living shape.
+                if (statusSubtitle.isNotBlank()) {
+                    Text(
+                        text = statusSubtitle,
+                        color = if (phase == VoiceCallPhase.FAILED) colors.danger else colors.textSecondary,
+                        fontSize = 12.5.sp
+                    )
                 }
-
-                Text(
-                    text = statusSubtitle,
-                    color = if (phase == VoiceCallPhase.FAILED) colors.danger else colors.textSecondary,
-                    fontSize = 12.5.sp
-                )
 
                 if (phase == VoiceCallPhase.FAILED) {
                     Surface(
@@ -3727,6 +3824,7 @@ private fun playFileAsPcmWithRealRms(
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
+        var totalWritten = 0L
         while (!outputDone && shouldContinue()) {
             if (!inputDone) {
                 val inIdx = codec.dequeueInputBuffer(10_000)
@@ -3764,6 +3862,7 @@ private fun playFileAsPcmWithRealRms(
                         val activeTrack = ensureTrack(sampleRate, channels)
                         val written = activeTrack.write(pcm, 0, pcm.size)
                         if (written > 0) {
+                            totalWritten += written.toLong()
                             val rms = computePcm16Rms(pcm, written)
                             val eq24kBytes = (written.toLong() * VOICE_SAMPLE_RATE_HZ) /
                                 (sampleRate.coerceAtLeast(8000).toLong() * channels.coerceAtLeast(1))
@@ -3777,7 +3876,7 @@ private fun playFileAsPcmWithRealRms(
                 }
             }
         }
-        true
+        totalWritten > 0L
     } catch (_: Throwable) {
         false
     } finally {

@@ -178,6 +178,13 @@ public final class ChatViewModel {
     private var cachedVisibleEntries: [TranscriptEntry] = []
     private var entriesById: [String: TranscriptEntry] = [:]
     private var cachedIsStreamingAssistantText: Bool = false
+    public var streamingRepliesEnabled: Bool = false {
+        didSet {
+            if oldValue != streamingRepliesEnabled {
+                recomputeDerivedEntryCaches()
+            }
+        }
+    }
     private var cachedBottomStreamingLength: Int = 0
     private var cachedTailUserMessageFailed: Bool = false
     private var cachedQueuedDividerEntryId: String? = nil
@@ -529,9 +536,15 @@ public final class ChatViewModel {
         for entry in entries {
             byId[entry.id] = entry
             guard TranscriptNormaliser.isVisibleInChat(entry) else { continue }
+            let isStreamingAssistant = entry.isStreaming && entry.role != "user"
+                && (entry.kind == "message" || entry.kind == "send-message" || entry.kind == "agent-message")
+            if isStreamingAssistant && !streamingRepliesEnabled {
+                // Keep activity row alive while hiding partial streaming text until finalized.
+                streamingAssistant = true
+                continue
+            }
             visible.append(entry)
-            if !streamingAssistant && entry.isStreaming && entry.role != "user"
-                && (entry.kind == "message" || entry.kind == "send-message" || entry.kind == "agent-message") {
+            if !streamingAssistant && isStreamingAssistant {
                 streamingAssistant = true
             }
             if entry.role == "user" || entry.kind == "user-attachment" {

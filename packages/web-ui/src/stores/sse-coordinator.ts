@@ -536,6 +536,12 @@ export function startRealtimeSync(): Unsub {
             if (b?.updater?.check) {
               void b.updater.check().catch(() => undefined);
             }
+          } else if (
+            rawChannel === 'desktop-update-status' ||
+            rawChannel === 'host-updating' ||
+            rawChannel === 'web-updated'
+          ) {
+            useUiStore.getState().bumpUpdatesRevision();
           }
           break;
         }

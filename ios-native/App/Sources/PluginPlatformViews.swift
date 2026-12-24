@@ -739,16 +739,14 @@ struct PluginWidgetView: View {
                 }
                 .toggleStyle(RokBotMonochromeToggleStyle())
             } else if field.type == "select", !field.options.isEmpty {
-                Picker(field.label.localized, selection: Binding(
-                    get: { stringValues[field.key] ?? field.defaultValue?.text ?? field.options.first ?? "" },
-                    set: { stringValues[field.key] = $0 }
-                )) {
-                    ForEach(field.options, id: \.self) { opt in
-                        Text(opt).tag(opt)
-                    }
-                }
-                .pickerStyle(.menu)
-                .tint(accent)
+                RokBotDropdownSelect(
+                    title: field.label.localized,
+                    selection: Binding(
+                        get: { stringValues[field.key] ?? field.defaultValue?.text ?? field.options.first ?? "" },
+                        set: { stringValues[field.key] = $0 }
+                    ),
+                    options: field.options.map { RokBotDropdownOption(value: $0, label: $0) }
+                )
             } else {
                 TextField(
                     field.placeholder ?? field.label.localized,
@@ -908,14 +906,14 @@ struct PluginConfigSheet: View {
                         ))
                         .toggleStyle(RokBotMonochromeToggleStyle())
                     } else if field.type == "select", !field.options.isEmpty {
-                        Picker(field.label.localized, selection: Binding(
-                            get: { stringDrafts[field.key] ?? field.defaultValue?.text ?? field.options.first ?? "" },
-                            set: { stringDrafts[field.key] = $0 }
-                        )) {
-                            ForEach(field.options, id: \.self) { opt in
-                                Text(opt).tag(opt)
-                            }
-                        }
+                        RokBotDropdownSelect(
+                            title: field.label.localized,
+                            selection: Binding(
+                                get: { stringDrafts[field.key] ?? field.defaultValue?.text ?? field.options.first ?? "" },
+                                set: { stringDrafts[field.key] = $0 }
+                            ),
+                            options: field.options.map { RokBotDropdownOption(value: $0, label: $0) }
+                        )
                     } else {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(field.label.localized).font(.caption).foregroundStyle(.secondary)

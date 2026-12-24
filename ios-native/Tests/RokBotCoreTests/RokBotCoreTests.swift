@@ -466,6 +466,65 @@ struct HTTPClientTests {
         #expect(resp.deviceId == "d1")
     }
 
+    @Test("Login falls back to /connect/pair when /connect/login returns 404 and handles omitted gatewayUrl")
+    func loginFallsBackToConnectPairOn404() async throws {
+        let transport = MockTransport { req in
+            switch req.url?.path {
+            case "/connect/login":
+                return (404, [:], Data(#"{"error":"页面不存在"}"#.utf8))
+            case "/connect/pair":
+                let body = try! JSONValue.decode(req.httpBody!)
+                #expect(body["username"]?.string == "alice")
+                #expect(body["password"]?.string == "secret-pw")
+                #expect(body["platform"]?.string == "ios")
+                let json = #"{"deviceId":"legacy-d1","token":"abcdefghijklmnopqrstuvwxyz123456"}"#
+                return (201, [:], Data(json.utf8))
+            default:
+                return (404, [:], Data())
+            }
+        }
+        let client = RokBotHTTPClient(transport: transport)
+        let url = URL(string: "https://legacy.example.com")!
+        let req = PairRequest(deviceName: "iPhone", clientDeviceId: "install-1", username: "alice", password: "secret-pw")
+
+        let resp = try await client.login(hostURL: url, request: req)
+        #expect(resp.deviceId == "legacy-d1")
+        #expect(resp.gatewayUrl == "")
+        #expect(transport.recordedRequests.map { $0.url?.path } == ["/connect/login", "/connect/pair"])
+    }
+
+    @Test("Login does not fall back to /connect/pair on 401 unauthorized")
+    func loginDoesNotFallbackOn401() async throws {
+        let transport = MockTransport { req in
+            return (401, [:], Data(#"{"error":"用户名或密码不正确"}"#.utf8))
+        }
+        let client = RokBotHTTPClient(transport: transport)
+        let url = URL(string: "https://legacy.example.com")!
+        let req = PairRequest(deviceName: "iPhone", clientDeviceId: "install-1", username: "alice", password: "wrong")
+
+        do {
+            _ = try await client.login(hostURL: url, request: req)
+            Issue.record("Expected unauthorized error")
+        } catch let err as RokBotError {
+            #expect(err.isUnauthorized)
+        }
+        #expect(transport.recordedRequests.map { $0.url?.path } == ["/connect/login"])
+    }
+
+    @Test("resolveCanonicalOrigin guards against missing, loopback, and HTTPS downgrade gatewayUrl")
+    func resolveCanonicalOriginGuards() {
+        let httpsEntered = URL(string: "https://host.example.com/")!
+        let lanEntered = URL(string: "http://192.168.1.10:8000/")!
+        let localEntered = URL(string: "http://127.0.0.1:18990")!
+
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: httpsEntered, reportedGatewayURL: "").absoluteString == "https://host.example.com")
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: httpsEntered, reportedGatewayURL: "http://127.0.0.1:8000").absoluteString == "https://host.example.com")
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: lanEntered, reportedGatewayURL: "http://127.0.0.1:8000").absoluteString == "http://192.168.1.10:8000")
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: httpsEntered, reportedGatewayURL: "http://host.example.com").absoluteString == "https://host.example.com")
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: httpsEntered, reportedGatewayURL: "https://host.example.com/").absoluteString == "https://host.example.com")
+        #expect(AppSessionViewModel.resolveCanonicalOrigin(enteredURL: localEntered, reportedGatewayURL: "http://127.0.0.1:18990/").absoluteString == "http://127.0.0.1:18990")
+    }
+
     @Test("sendPrompt checks promptAcceptanceStatus on transient failure and resolveApproval dispatches properly")
     func sendIdempotencyAndApprovals() async throws {
         let transport = MockTransport { req in

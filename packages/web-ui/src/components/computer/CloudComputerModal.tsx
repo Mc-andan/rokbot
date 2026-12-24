@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   ArrowDown,
   ArrowLeft,
@@ -1377,18 +1378,17 @@ export const CloudComputerModal: React.FC = () => {
 
                       {computerNodes.length > 0 && (
                         <div className="px-2.5 py-1.5 border-t border-white/10">
-                          <select
-                            data-testid="cloud-node-switcher"
+                          <RokBotSelect
+                            size="pill"
+                            testId="cloud-node-switcher"
                             value={selectedNodeId}
-                            onChange={(e) => setSelectedNodeId(e.target.value)}
-                            className="w-full h-7 px-2 rounded-md bg-white/10 text-white text-[11.5px] outline-none"
-                          >
-                            {computerNodes.map((node) => (
-                              <option key={node.id} value={node.id} className="text-black">
-                                {node.label || node.hostname || node.id}
-                              </option>
-                            ))}
-                          </select>
+                            options={computerNodes.map((node) => ({
+                              value: node.id,
+                              label: node.label || node.hostname || node.id,
+                            }))}
+                            onChange={(val) => setSelectedNodeId(val)}
+                            className="w-full rounded-md bg-white/10 border-white/15 text-white hover:bg-white/15"
+                          />
                         </div>
                       )}
 

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import dns from 'node:dns';
@@ -171,8 +172,21 @@ export interface ApplyWebUpdateResult {
   sha256?: string;
 }
 
+export interface ApplyHostUpdateResult {
+  ok: true;
+  version: string;
+  previousVersion: string | null;
+  appliedAt: string;
+  downloadUrl: string;
+  installDir: string;
+  webUpdated: boolean;
+  restarting: boolean;
+  seamless: true;
+  sha256?: string;
+}
+
 export type UpdateTrack = 'stable' | 'beta';
-export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web';
+export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web' | 'host';
 
 export interface HostUpdatesPlatformUrls {
   android?: string;
@@ -181,6 +195,7 @@ export interface HostUpdatesPlatformUrls {
   windows?: string;
   linux?: string;
   web?: string;
+  host?: string;
 }
 
 export interface HostUpdatesConfig {
@@ -215,6 +230,7 @@ interface PersistedUpdatesState {
   cache: Partial<Record<UpdatePlatformKey, PlatformManifestCacheEntry>>;
   lastPushedVersionByPlatform: Partial<Record<UpdatePlatformKey, string>>;
   lastSyncedAt?: string;
+  lastHostUpdate?: { version: string; previousVersion: string | null; appliedAt: string };
 }
 
 export interface PlatformManifestStatus {
@@ -264,8 +280,8 @@ export const DEFAULT_UPDATES_CONFIG: HostUpdatesConfig = {
   updatedAt: new Date(0).toISOString(),
 };
 
-const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'linux', 'web'];
-const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'web'];
+const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'linux', 'web', 'host'];
+const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'web', 'host'];
 
 export function normalizeUpdatePlatform(raw: string): UpdatePlatformKey | null {
   const s = raw.trim().toLowerCase().replace(/\.json$/i, '');
@@ -275,6 +291,7 @@ export function normalizeUpdatePlatform(raw: string): UpdatePlatformKey | null {
   if (s === 'win' || s === 'windows' || s === 'win32') return 'win';
   if (s === 'linux') return 'linux';
   if (s === 'web') return 'web';
+  if (s === 'host' || s === 'server' || s === 'host-native') return 'host';
   return null;
 }
 
@@ -400,6 +417,7 @@ export class HostUpdatesService {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private syncInFlight: Promise<SyncPlatformResult[]> | null = null;
   private webApplyInFlight: Promise<ApplyWebUpdateResult> | null = null;
+  private hostApplyInFlight: Promise<ApplyHostUpdateResult> | null = null;
 
   constructor(
     private readonly db: HostDatabase,
@@ -410,6 +428,7 @@ export class HostUpdatesService {
       fetchImpl?: FetchLike;
       lookupFn?: DnsLookupFn;
       allowPrivateUpstream?: boolean;
+      onHostUpdatedRestart?: (info: { version: string; previousVersion: string | null; installDir: string }) => void;
     } = {},
   ) {
     this.dataDir = opts.dataDir;
@@ -451,7 +470,7 @@ export class HostUpdatesService {
     const rawUrls =
       raw.platformUrls && typeof raw.platformUrls === 'object' ? raw.platformUrls : {};
     const platformUrls: HostUpdatesPlatformUrls = {};
-    for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web'] as const) {
+    for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host'] as const) {
       const v = rawUrls[k];
       if (typeof v === 'string' && v.trim()) platformUrls[k] = v.trim();
     }
@@ -501,7 +520,7 @@ export class HostUpdatesService {
     const platformUrls: HostUpdatesPlatformUrls = { ...current.platformUrls };
     if (patch.platformUrls && typeof patch.platformUrls === 'object' && !Array.isArray(patch.platformUrls)) {
       const incoming = patch.platformUrls as Record<string, unknown>;
-      for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web'] as const) {
+      for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host'] as const) {
         if (!(k in incoming)) continue;
         const val = typeof incoming[k] === 'string' ? (incoming[k] as string).trim() : '';
         if (!val) {
@@ -926,7 +945,9 @@ export class HostUpdatesService {
             ? 'iOS'
             : platform === 'mac'
               ? 'macOS'
-              : platform.toUpperCase();
+              : platform === 'host'
+                ? 'Host'
+                : platform.toUpperCase();
       const title = `发现 RokBot ${label} 新版本 v${versionName}`;
       const body =
         (summary.releaseNotes ? summary.releaseNotes.slice(0, 160) : '') ||
@@ -1070,6 +1091,322 @@ export class HostUpdatesService {
       if (!upRes.destroyed) upRes.destroy();
     });
     upRes.pipe(res);
+  }
+
+  getActiveWebVersion(): string | null {
+    const activeDir = this.getActiveWebDistDir();
+    if (!activeDir) return null;
+    const metaPath = path.join(activeDir, WEB_DIST_VERSION_FILE);
+    if (!fs.existsSync(metaPath)) return null;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { version?: string };
+      return typeof meta.version === 'string' && meta.version.trim() ? meta.version.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private findExtractedHostRoot(stagingDir: string): string | null {
+    if (fs.existsSync(path.join(stagingDir, 'dist', 'cli.standalone.mjs'))) {
+      return stagingDir;
+    }
+    const entries = fs.readdirSync(stagingDir, { withFileTypes: true });
+    for (const d of entries.filter((e) => e.isDirectory() && !e.name.startsWith('.'))) {
+      const candidate = path.join(stagingDir, d.name);
+      if (fs.existsSync(path.join(candidate, 'dist', 'cli.standalone.mjs'))) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  private readDepsJson(pkgPath: string): string {
+    try {
+      if (!fs.existsSync(pkgPath)) return '';
+      const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, unknown> };
+      return JSON.stringify(raw.dependencies ?? {});
+    } catch {
+      return '';
+    }
+  }
+
+  private swapFileAtomically(src: string, dst: string): void {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    const tmp = `${dst}.rokbot-tmp-${uuid().slice(0, 6)}`;
+    fs.copyFileSync(src, tmp);
+    fs.renameSync(tmp, dst);
+  }
+
+  async applyHostUpdate(opts: {
+    refresh?: boolean;
+    track?: string;
+    installDir?: string;
+    skipNpmInstall?: boolean;
+  } = {}): Promise<ApplyHostUpdateResult> {
+    if (!this.dataDir) {
+      throw new HttpError(503, 'Host data directory not configured for Host self-update');
+    }
+    if (this.hostApplyInFlight) {
+      return await this.hostApplyInFlight;
+    }
+    const task = this.applyHostUpdateInternal(opts);
+    this.hostApplyInFlight = task;
+    try {
+      return await task;
+    } finally {
+      this.hostApplyInFlight = null;
+    }
+  }
+
+  private async applyHostUpdateInternal(opts: {
+    refresh?: boolean;
+    track?: string;
+    installDir?: string;
+    skipNpmInstall?: boolean;
+  }): Promise<ApplyHostUpdateResult> {
+    const dataDir = this.dataDir!;
+    const fetched = await this.getManifest('host', {
+      refresh: opts.refresh ?? true,
+      track: opts.track,
+    });
+    if (fetched.disabled) {
+      throw badRequest('Host updates service is disabled');
+    }
+    const manifest = fetched.manifest;
+    const summary = extractManifestSummary(manifest);
+    const version = summary.versionName?.trim();
+    const downloadUrl = summary.downloadUrl?.trim();
+    if (!version) {
+      throw new HttpError(502, 'host update manifest is missing version');
+    }
+    if (!downloadUrl) {
+      throw new HttpError(502, 'host update manifest is missing download URL');
+    }
+
+    const expectedShaRaw =
+      typeof manifest.sha256 === 'string'
+        ? manifest.sha256.trim().toLowerCase()
+        : manifest.latest &&
+            typeof manifest.latest === 'object' &&
+            typeof (manifest.latest as Record<string, unknown>).sha256 === 'string'
+          ? String((manifest.latest as Record<string, unknown>).sha256).trim().toLowerCase()
+          : '';
+    const hasExpectedSha = /^[a-f0-9]{64}$/.test(expectedShaRaw);
+
+    const archiveBuf = await this.downloadUpstreamBuffer(downloadUrl, MAX_WEB_UPDATE_BYTES);
+    const actualSha = createHash('sha256').update(archiveBuf).digest('hex');
+    if (hasExpectedSha && actualSha !== expectedShaRaw) {
+      throw badRequest('host update sha256 checksum mismatch');
+    }
+
+    const stagingDir = path.join(dataDir, `host-update-staging-${uuid().slice(0, 8)}`);
+    const defaultInstallDir =
+      opts.installDir?.trim() ||
+      process.env.ROKBOT_HOST_INSTALL_DIR?.trim() ||
+      (process.argv[1] && process.argv[1].endsWith('cli.standalone.mjs')
+        ? path.resolve(path.dirname(process.argv[1]), '..')
+        : path.join(dataDir, 'host-dist-active'));
+    const installDir = path.resolve(defaultInstallDir);
+
+    let previousVersion: string | null = null;
+    const oldPkgPath = path.join(installDir, 'package.json');
+    const oldDepsSig = this.readDepsJson(oldPkgPath);
+    if (fs.existsSync(oldPkgPath)) {
+      try {
+        const oldPkg = JSON.parse(fs.readFileSync(oldPkgPath, 'utf8')) as { version?: string };
+        if (typeof oldPkg.version === 'string' && oldPkg.version.trim()) {
+          previousVersion = oldPkg.version.trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    let webUpdated = false;
+    try {
+      fs.mkdirSync(stagingDir, { recursive: true });
+      extractSafeTarGz(archiveBuf, stagingDir);
+      const hostRoot = this.findExtractedHostRoot(stagingDir);
+      if (!hostRoot) {
+        throw badRequest('host update archive does not contain dist/cli.standalone.mjs');
+      }
+
+      fs.mkdirSync(installDir, { recursive: true });
+      // Atomically replace runtime bundle files without ever touching .data / dataDir.
+      this.swapFileAtomically(
+        path.join(hostRoot, 'dist', 'cli.standalone.mjs'),
+        path.join(installDir, 'dist', 'cli.standalone.mjs'),
+      );
+
+      const newPkgSrc = path.join(hostRoot, 'package.json');
+      if (fs.existsSync(newPkgSrc)) {
+        this.swapFileAtomically(newPkgSrc, oldPkgPath);
+      }
+      const startShSrc = path.join(hostRoot, 'start.sh');
+      if (fs.existsSync(startShSrc)) {
+        const startDst = path.join(installDir, 'start.sh');
+        this.swapFileAtomically(startShSrc, startDst);
+        try {
+          fs.chmodSync(startDst, 0o755);
+        } catch {
+          // ignore
+        }
+      }
+      const localesSrc = path.join(hostRoot, 'locales');
+      if (fs.existsSync(localesSrc)) {
+        const localesDst = path.join(installDir, 'locales');
+        const localesTmp = `${localesDst}.rokbot-tmp-${uuid().slice(0, 6)}`;
+        const localesPrev = `${localesDst}.rokbot-prev-${Date.now()}`;
+        fs.cpSync(localesSrc, localesTmp, { recursive: true });
+        if (fs.existsSync(localesDst)) {
+          fs.renameSync(localesDst, localesPrev);
+        }
+        fs.renameSync(localesTmp, localesDst);
+        fs.rmSync(localesPrev, { recursive: true, force: true });
+      }
+
+      // If bundled with web-dist, atomically update active Web UI dir in lockstep.
+      const bundledWeb = path.join(hostRoot, 'web-dist');
+      if (fs.existsSync(path.join(bundledWeb, 'index.html'))) {
+        const activeWebDir = path.join(dataDir, WEB_DIST_ACTIVE_DIRNAME);
+        const webTmp = path.join(dataDir, `web-dist-host-tmp-${uuid().slice(0, 6)}`);
+        const webPrev = path.join(dataDir, `web-dist-host-prev-${Date.now()}`);
+        fs.cpSync(bundledWeb, webTmp, { recursive: true });
+        fs.writeFileSync(
+          path.join(webTmp, WEB_DIST_VERSION_FILE),
+          JSON.stringify({ version, appliedAt: new Date().toISOString(), sha256: actualSha, downloadUrl }, null, 2),
+          'utf8',
+        );
+        if (fs.existsSync(activeWebDir)) {
+          fs.renameSync(activeWebDir, webPrev);
+        }
+        fs.renameSync(webTmp, activeWebDir);
+        fs.rmSync(webPrev, { recursive: true, force: true });
+        webUpdated = true;
+      }
+
+      const newDepsSig = this.readDepsJson(oldPkgPath);
+      if (
+        newDepsSig &&
+        newDepsSig !== oldDepsSig &&
+        !opts.skipNpmInstall &&
+        process.env.VITEST !== 'true'
+      ) {
+        await new Promise<void>((resolve, reject) => {
+          execFile(
+            'npm',
+            ['install', '--omit=dev', '--no-audit', '--no-fund'],
+            { cwd: installDir, timeout: 120_000 },
+            (err) => (err ? reject(err) : resolve()),
+          );
+        });
+      }
+
+      const appliedAt = new Date().toISOString();
+      const state = this.loadState();
+      state.lastHostUpdate = { version, previousVersion, appliedAt };
+      this.saveState(state);
+
+      const restarting = Boolean(this.opts.onHostUpdatedRestart);
+      this.bus.publish('host-updating', {
+        version,
+        previousVersion,
+        phase: restarting ? 'restarting' : 'applied',
+        seamless: true,
+        webUpdated,
+        appliedAt,
+      });
+
+      if (this.opts.onHostUpdatedRestart) {
+        const restartFn = this.opts.onHostUpdatedRestart;
+        const timer = setTimeout(() => {
+          restartFn({ version, previousVersion, installDir });
+        }, 350);
+        timer.unref?.();
+      }
+
+      return {
+        ok: true,
+        version,
+        previousVersion,
+        appliedAt,
+        downloadUrl,
+        installDir,
+        webUpdated,
+        restarting,
+        seamless: true,
+        sha256: actualSha,
+      };
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
+  }
+
+  getAdminOverview(params: {
+    hostVersion: string;
+    bundledWebVersion?: string | null;
+    computers: Array<{
+      id: string;
+      label: string;
+      hostname?: string;
+      platform: string;
+      arch?: string;
+      online: boolean;
+      connected: boolean;
+      appVersion: string | null;
+      updateChannel: string | null;
+      updateState: string;
+      updateProgress: number;
+      latestVersion: string | null;
+      updateError: string | null;
+      updateUpdatedAtMs: number | null;
+      lastSeenAtMs?: number;
+    }>;
+  }) {
+    const cfg = this.getConfig();
+    const status = this.getStatus();
+    const cleanHostVer = params.hostVersion.replace(/-native$/i, '').trim();
+    const hostLatest = status.platforms.host?.versionName ?? null;
+    const webCurrent = this.getActiveWebVersion() ?? params.bundledWebVersion ?? cleanHostVer;
+    const webLatest = status.platforms.web?.versionName ?? null;
+
+    const computers = params.computers.map((c) => {
+      const platKey = normalizeUpdatePlatform(c.platform);
+      const manifestLatest = platKey ? (status.platforms[platKey]?.versionName ?? null) : null;
+      const latestVersion = manifestLatest ?? c.latestVersion ?? null;
+      const updateAvailable = Boolean(
+        c.appVersion && latestVersion && compareSemver(latestVersion, c.appVersion) > 0,
+      );
+      return {
+        ...c,
+        normalizedPlatform: platKey ?? c.platform,
+        latestVersion,
+        updateAvailable,
+      };
+    });
+
+    return {
+      host: {
+        currentVersion: cleanHostVer,
+        fullVersion: params.hostVersion,
+        latestVersion: hostLatest,
+        updateAvailable: Boolean(hostLatest && compareSemver(hostLatest, cleanHostVer) > 0),
+        releaseNotes: status.platforms.host?.releaseNotes ?? null,
+        downloadUrl: status.platforms.host?.downloadUrl ?? null,
+        publishedAt: status.platforms.host?.publishedAt ?? null,
+      },
+      web: {
+        currentVersion: webCurrent,
+        latestVersion: webLatest,
+        updateAvailable: Boolean(webCurrent && webLatest && compareSemver(webLatest, webCurrent) > 0),
+        releaseNotes: status.platforms.web?.releaseNotes ?? null,
+        downloadUrl: status.platforms.web?.downloadUrl ?? null,
+        publishedAt: status.platforms.web?.publishedAt ?? null,
+      },
+      computers,
+      config: cfg,
+      status,
+    };
   }
 
   getActiveWebDistDir(): string | null {

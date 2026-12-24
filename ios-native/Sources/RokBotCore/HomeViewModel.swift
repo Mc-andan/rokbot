@@ -511,6 +511,7 @@ public final class HomeViewModel {
         let group = HomeArrangement.groupFor(agent)
         if group == .unread || agent.hasUnread || agent.unreadCount > 0 {
             try await http.markAgentRead(id: agent.id)
+            try? await http.markAgentViewed(id: agent.id)
             if let idx = agents.firstIndex(where: { $0.id == agent.id }) {
                 agents[idx].hasUnread = false
                 agents[idx].unreadCount = 0

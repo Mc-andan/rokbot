@@ -276,7 +276,7 @@ struct BotDetailView: View {
                                 if !agent.isGroup {
                                     heroQuickPill(
                                         icon: "phone.fill",
-                                        label: L10n.t("语音", "Voice"),
+                                        label: L10n.t("语音通话", "Voice"),
                                         isActive: false,
                                         palette: p
                                     ) {
@@ -414,7 +414,7 @@ struct BotDetailView: View {
                                             .frame(height: 4)
                                         Capsule()
                                             .fill(ratio > 0.85 ? p.warning : p.accent)
-                                            .frame(width: max(4, geo.size.width * ratio), height: 4)
+                                            .frame(width: ratio > 0 ? max(4, geo.size.width * ratio) : 0, height: 4)
                                     }
                                 }
                                 .frame(height: 4)
@@ -559,6 +559,7 @@ struct BotDetailView: View {
                         VStack(spacing: 0) {
                             Button {
                                 guard !isCompacting else { return }
+                                RokBotHaptics.tick()
                                 showCompactConfirm = true
                             } label: {
                                 HStack(spacing: 12) {
@@ -741,8 +742,8 @@ struct BotDetailView: View {
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         }
-        .alert(L10n.t("压缩上下文？", "Compact context?"), isPresented: $showCompactConfirm) {
-            Button(L10n.t("压缩", "Compact")) {
+        .alert(L10n.t("立即压缩上下文？", "Compact context now?"), isPresented: $showCompactConfirm) {
+            Button(L10n.t("立即压缩", "Compact Now")) {
                 isCompacting = true
                 Task {
                     await vm.compactContext()
@@ -751,7 +752,7 @@ struct BotDetailView: View {
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(L10n.t("将把历史对话压缩为摘要以释放上下文窗口。", "Summarizes older conversation turns to free context window space."))
+            Text(L10n.t("将立即对此 Bot 的上下文生成摘要（原始对话记录会保留，会消耗少量模型 Token）。", "Summarizes older conversation turns immediately (original transcript is preserved; uses a small number of tokens)."))
         }
         .fullScreenCover(isPresented: $showEditSheet) {
             EditBotProfileSheet(
@@ -794,13 +795,19 @@ struct BotDetailView: View {
             ContextInspectorSheet(agentId: agentId, session: session)
         }
         .sheet(isPresented: $showUsageSheet) {
-            BotUsageSheet(session: session)
+            BotUsageSheet(session: session, agentId: agentId)
         }
         .sheet(isPresented: $showTaskProgressSheet) {
             BotTaskProgressSheet(agent: currentAgent)
         }
         .sheet(isPresented: $showProactiveSheet) {
-            BotProactiveSettingsSheet(agentId: agentId, session: session)
+            NavigationStack {
+                RokBotProactiveSettingsView(
+                    agentId: agentId,
+                    agentName: currentAgent.name,
+                    session: session
+                )
+            }
         }
         .sheet(isPresented: $showModelSheet) {
             BotModelPickerSheet(vm: vm)
@@ -2261,87 +2268,15 @@ private struct BotAvatarEditorSheet: View {
 
 private struct BotUsageSheet: View {
     let session: AppSessionViewModel
+    var agentId: String? = nil
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-    @State private var period = "today"
-    @State private var usage: JSONValue?
-    @State private var isLoading = false
 
     var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("", selection: $period) {
-                    Text(L10n.t("今天", "Today")).tag("today")
-                    Text(L10n.t("7 天", "7 days")).tag("7d")
-                    Text(L10n.t("30 天", "30 days")).tag("30d")
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: period) { _, next in
-                    Task { await load(next) }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(p.bgPaper)
-
-                RokBotDivider()
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        let total = usage?["total"]?.double ?? 0
-                        let input = usage?["input"]?.double ?? 0
-                        let output = usage?["output"]?.double ?? 0
-                        let reqs = usage?["requests"]?.int ?? 0
-
-                        RokBotCardGroup {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(L10n.t("总 Tokens", "Total tokens"))
-                                    .font(.caption)
-                                    .foregroundStyle(p.textSecondary)
-                                Text(formatCompactTokenCount(Int(total)))
-                                    .font(.system(size: 28, weight: .bold))
-                                    .foregroundStyle(p.textPrimary)
-                            }
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        HStack(spacing: 10) {
-                            metricCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
-                            metricCard(title: L10n.t("输入", "Input"), value: formatCompactTokenCount(Int(input)), palette: p)
-                            metricCard(title: L10n.t("输出", "Output"), value: formatCompactTokenCount(Int(output)), palette: p)
-                        }
-                    }
-                    .padding(16)
-                }
-            }
-            .background(p.bgPaper.ignoresSafeArea())
-            .navigationTitle(L10n.t("用量", "Usage"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(p.bgPaper, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
-            }
-            .task { await load(period) }
-        }
-    }
-
-    private func metricCard(title: String, value: String, palette p: RokBotPalette) -> some View {
-        RokBotCardGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.caption).foregroundStyle(p.textSecondary)
-                Text(value).font(.headline).foregroundStyle(p.textPrimary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func load(_ p: String) async {
-        isLoading = true
-        usage = try? await session.http.getUsage(period: p)
-        isLoading = false
+        UsageReportView(
+            session: session,
+            initialAgentId: agentId,
+            onDismiss: { dismiss() }
+        )
     }
 }
 
@@ -3459,11 +3394,15 @@ private struct RoutineEditorSheet: View {
                 }
 
                 Section(L10n.t("触发方式", "Trigger")) {
-                    Picker(L10n.t("触发方式", "Trigger"), selection: $triggerType) {
-                        Text(L10n.t("定时计划", "Schedule")).tag("cron")
-                        Text(L10n.t("Webhook 触发", "Webhook Trigger")).tag("webhook")
-                    }
-                    .pickerStyle(.segmented)
+                    RokBotSegmentedTabs(
+                        options: [
+                            RokBotSegmentedTabOption(value: "cron", label: L10n.t("定时计划", "Schedule")),
+                            RokBotSegmentedTabOption(value: "webhook", label: L10n.t("Webhook 触发", "Webhook Trigger")),
+                        ],
+                        selection: $triggerType,
+                        accentColor: p.textPrimary,
+                        isCompact: true
+                    )
                 }
 
                 if triggerType == "cron" {

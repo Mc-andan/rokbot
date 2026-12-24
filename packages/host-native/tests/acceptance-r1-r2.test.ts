@@ -579,7 +579,7 @@ describe('Acceptance R1 & R2: Host OAuth, Hot-Reload, Per-Bot Switching, and Adm
       body: JSON.stringify({ providerId: compJson.providerId }),
     });
     expect(syncRes.status).toBe(200);
-    const syncReq = observedHeaders.find((h) => h.url === 'https://api.anthropic.com/v1/models');
+    const syncReq = [...observedHeaders].reverse().find((h) => h.url === 'https://api.anthropic.com/v1/models');
     expect(syncReq?.auth).toBe(`Bearer ${tokA}`);
     expect(syncReq?.beta).toBe('oauth-2025-04-20');
     expect(syncReq?.xApiKey).toBeUndefined();

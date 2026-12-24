@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { Eye, EyeOff, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
 import type { SecretMetadata, SecretScope } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
@@ -166,34 +167,32 @@ export const VaultSecretsPanel: React.FC = () => {
             />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select
-              data-testid="vault-scope-select"
+            <RokBotSelect
+              size="sm"
+              testId="vault-scope-select"
               value={scope}
-              onChange={(e) => {
-                const next = e.target.value as SecretScope;
+              options={[
+                { value: 'global', label: bi('全局作用域 (global)', 'Global scope', lang) },
+                { value: 'agent', label: bi('指定 Bot 作用域 (agent)', 'Agent scope', lang) },
+              ]}
+              onChange={(val) => {
+                const next = val as SecretScope;
                 setScope(next);
                 if (next === 'agent' && !agentId && agents[0]?.id) {
                   setAgentId(agents[0].id);
                 }
               }}
-              className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] outline-none"
-            >
-              <option value="global">{bi('全局作用域 (global)', 'Global scope', lang)}</option>
-              <option value="agent">{bi('指定 Bot 作用域 (agent)', 'Agent scope', lang)}</option>
-            </select>
+              className="w-full h-9 bg-[var(--rok-bg-card)] border-[var(--rok-border)]"
+            />
             {scope === 'agent' && (
-              <select
-                data-testid="vault-agent-select"
+              <RokBotSelect
+                size="sm"
+                testId="vault-agent-select"
                 value={agentId}
-                onChange={(e) => setAgentId(e.target.value)}
-                className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] text-[13px] outline-none"
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+                options={agents.map((a) => ({ value: a.id, label: a.name }))}
+                onChange={(val) => setAgentId(val)}
+                className="w-full h-9 bg-[var(--rok-bg-card)] border-[var(--rok-border)]"
+              />
             )}
           </div>
           <input

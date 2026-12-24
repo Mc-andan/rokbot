@@ -2,8 +2,29 @@ import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { buildCodexOAuthHeaders } from '../kernel/model-catalog.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { isBlockedIpv4, isBlockedIpv6 } from './link-preview.js';
+
+export type ExternalOAuthResolver = (accountId: string) => Promise<{
+  token: string;
+  oauthProviderId: string;
+  chatgptAccountId?: string | null;
+}>;
+
+const oauthResolvers = new Map<string, ExternalOAuthResolver>();
+
+export function registerExternalOAuthResolver(dataDir: string, resolver: ExternalOAuthResolver): void {
+  oauthResolvers.set(path.resolve(dataDir), resolver);
+}
+
+export function unregisterExternalOAuthResolver(dataDir: string): void {
+  oauthResolvers.delete(path.resolve(dataDir));
+}
+
+function getExternalOAuthResolver(dataDir: string): ExternalOAuthResolver | undefined {
+  return oauthResolvers.get(path.resolve(dataDir));
+}
 
 interface CachedJsonEntry<T> {
   mtimeMs: number;
@@ -62,6 +83,8 @@ export interface VoiceFileConfig {
     voice?: string;
     apiKeySource?: string;
     apiKey?: string;
+    providerId?: string;
+    oauthAccountId?: string;
     speed?: number;
     latency?: string;
     timeoutMs?: number;
@@ -254,7 +277,18 @@ export async function synthesizeSpeechFromConfig(
   if (opts.signal?.aborted) return null;
 
   const fetchFn: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
-  const apiKey = resolveTtsApiKey(dataDir, cfg);
+  let apiKey = resolveTtsApiKey(dataDir, cfg);
+  if (!apiKey && cfg.tts?.oauthAccountId) {
+    const resolver = getExternalOAuthResolver(dataDir);
+    if (resolver) {
+      try {
+        const resolved = await resolver(cfg.tts.oauthAccountId);
+        apiKey = resolved.token;
+      } catch {
+        return null;
+      }
+    }
+  }
   const target = resolveVoiceTarget(cfg, opts.voice);
   const speed =
     typeof opts.speed === 'number' && Number.isFinite(opts.speed)
@@ -322,6 +356,8 @@ export interface SpeechFileConfig {
   version?: number;
   enabled?: boolean;
   provider?: string;
+  providerId?: string;
+  oauthAccountId?: string;
   endpoint?: string;
   apiKey?: string;
   model?: string;
@@ -367,6 +403,7 @@ export async function transcribeAudio(
     language?: string;
     signal?: AbortSignal;
     fetchImpl?: FetchLike;
+    resolveOAuthToken?: ExternalOAuthResolver;
   },
 ): Promise<{ text: string; language?: string; provider: string } | null> {
   const cfg = readSpeechConfig(dataDir);
@@ -384,27 +421,56 @@ export async function transcribeAudio(
   const filename = opts.filename?.trim() || `recording.${ext}`;
   const language = (opts.language ?? cfg.language ?? '').trim();
 
+  const isCodexDictation =
+    cfg.provider === 'openai-codex' ||
+    cfg.model === 'codex-transcribe' ||
+    endpoint.toLowerCase().includes('chatgpt.com/backend-api');
+
+  let authToken = cfg.apiKey?.trim() || '';
+  let chatgptAccountId: string | null = null;
+  if (!authToken && cfg.oauthAccountId) {
+    const resolver = opts.resolveOAuthToken ?? getExternalOAuthResolver(dataDir);
+    if (!resolver) return null;
+    try {
+      const resolved = await resolver(cfg.oauthAccountId);
+      authToken = resolved.token;
+      chatgptAccountId = resolved.chatgptAccountId ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   const form = new FormData();
-  form.append('file', new Blob([new Uint8Array(opts.audio)], { type: mimeType }), filename);
-  if (cfg.model?.trim()) {
+  form.append('file', new Blob([new Uint8Array(opts.audio)], { type: mimeType }), isCodexDictation ? `audio.${ext}` : filename);
+  if (!isCodexDictation && cfg.model?.trim()) {
     form.append('model', cfg.model.trim());
   }
   if (language && language.toLowerCase() !== 'auto') {
     form.append('language', language);
   }
-  form.append('response_format', 'json');
+  if (!isCodexDictation) {
+    form.append('response_format', 'json');
+  }
 
   const timeoutMs = typeof cfg.timeoutMs === 'number' && cfg.timeoutMs >= 1000 ? cfg.timeoutMs : 30_000;
   const timeoutSig = AbortSignal.timeout(timeoutMs);
   const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...(cfg.apiKey?.trim() ? { Authorization: `Bearer ${cfg.apiKey.trim()}` } : {}),
-  };
+  const targetEndpoint = isCodexDictation
+    ? endpoint.replace(/\/codex\/?$/i, '').replace(/\/+$/, '').endsWith('/transcribe')
+      ? endpoint
+      : 'https://chatgpt.com/backend-api/transcribe'
+    : endpoint;
+
+  const headers: Record<string, string> = isCodexDictation && authToken
+    ? buildCodexOAuthHeaders(authToken, chatgptAccountId)
+    : {
+        Accept: 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      };
 
   try {
-    const resp = await fetchFn(endpoint, {
+    const resp = await fetchFn(targetEndpoint, {
       method: 'POST',
       headers,
       body: form as unknown as RequestInit['body'],
@@ -443,6 +509,7 @@ export interface MediaProviderConfig {
   baseUrl: string;
   enabled?: boolean;
   apiKey?: string;
+  oauthAccountId?: string;
 }
 
 export interface MediaModelConfig {
@@ -488,6 +555,7 @@ export async function generateMediaImage(
     size?: string;
     signal?: AbortSignal;
     fetchImpl?: FetchLike;
+    resolveOAuthToken?: ExternalOAuthResolver;
   },
 ): Promise<{ buffer: Buffer; mimeType: string; model: string; providerId: string } | null> {
   const cfg = readMediaConfig(dataDir);
@@ -498,7 +566,7 @@ export async function generateMediaImage(
   for (const p of cfg.providers) {
     if (!p || typeof p.id !== 'string') continue;
     if (p.enabled === false) continue;
-    if (p.adapter !== 'openai-images') continue;
+    if (p.adapter !== 'openai-images' && p.adapter !== 'chatgpt-codex-images') continue;
     if (!p.baseUrl || isUnreachableLocalSidecarUrl(p.baseUrl)) continue;
     providersById.set(p.id, p);
   }
@@ -525,6 +593,81 @@ export async function generateMediaImage(
     const provider = providersById.get(model.providerId);
     if (!provider) continue;
     const base = provider.baseUrl.replace(/\/+$/, '');
+
+    let authToken = provider.apiKey?.trim() || '';
+    let chatgptAccountId: string | null = null;
+    if (!authToken && provider.oauthAccountId) {
+      const resolver = opts.resolveOAuthToken ?? getExternalOAuthResolver(dataDir);
+      if (!resolver) continue;
+      try {
+        const resolved = await resolver(provider.oauthAccountId);
+        authToken = resolved.token;
+        chatgptAccountId = resolved.chatgptAccountId ?? null;
+      } catch {
+        continue;
+      }
+    }
+
+    if (provider.adapter === 'chatgpt-codex-images') {
+      if (!authToken) continue;
+      try {
+        const resp = await fetchFn(`${base}/responses`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildCodexOAuthHeaders(authToken, chatgptAccountId, { stream: true }),
+          },
+          body: JSON.stringify({
+            model: 'gpt-5.4',
+            store: false,
+            stream: true,
+            instructions: 'Generate the requested image using the image_generation tool.',
+            input: [{ role: 'user', content: opts.prompt }],
+            tools: [{ type: 'image_generation', ...(opts.size ? { size: opts.size } : {}) }],
+          }),
+          signal,
+        });
+        if (!resp.ok) continue;
+        const sseText = await resp.text();
+        let b64Result = '';
+        for (const line of sseText.split(/\r?\n/)) {
+          if (!line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') continue;
+          try {
+            const ev = JSON.parse(dataStr) as {
+              type?: string;
+              result?: string;
+              item?: { type?: string; result?: string };
+              response?: { output?: Array<{ type?: string; result?: string }> };
+            };
+            if (ev.item?.type === 'image_generation_call' && typeof ev.item.result === 'string' && ev.item.result.trim()) {
+              b64Result = ev.item.result.trim();
+            } else if (ev.type?.includes('image_generation_call') && typeof ev.result === 'string' && ev.result.trim()) {
+              b64Result = ev.result.trim();
+            } else if (Array.isArray(ev.response?.output)) {
+              for (const out of ev.response.output) {
+                if (out?.type === 'image_generation_call' && typeof out.result === 'string' && out.result.trim()) {
+                  b64Result = out.result.trim();
+                }
+              }
+            }
+          } catch {
+            // ignore non-JSON SSE lines
+          }
+        }
+        if (b64Result) {
+          const buffer = Buffer.from(b64Result, 'base64');
+          if (buffer.length > 0) {
+            return { buffer, mimeType: detectImageMime(buffer), model: model.model, providerId: provider.id };
+          }
+        }
+      } catch {
+        // try next eligible provider/model
+      }
+      continue;
+    }
+
     const endpoint = `${base}/images/generations`;
     const bodyObj: Record<string, unknown> = {
       ...(model.parameters ?? {}),
@@ -538,7 +681,7 @@ export async function generateMediaImage(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(provider.apiKey?.trim() ? { Authorization: `Bearer ${provider.apiKey.trim()}` } : {}),
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify(bodyObj),
         signal,

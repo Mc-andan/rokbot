@@ -2519,7 +2519,7 @@ class HostApiService(
         val nonDefaultSpeed = speed?.takeIf { it in 0.5f..2.0f }
         return postJson("/local/voice/session", buildJsonObject {
             put("agentId", agentId)
-            put("audioProcessing", "native-aec-v1")
+            put("audioProcessing", "legacy")
             if (cleanVoiceId != null || nonDefaultSpeed != null) {
                 putJsonObject("voice") {
                     if (cleanVoiceId != null) put("id", cleanVoiceId)
@@ -3097,6 +3097,33 @@ class HostApiService(
         val obj = json.parseToJsonElement(raw).jsonObject
         val arr = obj["registries"] as? JsonArray ?: JsonArray(emptyList())
         return arr.mapNotNull { runCatching { json.decodeFromJsonElement<PluginRegistryItem>(it) }.getOrNull() }
+    }
+
+    suspend fun getUpdatesOverview(refresh: Boolean = false): AdminUpdatesOverviewResponse {
+        val path = if (refresh) "/local/updates/overview?refresh=1" else "/local/updates/overview"
+        val raw = getRaw(path)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun applyHostUpdate(): RemoteUpdateActionResponse {
+        return postJson("/local/updates/apply-host", buildJsonObject { })
+    }
+
+    suspend fun applyWebUpdate(): RemoteUpdateActionResponse {
+        return postJson("/local/updates/apply-web", buildJsonObject { })
+    }
+
+    suspend fun applyComputerUpdate(
+        computerId: String,
+        targetVersion: String? = null
+    ): RemoteUpdateActionResponse {
+        return postJson(
+            "/local/updates/computers/${encodeSegment(computerId)}/apply",
+            buildJsonObject {
+                if (!targetVersion.isNullOrBlank()) put("targetVersion", targetVersion)
+                put("autoRestart", true)
+            }
+        )
     }
 
     // ---- Free / Local Model Presets & Default Model ----

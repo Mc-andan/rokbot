@@ -1970,10 +1970,14 @@ private struct CustomMCPSheet: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                Picker(L10n.t("传输协议", "Transport"), selection: $transport) {
-                    Text("Streamable HTTP").tag("http")
-                    Text("SSE").tag("sse")
-                }
+                RokBotDropdownSelect(
+                    title: L10n.t("传输协议", "Transport"),
+                    selection: $transport,
+                    options: [
+                        RokBotDropdownOption(value: "http", label: "Streamable HTTP"),
+                        RokBotDropdownOption(value: "sse", label: "SSE"),
+                    ]
+                )
                 Section(L10n.t("自定义指令（可选）", "Instructions (optional)")) {
                     TextEditor(text: $instructions).frame(minHeight: 80)
                 }
@@ -2069,12 +2073,14 @@ struct BotToolPermissionsSheet: View {
         NavigationStack {
             Form {
                 Section(L10n.t("默认工具策略", "Default Tool Policy")) {
-                    Picker(L10n.t("默认权限", "Default"), selection: $perms.defaultLevel) {
-                        ForEach(ToolPermissionLevel.allCases) { level in
-                            Text(level.label).tag(level)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    RokBotSegmentedTabs(
+                        options: ToolPermissionLevel.allCases.map {
+                            RokBotSegmentedTabOption(value: $0, label: $0.label)
+                        },
+                        selection: $perms.defaultLevel,
+                        accentColor: p.textPrimary,
+                        isCompact: true
+                    )
 
                     if customOverrideCount > 0 {
                         HStack {
@@ -2096,21 +2102,7 @@ struct BotToolPermissionsSheet: View {
                     ForEach(cuaTools, id: \.self) { tool in
                         let effective = perms.tools[tool] ?? perms.defaultLevel
                         let isCustom = perms.tools[tool] != nil && perms.tools[tool] != perms.defaultLevel
-                        Picker(selection: Binding(
-                            get: { effective },
-                            set: { next in
-                                RokBotHaptics.tick()
-                                if next == perms.defaultLevel {
-                                    perms.tools.removeValue(forKey: tool)
-                                } else {
-                                    perms.tools[tool] = next
-                                }
-                            }
-                        )) {
-                            ForEach(ToolPermissionLevel.allCases) { lvl in
-                                Text(lvl.label).tag(lvl)
-                            }
-                        } label: {
+                        HStack(spacing: 8) {
                             HStack(spacing: 6) {
                                 Text(tool)
                                     .font(.system(size: 14, design: .monospaced))
@@ -2124,6 +2116,25 @@ struct BotToolPermissionsSheet: View {
                                         .clipShape(Capsule())
                                 }
                             }
+                            Spacer()
+                            RokBotDropdownSelect(
+                                title: tool,
+                                selection: Binding(
+                                    get: { effective },
+                                    set: { next in
+                                        RokBotHaptics.tick()
+                                        if next == perms.defaultLevel {
+                                            perms.tools.removeValue(forKey: tool)
+                                        } else {
+                                            perms.tools[tool] = next
+                                        }
+                                    }
+                                ),
+                                options: ToolPermissionLevel.allCases.map {
+                                    RokBotDropdownOption(value: $0, label: $0.label)
+                                },
+                                compact: true
+                            )
                         }
                     }
                 }
@@ -2133,21 +2144,7 @@ struct BotToolPermissionsSheet: View {
                         ForEach(vm.installedConnectors) { conn in
                             let effective = perms.connectors[conn.id] ?? perms.defaultLevel
                             let isCustom = perms.connectors[conn.id] != nil && perms.connectors[conn.id] != perms.defaultLevel
-                            Picker(selection: Binding(
-                                get: { effective },
-                                set: { next in
-                                    RokBotHaptics.tick()
-                                    if next == perms.defaultLevel {
-                                        perms.connectors.removeValue(forKey: conn.id)
-                                    } else {
-                                        perms.connectors[conn.id] = next
-                                    }
-                                }
-                            )) {
-                                ForEach(ToolPermissionLevel.allCases) { lvl in
-                                    Text(lvl.label).tag(lvl)
-                                }
-                            } label: {
+                            HStack(spacing: 8) {
                                 HStack(spacing: 6) {
                                     Text(conn.name)
                                     if isCustom {
@@ -2160,6 +2157,25 @@ struct BotToolPermissionsSheet: View {
                                             .clipShape(Capsule())
                                     }
                                 }
+                                Spacer()
+                                RokBotDropdownSelect(
+                                    title: conn.name,
+                                    selection: Binding(
+                                        get: { effective },
+                                        set: { next in
+                                            RokBotHaptics.tick()
+                                            if next == perms.defaultLevel {
+                                                perms.connectors.removeValue(forKey: conn.id)
+                                            } else {
+                                                perms.connectors[conn.id] = next
+                                            }
+                                        }
+                                    ),
+                                    options: ToolPermissionLevel.allCases.map {
+                                        RokBotDropdownOption(value: $0, label: $0.label)
+                                    },
+                                    compact: true
+                                )
                             }
                         }
                     }

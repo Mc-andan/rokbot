@@ -277,6 +277,7 @@ export const HostSettingsSchema = z.object({
   collapsedSectionIds: z.array(z.string()).optional(),
   hapticFeedbackEnabled: z.boolean().optional(),
   botColorInChatEnabled: z.boolean().optional(),
+  streamingReplies: z.boolean().optional(),
   notificationSound: NotificationSoundSchema.optional(),
   playNotificationSound: z.boolean().optional(),
   publicCanvasSharingEnabled: z.boolean().optional(),

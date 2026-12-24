@@ -5,9 +5,12 @@ import { bi } from '@/lib/i18n';
 import {
   BUILTIN_CHANGELOG,
   fetchRemoteChangelogRelease,
+  filterBulletsForPlatform,
   mergeChangelog,
+  type ChangelogPlatform,
   type ChangelogRelease,
 } from '@/lib/changelog';
+import { getDesktopBridge } from '@/transport/desktop-bridge';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 
@@ -16,6 +19,15 @@ export interface ChangelogListProps {
   latestRemoteNotes?: string | null;
   latestRemoteVersion?: string | null;
   compact?: boolean;
+  platform?: ChangelogPlatform;
+}
+
+export function detectChangelogPlatform(): ChangelogPlatform {
+  const b = getDesktopBridge();
+  if (b?.platform === 'win32') return 'win';
+  if (b?.platform === 'darwin') return 'mac';
+  if (b?.platform === 'linux') return 'linux';
+  return 'web';
 }
 
 export const ChangelogList: React.FC<ChangelogListProps> = ({
@@ -23,14 +35,16 @@ export const ChangelogList: React.FC<ChangelogListProps> = ({
   latestRemoteNotes,
   latestRemoteVersion,
   compact = false,
+  platform,
 }) => {
+  const resolvedPlatform = platform ?? detectChangelogPlatform();
   const lang = useSessionStore((s) => s.lang);
   const [remoteRelease, setRemoteRelease] = useState<ChangelogRelease | null>(null);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    void fetchRemoteChangelogRelease().then((res) => {
+    void fetchRemoteChangelogRelease(undefined, resolvedPlatform).then((res) => {
       if (!cancelled && res) {
         setRemoteRelease(res);
       }
@@ -38,26 +52,29 @@ export const ChangelogList: React.FC<ChangelogListProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [resolvedPlatform]);
 
   const releases = useMemo(() => {
+    const manualLines = latestRemoteNotes
+      ? filterBulletsForPlatform(
+          latestRemoteNotes
+            .split(/\r?\n|;\s+|；/)
+            .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
+            .filter(Boolean),
+          resolvedPlatform,
+        )
+      : [];
     const manualRemote: ChangelogRelease | null =
-      latestRemoteVersion && latestRemoteNotes
+      latestRemoteVersion && manualLines.length > 0
         ? {
             version: latestRemoteVersion.trim().replace(/^v/i, ''),
             date: '',
-            highlightsZh: latestRemoteNotes
-              .split(/\r?\n|;\s+|；/)
-              .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
-              .filter(Boolean),
-            highlightsEn: latestRemoteNotes
-              .split(/\r?\n|;\s+|；/)
-              .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
-              .filter(Boolean),
+            highlightsZh: manualLines,
+            highlightsEn: manualLines,
           }
         : remoteRelease;
-    return mergeChangelog(manualRemote, BUILTIN_CHANGELOG);
-  }, [latestRemoteNotes, latestRemoteVersion, remoteRelease]);
+    return mergeChangelog(manualRemote, BUILTIN_CHANGELOG, resolvedPlatform);
+  }, [latestRemoteNotes, latestRemoteVersion, remoteRelease, resolvedPlatform]);
 
   const canToggle = Boolean(maxInitial && releases.length > maxInitial);
   const visible = canToggle && !expanded ? releases.slice(0, maxInitial) : releases;

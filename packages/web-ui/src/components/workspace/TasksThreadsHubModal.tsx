@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { BellRing, Check, ListChecks, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import type { TaskProgressOverviewResponse, ThreadSummary } from '@rokbot/protocol';
 import { bi, formatListTime } from '@/lib/i18n';
@@ -193,19 +194,16 @@ export const TasksThreadsHubModal: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <select
-                data-testid="hub-agent-filter"
-                value={agentFilter}
-                onChange={(e) => setAgentFilter(e.target.value)}
-                className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] outline-none"
-              >
-                <option value="all">{bi('所有 Bot', 'All Bots', lang)}</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+              <RokBotSelect
+                size="pill"
+                testId="hub-agent-filter"
+                value={threadAgentId ? agentFilter : agentFilter}
+                options={[
+                  { value: 'all', label: bi('所有 Bot', 'All Bots', lang) },
+                  ...agents.map((a) => ({ value: a.id, label: a.name })),
+                ]}
+                onChange={(val) => setAgentFilter(val)}
+              />
             </div>
 
             {loading ? (
@@ -283,21 +281,17 @@ export const TasksThreadsHubModal: React.FC = () => {
               <label className="text-[12.5px] text-[var(--rok-text-secondary)]">
                 {bi('选择 Bot:', 'Bot:', lang)}
               </label>
-              <select
-                data-testid="hub-threads-agent-select"
+              <RokBotSelect
+                size="pill"
+                testId="hub-threads-agent-select"
                 value={threadAgentId}
-                onChange={(e) => {
-                  setThreadAgentId(e.target.value);
-                  void loadThreads(e.target.value);
+                options={agents.map((a) => ({ value: a.id, label: a.name }))}
+                onChange={(val) => {
+                  setThreadAgentId(val);
+                  void loadThreads(val);
                 }}
-                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12.5px] outline-none"
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+                className="h-8"
+              />
             </div>
 
             {loading ? (

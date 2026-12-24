@@ -527,7 +527,7 @@ describe('Track A (Round 2 UX Alignment): ActivityInbox, Automations Rerun, voic
 
   it('A4: projects redacted accountLabel, oauthStatus, and oauthExpiresAtMs onto GET /local/model/summary profiles', async () => {
     const fetchMock: FetchLike = async (url) => {
-      if (String(url) === 'https://auth.openai.com/api/accounts/oauth/token') {
+      if (String(url) === 'https://auth.openai.com/oauth/token') {
         return new Response(
           JSON.stringify({
             access_token: 'secret-access-should-not-leak',

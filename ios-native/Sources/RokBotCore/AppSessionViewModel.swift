@@ -229,6 +229,7 @@ public final class AppSessionViewModel {
     public var language: AppLanguage = .system
     public var globalAvatarStyle: BotAvatarStyle = .orb
     public var botColorInChat: Bool = false
+    public var streamingReplies: Bool = false
     public var hapticsEnabled: Bool = true
     public private(set) var isForegroundScene: Bool = true
     public var onIncomingNotification: (@MainActor @Sendable (HostNotification) -> Void)?
@@ -317,6 +318,7 @@ public final class AppSessionViewModel {
         globalAvatarStyle = await store.loadGlobalAvatarStyle()
         hapticsEnabled = await store.loadHapticsEnabled()
         botColorInChat = await store.loadBotColorInChat()
+        streamingReplies = await store.loadStreamingReplies()
         RokBotHaptics.isEnabled = hapticsEnabled
         L10n.language = language
 
@@ -388,6 +390,16 @@ public final class AppSessionViewModel {
         }
     }
 
+    public func setStreamingReplies(_ enabled: Bool) {
+        streamingReplies = enabled
+        Task {
+            try? await store.saveStreamingReplies(enabled)
+            if let updated = try? await http.setHostSettings(["streamingReplies": .bool(enabled)]) {
+                home.updateSettings(updated)
+            }
+        }
+    }
+
     public func openAgent(_ agentId: String, jumpToEntryId: String? = nil) {
         pendingJumpEntryId = jumpToEntryId
         home.pendingJumpEntryId = jumpToEntryId
@@ -434,6 +446,37 @@ public final class AppSessionViewModel {
         return SavedAccount.makeId(hostUrl: currentUrl, username: currentUser) == account.id
     }
 
+    public nonisolated static func resolveCanonicalOrigin(enteredURL: URL, reportedGatewayURL: String?) -> URL {
+        func isLoopbackHost(_ host: String?) -> Bool {
+            guard let h = host?.lowercased() else { return false }
+            return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+        }
+        func strippingTrailingSlash(_ u: URL) -> URL {
+            var s = u.absoluteString
+            while s.hasSuffix("/") {
+                s.removeLast()
+            }
+            return URL(string: s) ?? u
+        }
+
+        let fallback = strippingTrailingSlash(enteredURL)
+        guard let raw = reportedGatewayURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let reported = URL(string: raw),
+              let scheme = reported.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              reported.host != nil else {
+            return fallback
+        }
+        if isLoopbackHost(reported.host) && !isLoopbackHost(enteredURL.host) {
+            return fallback
+        }
+        if enteredURL.scheme?.lowercased() == "https" && scheme == "http" {
+            return fallback
+        }
+        return strippingTrailingSlash(reported)
+    }
+
     public func login(hostURLString: String, username: String, password: String, preferTailcat: Bool = true) async throws {
         var trimmed = hostURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let isTailcatEntry = trimmed.lowercased().hasPrefix("tailcat://connect/")
@@ -449,6 +492,9 @@ public final class AppSessionViewModel {
         UserDefaults.standard.set(preferTailcat, forKey: "rokbot.preferTailcat")
         if !trimmed.contains("://") {
             trimmed = "http://\(trimmed)"
+        }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
         }
         guard let url = URL(string: trimmed), url.host != nil else {
             throw RokBotError.invalidURL(L10n.t("请输入有效的 Host 地址", "Enter a valid Host URL"))
@@ -467,7 +513,7 @@ public final class AppSessionViewModel {
             password: password
         )
         let resp = try await http.login(hostURL: url, request: req)
-        let canonicalOrigin = URL(string: resp.gatewayUrl) ?? url
+        let canonicalOrigin = Self.resolveCanonicalOrigin(enteredURL: url, reportedGatewayURL: resp.gatewayUrl)
         let profile = HostProfile(gatewayUrl: canonicalOrigin.absoluteString, deviceId: resp.deviceId, user: resp.user)
 
         try secrets.saveSecret(resp.token, forAccount: profile.hostId)
@@ -852,6 +898,10 @@ public final class AppSessionViewModel {
                 if let hostBotColor = settings.raw["botColorInChatEnabled"]?.bool {
                     self.botColorInChat = hostBotColor
                     try? await store.saveBotColorInChat(hostBotColor)
+                }
+                if let hostStreaming = settings.raw["streamingReplies"]?.bool {
+                    self.streamingReplies = hostStreaming
+                    try? await store.saveStreamingReplies(hostStreaming)
                 }
                 let interimMainId = settings.raw["mainAgentId"]?.text
                 await home.applyFreshData(agents: agents, settings: settings, mainAgentId: interimMainId)

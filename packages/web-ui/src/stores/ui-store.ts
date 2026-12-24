@@ -176,6 +176,7 @@ interface UiState {
   pendingJumpEntryId: string | null;
   composerSuggestionsVisible: boolean;
   botColorInChatEnabled: boolean;
+  streamingReplies: boolean;
   defaultBotAvatarStyle: BotAvatarStyleId;
   lightbox: LightboxState | null;
   computerModal: ComputerModalState | null;
@@ -237,6 +238,7 @@ interface UiState {
   setPendingJumpEntryId: (entryId: string | null) => void;
   setComposerSuggestionsVisible: (visible: boolean) => void;
   setBotColorInChatEnabled: (enabled: boolean) => void;
+  setStreamingReplies: (enabled: boolean) => void;
   setDefaultBotAvatarStyle: (style: BotAvatarStyleId) => void;
   openLightbox: (images: LightboxImageItem[], index?: number, opts?: { selectMode?: boolean }) => void;
   closeLightbox: () => void;
@@ -340,6 +342,13 @@ export const useUiStore = create<UiState>((set, get) => ({
   pendingJumpEntryId: null,
   composerSuggestionsVisible: false,
   botColorInChatEnabled: readStoredBotColorInChat(),
+  streamingReplies: (() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('rokbot.streamingReplies') === '1';
+    } catch {
+      return false;
+    }
+  })(),
   defaultBotAvatarStyle: readStoredDefaultBotAvatarStyle(),
   lightbox: null,
   computerModal: null,
@@ -448,6 +457,14 @@ export const useUiStore = create<UiState>((set, get) => ({
       // ignore
     }
     set({ botColorInChatEnabled });
+  },
+  setStreamingReplies: (streamingReplies) => {
+    try {
+      localStorage.setItem('rokbot.streamingReplies', streamingReplies ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    set({ streamingReplies });
   },
   setDefaultBotAvatarStyle: (defaultBotAvatarStyle) => {
     try {

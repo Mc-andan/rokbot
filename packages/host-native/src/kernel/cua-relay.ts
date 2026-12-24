@@ -33,9 +33,49 @@ function safeJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+export interface ComputerUpdateCommand {
+  commandId: string;
+  computerId: string;
+  targetVersion: string | null;
+  autoRestart: boolean;
+  requestedBy: string;
+  requestedAtMs: number;
+  status: 'pending' | 'dispatched' | 'completed' | 'failed';
+  error?: string | null;
+  completedAtMs?: number | null;
+}
+
 export interface ExtendedDesktopComputer extends RegisteredDesktopComputer {
   cuaEnabled: boolean;
   tools: typeof CUA_DRIVER_TOOLS;
+  online: boolean;
+  appVersion: string | null;
+  updateChannel: string | null;
+  updateState: string;
+  updateProgress: number;
+  latestVersion: string | null;
+  updateError: string | null;
+  updateUpdatedAtMs: number | null;
+}
+
+const COMPUTER_ONLINE_TTL_MS = 95_000;
+
+function compareSemverBasic(a: string, b: string): number {
+  const clean = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      ?.split('.')
+      .map((n) => Number.parseInt(n, 10) || 0) ?? [0, 0, 0];
+  const pa = clean(a);
+  const pb = clean(b);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
 }
 
 export class CuaRelay {
@@ -65,6 +105,11 @@ export class CuaRelay {
       displays?: CuaDisplayInfo[];
       permissions?: CuaPermissionStatus;
       tools?: typeof CUA_DRIVER_TOOLS;
+      appVersion?: string;
+      updateChannel?: string;
+      updateState?: string;
+      updateProgress?: number;
+      latestVersion?: string;
     },
     userId?: string,
   ): ExtendedDesktopComputer {
@@ -84,13 +129,46 @@ export class CuaRelay {
       canPrompt: true,
     };
     const tools = Array.isArray(input.tools) && input.tools.length > 0 ? input.tools : CUA_DRIVER_TOOLS;
+    const appVersion = typeof input.appVersion === 'string' && input.appVersion.trim()
+      ? input.appVersion.trim()
+      : existing?.appVersion ?? null;
+    const updateChannel = typeof input.updateChannel === 'string' && input.updateChannel.trim()
+      ? input.updateChannel.trim()
+      : existing?.updateChannel ?? null;
+    const latestVersion = typeof input.latestVersion === 'string' && input.latestVersion.trim()
+      ? input.latestVersion.trim()
+      : existing?.latestVersion ?? null;
+    let updateState = typeof input.updateState === 'string' && input.updateState.trim()
+      ? input.updateState.trim()
+      : existing?.updateState ?? 'idle';
+    let updateProgress = typeof input.updateProgress === 'number' && Number.isFinite(input.updateProgress)
+      ? Math.max(0, Math.min(100, Math.round(input.updateProgress)))
+      : existing?.updateProgress ?? 0;
+    let updateError: string | null = existing?.updateError ?? null;
+
+    // Auto-complete any active remote update command once the desktop reports back with target/newer version or after restart.
+    const activeCmd = this.getPendingComputerUpdateCommand(id, { includeDispatched: true });
+    if (activeCmd && appVersion) {
+      const targetReached =
+        (activeCmd.targetVersion && compareSemverBasic(appVersion, activeCmd.targetVersion) >= 0) ||
+        (existing?.appVersion && compareSemverBasic(appVersion, existing.appVersion) > 0) ||
+        existing?.updateState === 'restarting';
+      if (targetReached) {
+        this.markComputerUpdateCommand(id, 'completed');
+        updateState = 'up_to_date';
+        updateProgress = 100;
+        updateError = null;
+      }
+    }
 
     this.db.db
       .prepare(
         `INSERT INTO registered_computers (
            id, user_id, label, hostname, platform, arch, connected, cua_enabled, cua_ready,
-           capabilities_json, displays_json, permissions_json, tools_json, last_seen_at_ms, created_at_ms
-         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+           capabilities_json, displays_json, permissions_json, tools_json,
+           app_version, update_channel, update_state, update_progress, latest_version, update_error, update_updated_at_ms,
+           last_seen_at_ms, created_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            user_id = COALESCE(excluded.user_id, registered_computers.user_id),
            label = excluded.label,
@@ -104,6 +182,13 @@ export class CuaRelay {
            displays_json = excluded.displays_json,
            permissions_json = excluded.permissions_json,
            tools_json = excluded.tools_json,
+           app_version = COALESCE(excluded.app_version, registered_computers.app_version),
+           update_channel = COALESCE(excluded.update_channel, registered_computers.update_channel),
+           update_state = excluded.update_state,
+           update_progress = excluded.update_progress,
+           latest_version = COALESCE(excluded.latest_version, registered_computers.latest_version),
+           update_error = excluded.update_error,
+           update_updated_at_ms = excluded.update_updated_at_ms,
            last_seen_at_ms = excluded.last_seen_at_ms`,
       )
       .run(
@@ -119,6 +204,13 @@ export class CuaRelay {
         JSON.stringify(displays),
         JSON.stringify(permissions),
         JSON.stringify(tools),
+        appVersion,
+        updateChannel,
+        updateState,
+        updateProgress,
+        latestVersion,
+        updateError,
+        now,
         now,
         now,
       );
@@ -149,13 +241,16 @@ export class CuaRelay {
   }
 
   private mapComputer(r: Record<string, unknown>): ExtendedDesktopComputer {
+    const lastSeenAtMs = Number(r.last_seen_at_ms);
+    const connected = Boolean(r.connected);
     return {
       id: String(r.id),
       label: String(r.label),
       hostname: r.hostname ? String(r.hostname) : undefined,
       platform: String(r.platform),
       arch: r.arch ? String(r.arch) : undefined,
-      connected: Boolean(r.connected),
+      connected,
+      online: connected && Date.now() - lastSeenAtMs < COMPUTER_ONLINE_TTL_MS,
       cuaEnabled: Boolean(r.cua_enabled),
       cuaReady: Boolean(r.cua_ready),
       capabilities: safeJson<string[]>(r.capabilities_json, []),
@@ -166,8 +261,148 @@ export class CuaRelay {
         canPrompt: true,
       }),
       tools: safeJson<typeof CUA_DRIVER_TOOLS>(r.tools_json, CUA_DRIVER_TOOLS),
-      lastSeenAtMs: Number(r.last_seen_at_ms),
+      appVersion: r.app_version ? String(r.app_version) : null,
+      updateChannel: r.update_channel ? String(r.update_channel) : null,
+      updateState: r.update_state ? String(r.update_state) : 'idle',
+      updateProgress: Number.isFinite(Number(r.update_progress)) ? Number(r.update_progress) : 0,
+      latestVersion: r.latest_version ? String(r.latest_version) : null,
+      updateError: r.update_error ? String(r.update_error) : null,
+      updateUpdatedAtMs: r.update_updated_at_ms !== null && r.update_updated_at_ms !== undefined ? Number(r.update_updated_at_ms) : null,
+      lastSeenAtMs,
     };
+  }
+
+  private loadUpdateCommands(): Record<string, ComputerUpdateCommand> {
+    const raw = this.db.getJsonScope<Record<string, ComputerUpdateCommand>>('desktop_update_commands', {});
+    return raw && typeof raw === 'object' ? { ...raw } : {};
+  }
+
+  private saveUpdateCommands(map: Record<string, ComputerUpdateCommand>): void {
+    this.db.setJsonScope('desktop_update_commands', map);
+  }
+
+  private markComputerUpdateCommand(computerId: string, status: 'dispatched' | 'completed' | 'failed', error?: string | null): void {
+    const map = this.loadUpdateCommands();
+    const cur = map[computerId];
+    if (!cur) return;
+    map[computerId] = {
+      ...cur,
+      status,
+      ...(error !== undefined ? { error } : {}),
+      ...(status === 'completed' || status === 'failed' ? { completedAtMs: Date.now() } : {}),
+    };
+    this.saveUpdateCommands(map);
+  }
+
+  queueComputerUpdateCommand(
+    computerId: string,
+    opts: { requestedBy: string; targetVersion?: string | null; autoRestart?: boolean },
+  ): { command: ComputerUpdateCommand; computer: ExtendedDesktopComputer } {
+    const computer = this.getComputer(computerId);
+    if (!computer) {
+      throw new HttpError(404, `computer not found: ${computerId}`);
+    }
+    const now = Date.now();
+    const cmd: ComputerUpdateCommand = {
+      commandId: `du-${uuid().slice(0, 12)}`,
+      computerId,
+      targetVersion: opts.targetVersion?.trim() || computer.latestVersion || null,
+      autoRestart: opts.autoRestart !== false,
+      requestedBy: opts.requestedBy,
+      requestedAtMs: now,
+      status: 'pending',
+      error: null,
+      completedAtMs: null,
+    };
+    const map = this.loadUpdateCommands();
+    map[computerId] = cmd;
+    this.saveUpdateCommands(map);
+
+    this.db.db
+      .prepare(
+        `UPDATE registered_computers
+         SET update_state = ?, update_progress = 0, latest_version = COALESCE(?, latest_version),
+             update_error = NULL, update_updated_at_ms = ?
+         WHERE id = ?`,
+      )
+      .run('queued', cmd.targetVersion, now, computerId);
+
+    return { command: cmd, computer: this.getComputer(computerId)! };
+  }
+
+  getPendingComputerUpdateCommand(
+    computerId: string,
+    opts: { includeDispatched?: boolean; markDispatched?: boolean } = {},
+  ): ComputerUpdateCommand | null {
+    const map = this.loadUpdateCommands();
+    const cmd = map[computerId];
+    if (!cmd) return null;
+    const active =
+      cmd.status === 'pending' || (Boolean(opts.includeDispatched) && cmd.status === 'dispatched');
+    if (!active) return null;
+    if (opts.markDispatched && cmd.status === 'pending') {
+      map[computerId] = { ...cmd, status: 'dispatched' };
+      this.saveUpdateCommands(map);
+      return map[computerId]!;
+    }
+    return cmd;
+  }
+
+  listPendingComputerUpdateCommands(): ComputerUpdateCommand[] {
+    return Object.values(this.loadUpdateCommands()).filter(
+      (c) => c.status === 'pending' || c.status === 'dispatched',
+    );
+  }
+
+  recordComputerUpdateStatus(
+    computerId: string,
+    patch: {
+      state?: string;
+      progress?: number;
+      appVersion?: string | null;
+      latestVersion?: string | null;
+      error?: string | null;
+      commandId?: string | null;
+    },
+  ): ExtendedDesktopComputer {
+    const existing = this.getComputer(computerId);
+    if (!existing) {
+      throw new HttpError(404, `computer not found: ${computerId}`);
+    }
+    const now = Date.now();
+    const nextState = typeof patch.state === 'string' && patch.state.trim() ? patch.state.trim() : existing.updateState;
+    const nextProgress =
+      typeof patch.progress === 'number' && Number.isFinite(patch.progress)
+        ? Math.max(0, Math.min(100, Math.round(patch.progress)))
+        : existing.updateProgress;
+    const nextAppVer =
+      typeof patch.appVersion === 'string' && patch.appVersion.trim()
+        ? patch.appVersion.trim()
+        : existing.appVersion;
+    const nextLatest =
+      typeof patch.latestVersion === 'string' && patch.latestVersion.trim()
+        ? patch.latestVersion.trim()
+        : existing.latestVersion;
+    const nextErr = patch.error === null ? null : typeof patch.error === 'string' ? patch.error : existing.updateError;
+
+    this.db.db
+      .prepare(
+        `UPDATE registered_computers
+         SET update_state = ?, update_progress = ?, app_version = ?, latest_version = ?,
+             update_error = ?, update_updated_at_ms = ?, last_seen_at_ms = ?, connected = 1
+         WHERE id = ?`,
+      )
+      .run(nextState, nextProgress, nextAppVer, nextLatest, nextErr, now, now, computerId);
+
+    if (nextState === 'up_to_date' || nextState === 'installed' || nextState === 'completed') {
+      this.markComputerUpdateCommand(computerId, 'completed', null);
+    } else if (nextState === 'error' || nextState === 'failed') {
+      this.markComputerUpdateCommand(computerId, 'failed', nextErr);
+    } else if (nextState === 'downloading' || nextState === 'verifying' || nextState === 'installing' || nextState === 'restarting' || nextState === 'checking') {
+      this.markComputerUpdateCommand(computerId, 'dispatched', null);
+    }
+
+    return this.getComputer(computerId)!;
   }
 
   dispatchCommand(

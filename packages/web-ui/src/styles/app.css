@@ -262,15 +262,6 @@ body,
   }
 }
 
-@keyframes rok-orb-satellite-orbit-rev {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-
 @keyframes rok-eye-blink {
   0%, 92%, 100% {
     transform: scaleY(1);
@@ -372,26 +363,6 @@ body,
   animation-duration: 2.6s;
 }
 
-.rok-orb-satellite-2 {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: rok-orb-satellite-orbit-rev 10.6s linear infinite;
-}
-
-.rok-orb-satellite-2-active {
-  animation-duration: 4.1s;
-}
-
-.rok-orb-satellite-3 {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: rok-orb-satellite-orbit 14.2s linear infinite;
-}
-
-.rok-orb-satellite-3-active {
-  animation-duration: 5.4s;
-}
-
 .rok-living-sway {
   transform-box: view-box;
   transform-origin: 50% 50%;
@@ -455,8 +426,6 @@ body,
   .rok-orb-core-drift,
   .rok-orb-specular,
   .rok-orb-satellite,
-  .rok-orb-satellite-2,
-  .rok-orb-satellite-3,
   .rok-living-sway,
   .rok-living-blink,
   .rok-living-dot-1,

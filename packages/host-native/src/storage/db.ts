@@ -97,6 +97,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   collapsedSectionIds: [],
   hapticFeedbackEnabled: true,
   botColorInChatEnabled: false,
+  streamingReplies: false,
   notificationSound: 'ping-1-open-blip',
   playNotificationSound: true,
   userTimeZone: 'Asia/Shanghai',
@@ -112,6 +113,7 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
   'collapsedSectionIds',
   'hapticFeedbackEnabled',
   'botColorInChatEnabled',
+  'streamingReplies',
   'notificationSound',
   'playNotificationSound',
   'userTimeZone',
@@ -454,6 +456,25 @@ export class HostDatabase {
       }
       if (!cols.some((c) => c.name === 'events_json')) {
         this.db.exec('ALTER TABLE webhooks ADD COLUMN events_json TEXT NOT NULL DEFAULT \'["*"]\'');
+      }
+    } catch {
+      // ignore for schema compatibility
+    }
+
+    try {
+      const compCols = this.db.prepare('PRAGMA table_info(registered_computers)').all() as { name: string }[];
+      const compColNames = new Set(compCols.map((c) => c.name));
+      const compAdditions: Array<[string, string]> = [
+        ['app_version', 'ALTER TABLE registered_computers ADD COLUMN app_version TEXT'],
+        ['update_channel', 'ALTER TABLE registered_computers ADD COLUMN update_channel TEXT'],
+        ['update_state', "ALTER TABLE registered_computers ADD COLUMN update_state TEXT NOT NULL DEFAULT 'idle'"],
+        ['update_progress', 'ALTER TABLE registered_computers ADD COLUMN update_progress INTEGER NOT NULL DEFAULT 0'],
+        ['latest_version', 'ALTER TABLE registered_computers ADD COLUMN latest_version TEXT'],
+        ['update_error', 'ALTER TABLE registered_computers ADD COLUMN update_error TEXT'],
+        ['update_updated_at_ms', 'ALTER TABLE registered_computers ADD COLUMN update_updated_at_ms INTEGER'],
+      ];
+      for (const [col, ddl] of compAdditions) {
+        if (!compColNames.has(col)) this.db.exec(ddl);
       }
     } catch {
       // ignore for schema compatibility
@@ -1515,7 +1536,12 @@ export class HostDatabase {
           userSettings[k] = normalizeSidebarSections(v, { strictLength: true });
         } else if (k === 'collapsedSectionIds') {
           userSettings[k] = normalizeCollapsedSectionIds(v);
-        } else if (k === 'hapticFeedbackEnabled' || k === 'botColorInChatEnabled' || k === 'playNotificationSound') {
+        } else if (
+          k === 'hapticFeedbackEnabled' ||
+          k === 'botColorInChatEnabled' ||
+          k === 'streamingReplies' ||
+          k === 'playNotificationSound'
+        ) {
           if (typeof v !== 'boolean') throw badRequest(`${k} must be a boolean`);
           userSettings[k] = v;
         } else if (k === 'notificationSound') {

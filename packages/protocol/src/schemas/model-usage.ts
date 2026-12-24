@@ -36,6 +36,11 @@ export const ModelProviderSchema = z.object({
   accountLabel: z.string().optional(),
   oauthStatus: ModelOAuthStatusSchema.optional(),
   oauthExpiresAtMs: z.number().optional(),
+  enabled: z.boolean().optional(),
+  planType: z.string().optional(),
+  websiteUrl: z.string().optional(),
+  defaultContextWindowTokens: z.number().int().positive().optional(),
+  defaultMaxOutputTokens: z.number().int().positive().optional(),
 });
 export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
@@ -224,11 +229,83 @@ export const OAuthAccountSummarySchema = z
     status: z.enum(['connected', 'expiring', 'expired', 'error']).default('connected'),
     expiresAtMs: z.number().nullable().optional(),
     lastError: z.string().nullable().optional(),
+    planType: z.string().nullable().optional(),
+    isActive: z.boolean().optional(),
+    chatgptAccountId: z.string().nullable().optional(),
+    policy: z.record(z.string(), z.unknown()).optional(),
     createdAtMs: z.number(),
     updatedAtMs: z.number(),
   })
   .strict();
 export type OAuthAccountSummary = z.infer<typeof OAuthAccountSummarySchema>;
+
+export const ModelModalitySchema = z.enum([
+  'chat',
+  'image',
+  'stt',
+  'tts',
+  'realtime',
+  'embedding',
+  'video',
+]);
+export type ModelModality = z.infer<typeof ModelModalitySchema>;
+
+export const SyncedModelEntrySchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  modality: ModelModalitySchema,
+  contextWindowTokens: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  efforts: z.array(z.string()).optional(),
+  inputModalities: z.array(z.string()).optional(),
+  family: z.string().optional(),
+  source: z.enum(['live', 'builtin', 'manual', 'fallback']).optional(),
+  hidden: z.boolean().optional(),
+});
+export type SyncedModelEntry = z.infer<typeof SyncedModelEntrySchema>;
+
+export const OAuthQuotaWindowSchema = z.object({
+  name: z.string(),
+  labelZh: z.string().optional(),
+  usedPercent: z.number(),
+  remainingPercent: z.number(),
+  resetsAtMs: z.number().nullable().optional(),
+  startsAtMs: z.number().nullable().optional(),
+  spanSec: z.number().nullable().optional(),
+  paceDelta: z.number().nullable().optional(),
+  elapsedPercent: z.number().nullable().optional(),
+  forecast: z.enum(['insufficient', 'on_track', 'will_exhaust']).optional(),
+  unlimited: z.boolean().optional(),
+  display: z.string().optional(),
+});
+export type OAuthQuotaWindow = z.infer<typeof OAuthQuotaWindowSchema>;
+
+export const OAuthQuotaHistoryPointSchema = z.object({
+  atMs: z.number(),
+  usedPercent: z.number(),
+  remainingPercent: z.number(),
+});
+export type OAuthQuotaHistoryPoint = z.infer<typeof OAuthQuotaHistoryPointSchema>;
+
+export const OAuthQuotaCardSchema = z.object({
+  accountId: z.string().min(1),
+  providerId: z.string().min(1),
+  oauthProviderId: z.string().min(1),
+  providerName: z.string(),
+  accountLabel: z.string(),
+  planType: z.string().nullable().optional(),
+  status: z.enum(['connected', 'expiring', 'expired', 'error']),
+  isActive: z.boolean(),
+  creditsBalance: z.number().nullable().optional(),
+  creditsUnlimited: z.boolean().optional(),
+  creditsLabel: z.string().nullable().optional(),
+  windows: z.array(OAuthQuotaWindowSchema),
+  history: z.array(OAuthQuotaHistoryPointSchema),
+  policy: z.record(z.string(), z.unknown()),
+  fetchedAtMs: z.number(),
+  error: z.string().nullable().optional(),
+});
+export type OAuthQuotaCard = z.infer<typeof OAuthQuotaCardSchema>;
 
 // Usage Report
 export const UsageRangeIdSchema = z.enum(['today', '7d', '30d', 'all', 'custom']);

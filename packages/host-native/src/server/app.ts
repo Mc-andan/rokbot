@@ -14,6 +14,8 @@ import { PushDispatcher } from '../notifications/push.js';
 import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
 import { escapeHtml, ModelOAuthManager } from '../kernel/oauth-providers.js';
+import { OAuthQuotaService } from '../kernel/oauth-quota.js';
+import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { ModelRouter } from '../kernel/router.js';
 import { AutomationScheduler, verifyWebhookBearer, verifyWebhookHmac } from '../kernel/scheduler.js';
@@ -36,6 +38,7 @@ import {
 import { uuid } from '../util/ids.js';
 import { RateLimiter } from '../util/rate-limit.js';
 import { handleAdminApi } from './admin-routes.js';
+import { registerExternalOAuthResolver, unregisterExternalOAuthResolver } from './external-services.js';
 import { ROKBOT_FAVICON_SVG } from './admin-ui-svg.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { handleAiServerRoute } from './aiserver-routes.js';
@@ -139,6 +142,7 @@ export interface HostServerOptions {
   hostBoxVncUrl?: string;
   linkPreviewLookupFn?: DnsLookupFn;
   allowPrivateUpdateUpstream?: boolean;
+  onHostUpdatedRestart?: (info: { version: string; previousVersion: string | null; installDir: string }) => void;
 }
 
 export type HotReloadScope = 'all' | 'models' | 'api' | 'media';
@@ -163,6 +167,8 @@ export class HostServer {
   readonly bus: EventBus;
   readonly router: ModelRouter;
   readonly modelOAuth: ModelOAuthManager;
+  readonly oauthQuota: OAuthQuotaService;
+  readonly providerPlugins: ProviderPluginManager;
   readonly boxManager: BoxManager;
   readonly connectors: ConnectorsManager;
   readonly cuaRelay: CuaRelay;
@@ -207,6 +213,15 @@ export class HostServer {
     this.bus = new EventBus(this.db, { keepaliveMs: opts.keepaliveMs });
     this.modelOAuth = new ModelOAuthManager(this.db, opts.fetchImpl, {
       onCompleted: () => this.hotReloadConfig('models'),
+      onAccountConnected: async ({ accountId, providerId }) => {
+        try {
+          await this.router.syncCatalog({ providerId, autoImportChatProfiles: true });
+          this.hotReloadConfig('models');
+        } catch {
+          // non-fatal
+        }
+        void this.oauthQuota.fetchAndRecordQuota(accountId, { force: true }).catch(() => {});
+      },
       enableLoopbackListeners: process.env.VITEST !== 'true',
     });
     this.router = new ModelRouter(this.db, {
@@ -214,6 +229,11 @@ export class HostServer {
       fetchImpl: opts.fetchImpl,
       oauthManager: this.modelOAuth,
     });
+    this.oauthQuota = new OAuthQuotaService(this.db, this.modelOAuth, opts.fetchImpl);
+    this.providerPlugins = new ProviderPluginManager(this.db, opts.fetchImpl);
+    registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
+      this.modelOAuth.resolveAccessTokenWithMeta(accountId),
+    );
     this.boxManager = new BoxManager(this.db, {
       boxMode: opts.boxMode,
       defaultExecUrl: opts.boxExecUrl,
@@ -287,6 +307,7 @@ export class HostServer {
       fetchImpl: opts.fetchImpl,
       lookupFn: opts.linkPreviewLookupFn,
       allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
+      onHostUpdatedRestart: opts.onHostUpdatedRestart,
     });
     this.agyRuntime = createAgyRuntimeContext({
       tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
@@ -407,15 +428,32 @@ export class HostServer {
         detail: { messages: integrity.messages },
       });
     }
-    await new Promise<void>((resolve, reject) => {
-      this.httpServer.once('error', reject);
-      this.httpServer.listen(this.requestedPort, this.host, () => {
-        this.httpServer.off('error', reject);
-        const addr = this.httpServer.address();
-        this.actualPort = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
-        resolve();
-      });
-    });
+    const maxBindAttempts = process.env.ROKBOT_HANDOFF_WAIT_PID ? 60 : 1;
+    let lastBindErr: unknown = null;
+    for (let attempt = 0; attempt < maxBindAttempts; attempt++) {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          this.httpServer.once('error', reject);
+          this.httpServer.listen(this.requestedPort, this.host, () => {
+            this.httpServer.off('error', reject);
+            const addr = this.httpServer.address();
+            this.actualPort = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
+            resolve();
+          });
+        });
+        lastBindErr = null;
+        break;
+      } catch (err) {
+        lastBindErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === 'EADDRINUSE' && attempt < maxBindAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastBindErr) throw lastBindErr;
     if (startScheduler) {
       recoverInterruptedRuns(this.db, this.bus);
       this.scheduler.start();
@@ -445,6 +483,7 @@ export class HostServer {
     this.updates.stop();
     this.agyBridge.stop();
     this.modelOAuth.close();
+    unregisterExternalOAuthResolver(this.db.dataDir);
     this.agyRuntime.tunnelHub.closeAll();
     this.agyRuntime.tailcatForwarder.closeAll();
     await this.agyRuntime.localProxy.stop();
@@ -566,6 +605,8 @@ export class HostServer {
           router: this.router,
           kernel: this.kernel,
           modelOAuth: this.modelOAuth,
+          oauthQuota: this.oauthQuota,
+          providerPlugins: this.providerPlugins,
           hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
           boxManager: this.boxManager,
           scheduler: this.scheduler,

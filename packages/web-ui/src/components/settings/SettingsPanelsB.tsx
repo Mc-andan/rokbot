@@ -1,4 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
+import { RokBotTimePicker } from '@/components/common/RokBotDateTimePickers';
 import {
   Check,
   CheckCircle2,
@@ -127,21 +130,22 @@ export const AutoReviewSettingsPanel: React.FC = () => {
 
         <div className="flex items-center justify-between pt-2 border-t border-[var(--rok-border)]">
           <span className="text-sm font-medium">{bi('本地工具权限', 'Local tool permission', lang)}</span>
-          <select
+          <RokBotSelect
+            size="sm"
             value={hostSettings.localToolPermission ?? 'ask'}
-            onChange={(e) => {
-              const mode = e.target.value as LocalToolPermission;
+            options={[
+              { value: 'ask', label: bi('每次询问', 'Ask', lang) },
+              { value: 'always', label: bi('始终允许', 'Always', lang) },
+              { value: 'never', label: bi('从不允许', 'Never', lang) },
+            ]}
+            onChange={(val) => {
+              const mode = val as LocalToolPermission;
               void getDesktopBridge()?.exec?.setLocalToolPermission?.(mode).catch(() => undefined);
               void updateHostSettings({
                 localToolPermission: mode,
               });
             }}
-            className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
-          >
-            <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
-            <option value="always">{bi('始终允许', 'Always', lang)}</option>
-            <option value="never">{bi('从不允许', 'Never', lang)}</option>
-          </select>
+          />
         </div>
       </div>
 
@@ -914,24 +918,18 @@ export const ProactiveSettingsPanel: React.FC = () => {
 
         {defaults.quietHours.enabled && (
           <div className="flex items-center gap-2 text-xs">
-            <input
-              type="time"
-              aria-label={bi('开始时间', 'Start time', lang)}
+            <RokBotTimePicker
               value={defaults.quietHours.start}
-              onChange={(e) =>
-                void patchDefaults({ quietHours: { ...defaults.quietHours, start: e.target.value } })
+              onChange={(val) =>
+                void patchDefaults({ quietHours: { ...defaults.quietHours, start: val } })
               }
-              className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-mono outline-none"
             />
             <span className="text-[var(--rok-text-muted)]">—</span>
-            <input
-              type="time"
-              aria-label={bi('结束时间', 'End time', lang)}
+            <RokBotTimePicker
               value={defaults.quietHours.end}
-              onChange={(e) =>
-                void patchDefaults({ quietHours: { ...defaults.quietHours, end: e.target.value } })
+              onChange={(val) =>
+                void patchDefaults({ quietHours: { ...defaults.quietHours, end: val } })
               }
-              className="h-8 px-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-mono outline-none"
             />
           </div>
         )}
@@ -1105,7 +1103,10 @@ export const ComputersSettingsPanel: React.FC = () => {
     }
   }, []);
 
-  const primaryHost = computers.find((c) => c.connected)?.hostname || (typeof window !== 'undefined' ? window.location.hostname : 'localhost');
+  const primaryHost =
+    computers.find((c) => c.connected)?.hostname ||
+    computers.find((c) => c.connected)?.label ||
+    (typeof window !== 'undefined' ? window.location.hostname : 'localhost');
 
   return (
     <div data-testid="settings-panel-computers" className="space-y-5">
@@ -1152,11 +1153,17 @@ export const ComputersSettingsPanel: React.FC = () => {
                 )}
               </div>
             </div>
-            <select
-              data-testid="computers-local-tool-perm-select"
+            <RokBotSelect
+              size="pill"
+              testId="computers-local-tool-perm-select"
               value={hostSettings.localToolPermission ?? 'ask'}
-              onChange={(e) => {
-                const mode = e.target.value as LocalToolPermission;
+              options={[
+                { value: 'ask', label: bi('每次询问', 'Ask', lang) },
+                { value: 'always', label: bi('始终允许', 'Always', lang) },
+                { value: 'never', label: bi('从不允许', 'Never', lang) },
+              ]}
+              onChange={(val) => {
+                const mode = val as LocalToolPermission;
                 void getDesktopBridge()?.exec?.setLocalToolPermission?.(mode).catch(() => undefined);
                 void updateHostSettings({
                   localToolPermission: mode,
@@ -1164,12 +1171,8 @@ export const ComputersSettingsPanel: React.FC = () => {
                   .then(() => pushToast(bi('本地工具权限已更新', 'Local tool permission updated', lang), 'success'))
                   .catch(() => undefined);
               }}
-              className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12.5px] font-medium outline-none shrink-0 cursor-pointer"
-            >
-              <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
-              <option value="always">{bi('始终允许', 'Always', lang)}</option>
-              <option value="never">{bi('从不允许', 'Never', lang)}</option>
-            </select>
+              className="h-8 px-3 bg-[var(--rok-bg-card)] shrink-0"
+            />
           </div>
 
           <div className="px-4 py-3 flex items-center justify-between gap-3">
@@ -1244,7 +1247,7 @@ export const ComputersSettingsPanel: React.FC = () => {
                                 boxd
                               </span>
                             )}
-                            {c.cuaReady ? (
+                            {c.cuaReady || (c.connected && c.capabilities?.includes('gui')) ? (
                               <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
                                 {bi('CUA 就绪', 'CUA Ready', lang)}
                               </span>
@@ -1654,11 +1657,10 @@ export const MigrateSettingsPanel: React.FC = () => {
                               ] as const
                             ).map(([k, zh, en]) => (
                               <label key={k} className="inline-flex items-center gap-1.5 cursor-pointer">
-                                <input
-                                  type="checkbox"
+                                <RokBotCheckbox
                                   checked={importOpts[k]}
-                                  onChange={(e) =>
-                                    setImportOpts((prev) => ({ ...prev, [k]: e.target.checked }))
+                                  onChange={(checked) =>
+                                    setImportOpts((prev) => ({ ...prev, [k]: checked }))
                                   }
                                 />
                                 <span>{bi(zh, en, lang)}</span>
@@ -2153,11 +2155,17 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const [upstreamBaseUrl, setUpstreamBaseUrl] = useState('https://updates.rokbot.cosfoc.com');
   const [androidFeedOverride, setAndroidFeedOverride] = useState('');
   const [intervalMin, setIntervalMin] = useState('30');
+  const [adminOverview, setAdminOverview] = useState<Awaited<ReturnType<typeof api.getUpdatesOverview>> | null>(null);
+  const [hostUpdating, setHostUpdating] = useState(false);
+  const [hostUpdatingNotice, setHostUpdatingNotice] = useState<string | null>(null);
+  const [remoteWebUpdating, setRemoteWebUpdating] = useState(false);
+  const [remoteComputerBusyId, setRemoteComputerBusyId] = useState<string | null>(null);
 
   const loadHostUpdatesConfig = async () => {
     if (isMember) {
       setHostCfg(null);
       setHostStatus(null);
+      setAdminOverview(null);
       setCanEditHostCfg(false);
       setHostCfgLoading(false);
       return;
@@ -2171,10 +2179,101 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       setUpstreamBaseUrl(res.config.upstreamBaseUrl);
       setAndroidFeedOverride(res.config.platformUrls?.android ?? '');
       setIntervalMin(String(res.config.autoCheckIntervalMinutes ?? 30));
+      if (res.canEdit) {
+        try {
+          const ov = await api.getUpdatesOverview();
+          setAdminOverview(ov);
+        } catch {
+          setAdminOverview(null);
+        }
+      }
     } catch {
       // Older host may not support /local/updates/config
     } finally {
       setHostCfgLoading(false);
+    }
+  };
+
+  const refreshAdminOverview = async () => {
+    if (isMember) return;
+    try {
+      const ov = await api.getUpdatesOverview({ refresh: true });
+      setAdminOverview(ov);
+      setHostStatus(ov.status);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    }
+  };
+
+  const triggerSeamlessHostUpdate = async () => {
+    if (hostUpdating) return;
+    setHostUpdating(true);
+    setHostUpdatingNotice(bi('正在下载并无感更新 Host 服务…', 'Downloading & applying seamless Host update…', lang));
+    try {
+      const res = await api.applyHostUpdate();
+      setHostUpdatingNotice(
+        bi(
+          `Host 已更新至 v${res.version}，正在无感重启恢复连接…`,
+          `Host updated to v${res.version}, restarting seamlessly…`,
+          lang,
+        ),
+      );
+      // Poll until Host is back online
+      const started = Date.now();
+      while (Date.now() - started < 30_000) {
+        await new Promise((r) => setTimeout(r, 1200));
+        try {
+          const st = await api.getHostStatus();
+          if (st?.hostVersion) {
+            useSessionStore.setState({ hostVersion: st.hostVersion });
+            setHostUpdatingNotice(null);
+            pushToast(bi(`Host 无感更新完成：v${res.version}`, `Host updated seamlessly: v${res.version}`, lang), 'success');
+            await loadHostUpdatesConfig();
+            break;
+          }
+        } catch {
+          // still restarting
+        }
+      }
+    } catch (err) {
+      setHostUpdatingNotice(null);
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setHostUpdating(false);
+    }
+  };
+
+  const triggerRemoteWebUpdate = async () => {
+    if (remoteWebUpdating) return;
+    setRemoteWebUpdating(true);
+    try {
+      const res = await api.applyWebUpdate();
+      pushToast(bi(`Web UI 已热更新至 v${res.version}`, `Web UI updated to v${res.version}`, lang), 'success');
+      if (!bridge) {
+        window.location.reload();
+      } else {
+        await loadHostUpdatesConfig();
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setRemoteWebUpdating(false);
+    }
+  };
+
+  const triggerRemoteComputerUpdate = async (computerId: string, targetVersion?: string | null) => {
+    setRemoteComputerBusyId(computerId);
+    try {
+      await api.applyComputerUpdate(computerId, {
+        ...(targetVersion ? { targetVersion } : {}),
+        autoRestart: true,
+      });
+      pushToast(bi('已下发桌面端更新并自动重启指令', 'Remote desktop update & auto-restart queued', lang), 'success');
+      await loadHostUpdatesConfig();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setRemoteComputerBusyId(null);
     }
   };
 
@@ -2654,20 +2753,22 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--rok-text-primary)]">{bi('更新频道', 'Release Channel', lang)}</span>
-              <select
-                data-testid="settings-updater-channel-select"
+              <RokBotSelect
+                size="pill"
+                testId="settings-updater-channel-select"
                 value={updatePrefs.track}
-                onChange={(e) => {
-                  const track = e.target.value as DesktopUpdateTrack;
+                options={[
+                  { value: 'update', label: 'Update' },
+                  { value: 'stable', label: 'Stable' },
+                  { value: 'beta', label: 'Beta' },
+                ]}
+                onChange={(val) => {
+                  const track = val as DesktopUpdateTrack;
                   setUpdatePrefs((p) => ({ ...p, track }));
                   void (bridge.updater?.setChannel(track) ?? bridge.app.setUpdatePreferences?.({ track }));
                 }}
-                className="h-7 px-2.5 rounded-lg border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] outline-none"
-              >
-                <option value="update">Update</option>
-                <option value="stable">Stable</option>
-                <option value="beta">Beta</option>
-              </select>
+                className="rounded-lg"
+              />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-[var(--rok-text-primary)]">{bi('空闲时自动更新', 'Auto-check & update when idle', lang)}</span>
@@ -2736,6 +2837,135 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           }
         />
       </div>
+
+      {!isMember && canEditHostCfg && adminOverview && (
+        <div
+          data-testid="admin-remote-update-center"
+          className="p-5 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4 text-xs"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-[14px] font-semibold text-[var(--rok-text-primary)]">
+                {bi('管理员远程更新中心', 'Admin Remote Update Center', lang)}
+              </div>
+              <p className="text-[var(--rok-text-muted)] mt-0.5">
+                {bi(
+                  '可在任意端无感更新 Host 服务端、热更新 Web UI，或远程更新已连接的桌面端并自动重启。',
+                  'Seamlessly update Host, hot-update Web UI, or remotely update and restart connected desktop clients.',
+                  lang,
+                )}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-updates-refresh-btn"
+              onClick={() => void refreshAdminOverview()}
+              className="h-7 px-3 rounded-full border border-[var(--rok-border)] hover:bg-[var(--rok-bg-surface-2)] text-[11px] font-medium shrink-0 cursor-pointer"
+            >
+              {bi('刷新', 'Refresh', lang)}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="p-3.5 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--rok-text-primary)]">
+                  {bi('Host 服务端', 'Host Server', lang)}
+                </div>
+                <div className="text-[11px] font-mono text-[var(--rok-text-muted)] mt-0.5">
+                  v{adminOverview.host.currentVersion}
+                  {adminOverview.host.latestVersion ? ` → v${adminOverview.host.latestVersion}` : ''}
+                </div>
+                {hostUpdatingNotice && (
+                  <div className="text-[11px] text-[var(--rok-text-secondary)] mt-1">{hostUpdatingNotice}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="admin-apply-host-update-btn"
+                disabled={hostUpdating || !adminOverview.host.latestVersion}
+                onClick={() => void triggerSeamlessHostUpdate()}
+                className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {hostUpdating ? bi('更新中…', 'Updating…', lang) : bi('无感更新 Host', 'Update Host', lang)}
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--rok-text-primary)]">Web UI</div>
+                <div className="text-[11px] font-mono text-[var(--rok-text-muted)] mt-0.5">
+                  v{adminOverview.web.currentVersion}
+                  {adminOverview.web.latestVersion ? ` → v${adminOverview.web.latestVersion}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="admin-apply-web-update-btn"
+                disabled={remoteWebUpdating || !adminOverview.web.latestVersion}
+                onClick={() => void triggerRemoteWebUpdate()}
+                className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {remoteWebUpdating ? bi('更新中…', 'Updating…', lang) : bi('热更新 Web UI', 'Update Web UI', lang)}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-medium text-[var(--rok-text-secondary)]">
+              {bi('已安装桌面端设备', 'Connected Desktop Clients', lang)} ({adminOverview.computers.length})
+            </div>
+            {adminOverview.computers.length === 0 ? (
+              <div className="p-3 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-muted)]">
+                {bi('暂无已注册的桌面端电脑', 'No registered desktop computers yet', lang)}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {adminOverview.computers.map((pc) => (
+                  <div
+                    key={pc.id}
+                    data-testid={`admin-computer-update-row-${pc.id}`}
+                    className="p-3 rounded-xl bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${pc.online ? 'bg-emerald-500' : 'bg-[var(--rok-text-muted)] opacity-40'}`}
+                        />
+                        <span className="font-semibold text-[var(--rok-text-primary)] truncate">{pc.label}</span>
+                        <span className="text-[10.5px] uppercase text-[var(--rok-text-muted)] shrink-0">
+                          {pc.normalizedPlatform}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-[var(--rok-text-muted)]">
+                        {pc.appVersion ? `v${pc.appVersion}` : bi('未知版本', 'Unknown', lang)}
+                        {pc.latestVersion ? ` → v${pc.latestVersion}` : ''}
+                        {pc.updateState && pc.updateState !== 'idle' && pc.updateState !== 'up_to_date'
+                          ? ` · ${pc.updateState}${pc.updateProgress > 0 ? ` ${pc.updateProgress}%` : ''}`
+                          : ''}
+                      </div>
+                      {pc.updateError && (
+                        <div className="text-[10.5px] text-[var(--rok-danger)] truncate">{pc.updateError}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`admin-apply-computer-update-${pc.id}`}
+                      disabled={remoteComputerBusyId === pc.id}
+                      onClick={() => void triggerRemoteComputerUpdate(pc.id, pc.latestVersion)}
+                      className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface)] text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {remoteComputerBusyId === pc.id
+                        ? bi('下发中…', 'Sending…', lang)
+                        : bi('更新并重启', 'Update & Restart', lang)}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {!isMember && !hostCfgLoading && hostCfg && (
       <div
@@ -2864,19 +3094,20 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium">{bi('发布频道', 'Channel', lang)}</span>
-                    <select
-                      data-testid="host-updates-track-select"
+                    <RokBotSelect
+                      size="sm"
+                      testId="host-updates-track-select"
                       value={hostCfg.track}
-                      onChange={(e) =>
+                      options={[
+                        { value: 'stable', label: 'Stable' },
+                        { value: 'beta', label: 'Beta' },
+                      ]}
+                      onChange={(val) =>
                         setHostCfg((prev) =>
-                          prev ? { ...prev, track: e.target.value === 'beta' ? 'beta' : 'stable' } : prev,
+                          prev ? { ...prev, track: val === 'beta' ? 'beta' : 'stable' } : prev,
                         )
                       }
-                      className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] outline-none"
-                    >
-                      <option value="stable">Stable</option>
-                      <option value="beta">Beta</option>
-                    </select>
+                    />
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium">{bi('轮询间隔 (分钟)', 'Poll Interval (min)', lang)}</span>

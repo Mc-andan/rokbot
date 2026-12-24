@@ -214,6 +214,26 @@ struct VoiceCallView: View {
         return .quiet
     }
 
+    private var voiceCallLivingState: BotLivingState {
+        switch callPhase {
+        case .connecting, .reconnecting:
+            return .spawning
+        case .failed, .ending:
+            return .idle
+        case .live:
+            switch callActivity {
+            case .agentSpeaking:
+                return .streaming
+            case .agentThinking:
+                return .thinking
+            case .callerSpeaking:
+                return .waiting
+            case .quiet:
+                return .idle
+            }
+        }
+    }
+
     private var mergedVoices: [(id: String, name: String, language: String?)] {
         var seen = Set<String>()
         var items: [(id: String, name: String, language: String?)] = []
@@ -295,7 +315,8 @@ struct VoiceCallView: View {
                     await engine.startCall(
                         agentId: agentId,
                         voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                        speed: selectedSpeed
+                        speed: selectedSpeed,
+                        preserveTurns: true
                     )
                 }
             }
@@ -688,6 +709,7 @@ struct VoiceCallView: View {
                         engine: engine,
                         phase: callPhase,
                         activity: callActivity,
+                        livingState: voiceCallLivingState,
                         accentColor: accentColor,
                         palette: p
                     )
@@ -708,13 +730,15 @@ struct VoiceCallView: View {
                             .monospacedDigit()
                             .foregroundStyle(inkPrimary)
 
-                        Text("·")
-                            .foregroundStyle(inkSecondary.opacity(0.6))
+                        if !stateSubtitle.isEmpty {
+                            Text("·")
+                                .foregroundStyle(inkSecondary.opacity(0.6))
 
-                        Text(stateSubtitle)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(callPhase == .failed ? p.danger : inkSecondary)
-                            .lineLimit(1)
+                            Text(stateSubtitle)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(callPhase == .failed ? p.danger : inkSecondary)
+                                .lineLimit(1)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
@@ -929,7 +953,7 @@ struct VoiceCallView: View {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(isUser ? L10n.t("你", "You") : (agent?.name ?? "Bot"))
                                         .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(isUser ? Color(rokHex: "#3B82F6") : accentColor)
+                                        .foregroundStyle(isUser ? p.textSecondary : accentColor)
                                         .padding(.top, 1)
                                     Text(turn.text)
                                         .font(.system(size: 13.5))
@@ -939,7 +963,7 @@ struct VoiceCallView: View {
                                 .id("cap-\(idx)")
                             }
 
-                            if !engine.botTranscript.isEmpty && engine.state == .botSpeaking {
+                            if !engine.botTranscript.isEmpty && !engine.hasRecordedCurrentBotTranscript {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(agent?.name ?? "Bot")
                                         .font(.system(size: 11.5, weight: .bold))
@@ -986,24 +1010,21 @@ struct VoiceCallView: View {
                 .onSubmit { sendCurrentTextTurn() }
 
                 Button {
+                    guard !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     RokBotHaptics.tick()
-                    if !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        sendCurrentTextTurn()
-                    } else if engine.isReadyForTurns {
-                        isThinkingAfterTurn = true
-                        engine.sendVoiceTextTurn(L10n.t("你好，请简要汇报当前工作进度", "Hi, give me a brief status update"))
-                    }
+                    sendCurrentTextTurn()
                 } label: {
-                    Image(systemName: liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "waveform.and.mic" : "arrow.up")
+                    let hasReplyText = !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Image(systemName: "arrow.up")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(onAccentColor)
+                        .foregroundStyle(hasReplyText ? onAccentColor : textPrimary.opacity(0.4))
                         .frame(width: 36, height: 36)
-                        .background(engine.isReadyForTurns ? accentColor : strokeColor)
+                        .background(engine.isReadyForTurns && hasReplyText ? accentColor : strokeColor)
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!engine.isReadyForTurns)
-                .accessibilityLabel(L10n.t("发送语音消息", "Send in-call reply"))
+                .disabled(!engine.isReadyForTurns || liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(L10n.t("发送消息", "Send in-call reply"))
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -1213,22 +1234,14 @@ struct VoiceCallView: View {
         case .failed:
             return L10n.t("连接异常", "Connection error")
         case .live:
-            switch callActivity {
-            case .agentSpeaking:
-                return L10n.t("正在回复…", "Speaking…")
-            case .agentThinking:
-                return L10n.t("正在思考…", "Thinking…")
-            case .callerSpeaking:
-                return L10n.t("正在倾听…", "Listening…")
-            case .quiet:
-                if engine.isMuted {
-                    return L10n.t("已静音", "Muted")
-                }
-                if isSimulator {
-                    return L10n.t("文本语音", "Text voice")
-                }
-                return L10n.t("通话中", "Live")
+            if engine.isMuted {
+                return L10n.t("已静音", "Muted")
             }
+            if isSimulator {
+                return L10n.t("文本语音", "Text voice")
+            }
+            // Do not display "正在识别与思考" / "正在思考" / "正在回复" text — rely on the top Bot living shape.
+            return ""
         }
     }
 
@@ -1399,6 +1412,7 @@ private struct VoiceCallFluidOrbStage: View {
     let engine: VoiceCallEngine
     let phase: VoiceCallPhase
     let activity: VoiceCallActivity
+    var livingState: BotLivingState = .idle
     let accentColor: Color
     let palette: RokBotPalette
 
@@ -1433,7 +1447,8 @@ private struct VoiceCallFluidOrbStage: View {
                         size: 116,
                         showRunningDot: false,
                         globalStyle: session.globalAvatarStyle,
-                        http: session.http
+                        http: session.http,
+                        livingState: livingState
                     )
                 } else {
                     RokBotLivingAvatar(
@@ -1569,25 +1584,13 @@ struct HiddenCallButton: View {
     }
 
     var body: some View {
-        let p = RokBotPalette.forScheme(scheme)
-        let green = Color(rokHex: "#10B981")
+        let green = Color(rokHex: "#16A34A")
 
         Button {
             RokBotHaptics.tick()
             onTap()
         } label: {
-            HStack(spacing: compact ? 5 : 6) {
-                ZStack {
-                    Circle()
-                        .fill(green.opacity(0.28))
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(pulsing ? 1.35 : 0.85)
-                        .opacity(pulsing ? 0.2 : 0.9)
-                    Circle()
-                        .fill(green)
-                        .frame(width: 7.5, height: 7.5)
-                }
-
+            HStack(spacing: compact ? 6 : 7) {
                 if let agent {
                     RokBotLivingAvatar(
                         style: agent.explicitAvatarStyle ?? avatarStyle,
@@ -1595,27 +1598,26 @@ struct HiddenCallButton: View {
                         name: agent.name,
                         shape: agent.avatarShape ?? "blob",
                         accentHex: agent.avatarColor,
-                        size: 18,
+                        size: 20,
                         isActive: true
                     )
                 }
 
                 Image(systemName: "phone.fill")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(green)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
 
                 Text(formattedDuration)
-                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(p.textPrimary)
+                    .foregroundStyle(.white)
             }
-            .padding(.horizontal, compact ? 10 : 12)
-            .frame(height: 36)
-            .background(green.opacity(scheme == .dark ? 0.18 : 0.12))
-            .background(.ultraThinMaterial)
+            .padding(.horizontal, compact ? 12 : 14)
+            .frame(height: compact ? 42 : 46)
+            .background(green)
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(green.opacity(0.45), lineWidth: 1))
-            .shadow(color: green.opacity(0.18), radius: 6, y: 2)
+            .overlay(Capsule().stroke(Color(rokHex: "#4ADE80").opacity(0.65), lineWidth: 1))
+            .shadow(color: green.opacity(0.32), radius: 8, y: 3)
         }
         .buttonStyle(RokBotTactileButtonStyle())
         .accessibilityLabel(L10n.t("返回语音通话 \(formattedDuration)", "Return to voice call \(formattedDuration)"))

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   AlertOctagon,
   Camera,
@@ -708,15 +709,17 @@ export const ConnectorsModal: React.FC = () => {
                       placeholder={bi('名称，如 Internal Docs', 'Name', lang)}
                       className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
                     />
-                    <select
-                      data-testid="custom-mcp-kind-select"
+                    <RokBotSelect
+                      size="sm"
+                      testId="custom-mcp-kind-select"
                       value={customKind}
-                      onChange={(e) => setCustomKind(e.target.value as 'mcp-http' | 'mcp-stdio')}
-                      className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-                    >
-                      <option value="mcp-http">HTTP / SSE MCP</option>
-                      <option value="mcp-stdio">Local Stdio MCP</option>
-                    </select>
+                      options={[
+                        { value: 'mcp-http', label: 'HTTP / SSE MCP' },
+                        { value: 'mcp-stdio', label: 'Local Stdio MCP' },
+                      ]}
+                      onChange={(val) => setCustomKind(val as 'mcp-http' | 'mcp-stdio')}
+                      className="h-9"
+                    />
                   </div>
                   {customKind === 'mcp-http' ? (
                     <input
@@ -939,21 +942,21 @@ export const ConnectorsModal: React.FC = () => {
                   >
                     {bi('目标显示器', 'Target Display', lang)} ({cuaStatus!.displays.length})
                   </label>
-                  <select
+                  <RokBotSelect
                     id="cua-display-select"
-                    data-testid="cua-display-select"
+                    size="sm"
+                    testId="cua-display-select"
                     value={selectedDisplayId}
-                    onChange={(e) => setSelectedDisplayId(e.target.value)}
-                    className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs outline-none max-w-[260px]"
-                  >
-                    <option value="">{bi('默认主显示器', 'Primary display (auto)', lang)}</option>
-                    {cuaStatus!.displays.map((d, idx) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name || `${bi('显示器', 'Display', lang)} ${idx + 1}`} · {d.width}×{d.height}
-                        {d.isPrimary ? ` (${bi('主屏', 'Primary', lang)})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: '', label: bi('默认主显示器', 'Primary display (auto)', lang) },
+                      ...cuaStatus!.displays.map((d, idx) => ({
+                        value: d.id,
+                        label: `${d.name || `${bi('显示器', 'Display', lang)} ${idx + 1}`} · ${d.width}×${d.height}${d.isPrimary ? ` (${bi('主屏', 'Primary', lang)})` : ''}`,
+                      })),
+                    ]}
+                    onChange={(val) => setSelectedDisplayId(val)}
+                    className="max-w-[260px]"
+                  />
                 </div>
               )}
 
@@ -1294,36 +1297,33 @@ export const ConnectorsModal: React.FC = () => {
                 <span className="text-sm font-semibold">
                   {bi('选择 Bot 配置工具权限策略', 'Select Bot tool permissions', lang)}
                 </span>
-                <select
+                <RokBotSelect
+                  size="sm"
                   value={permAgentId}
-                  onChange={(e) => setPermAgentId(e.target.value)}
-                  className="h-9 px-3 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-sm outline-none"
-                >
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
+                  options={agents.map((a) => ({ value: a.id, label: a.name }))}
+                  onChange={(val) => setPermAgentId(val)}
+                  className="h-9"
+                />
               </div>
 
               {botPerms && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between py-2 border-b border-[var(--rok-border-subtle)]">
                     <span className="text-sm font-medium">{bi('默认策略', 'Default policy', lang)}</span>
-                    <select
+                    <RokBotSelect
+                      size="sm"
                       value={botPerms.defaultLevel}
-                      onChange={(e) => {
-                        const lvl = e.target.value as ToolPermissionLevel;
+                      options={[
+                        { value: 'allow', label: bi('自动允许', 'Allow', lang) },
+                        { value: 'ask', label: bi('每次询问', 'Ask', lang) },
+                        { value: 'deny', label: bi('禁止调用', 'Deny', lang) },
+                      ]}
+                      onChange={(val) => {
+                        const lvl = val as ToolPermissionLevel;
                         setBotPerms({ ...botPerms, defaultLevel: lvl });
                         void api.updateBotToolPermissions(permAgentId, { defaultLevel: lvl });
                       }}
-                      className="h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-xs"
-                    >
-                      <option value="allow">{bi('自动允许', 'Allow', lang)}</option>
-                      <option value="ask">{bi('每次询问', 'Ask', lang)}</option>
-                      <option value="deny">{bi('禁止调用', 'Deny', lang)}</option>
-                    </select>
+                    />
                   </div>
 
                   {['cua-driver', ...installed.map((c) => c.id)].map((cid) => {

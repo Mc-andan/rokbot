@@ -78,6 +78,12 @@ import { detectSetupWizardMode, runDesktopSetupWizard } from './setup-wizard.js'
 import { buildTrayStateSignature, StreamEventCoalescer } from './stream-coalescer.js';
 import { getTailcatBinaryName, TailcatManager } from './tailcat.js';
 import { ToastWindowManager } from './toast-window.js';
+import {
+  buildVncFallbackStyleInjectionCode,
+  buildVncSubframeInjectionCode,
+  isVncViewerFrameUrl,
+  loadVncEmbedBridgeAssets,
+} from './vnc-bridge.js';
 import { normalizeDesktopLang, type DesktopLang } from './i18n.js';
 import {
   buildDockMenuTemplate,
@@ -2596,22 +2602,19 @@ async function main(): Promise<void> {
     },
   );
 
-  // Idempotently suppress scrollbars inside embedded noVNC iframes.
+  // Inject RokBot's VNC embed bridge and hide stock noVNC chrome inside trusted Host /vnc/ viewer subframes.
   mainWindow.webContents.on('did-frame-finish-load', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const frames = mainWindow.webContents.mainFrame?.framesInSubtree ?? [];
     for (const frame of frames) {
       if (frame === mainWindow.webContents.mainFrame) continue;
-      if (!frame.url || !frame.url.includes('/vnc/')) continue;
-      void frame
-        .executeJavaScript(`(() => {
-          if (document.getElementById('rokbot-vnc-noscroll')) return;
-          const s = document.createElement('style');
-          s.id = 'rokbot-vnc-noscroll';
-          s.textContent = 'html,body,#noVNC_container,#noVNC_screen{overflow:hidden!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;}';
-          (document.head || document.documentElement)?.appendChild(s);
-        })()`)
-        .catch(() => undefined);
+      if (!isVncViewerFrameUrl(frame.url)) continue;
+      if (!hostBridge.getVncRequestAuthHeaders(frame.url)) continue;
+      const bridgeAssets = loadVncEmbedBridgeAssets();
+      const code = bridgeAssets
+        ? buildVncSubframeInjectionCode(bridgeAssets)
+        : buildVncFallbackStyleInjectionCode();
+      void frame.executeJavaScript(code).catch(() => undefined);
     }
   });
 

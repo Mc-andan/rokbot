@@ -178,6 +178,22 @@ async function run() {
     }),
   ]);
 
+  // Bundle Android's canonical VNC embed bridge HTML so Electron subframes
+  // get full noVNC chrome hiding + live setViewOnly/clipboard/focus control on Legacy Host.
+  const vncBridgeSrc = path.resolve(
+    root,
+    '..',
+    'android-native',
+    'app',
+    'src',
+    'main',
+    'assets',
+    'vnc_embed_bridge.html',
+  );
+  const vncBridgeDst = path.join(distDir, 'main', 'vnc_embed_bridge.html');
+  await fs.copyFile(vncBridgeSrc, vncBridgeDst);
+  console.log('Copied vnc_embed_bridge.html -> desktop-app/dist/main/vnc_embed_bridge.html');
+
   // Copy logos and notification sounds from @rokbot/design-tokens into desktop-app/assets.
   const tokensAssets = path.resolve(root, '..', 'packages', 'design-tokens', 'assets');
   const localAssets = path.join(root, 'assets');

@@ -227,6 +227,10 @@ export const CloudComputerModal: React.FC = () => {
   const ignoreRevisionCountRef = useRef(0);
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bridgeReadyRef = useRef(false);
+  const pointerModeRef = useRef<VncPointerMode>(pointerMode);
+  pointerModeRef.current = pointerMode;
+  const viewOnlyResyncCountRef = useRef(0);
 
   const [isMacDesktop, setIsMacDesktop] = useState(() => isMacDesktopFrameless());
   useEffect(() => {
@@ -377,6 +381,8 @@ export const CloudComputerModal: React.FC = () => {
     initialPointerModeRef.current = nextPtr;
     setPointerMode(nextPtr);
     setStickyModifiers({ ctrl: false, alt: false, meta: false });
+    bridgeReadyRef.current = false;
+    viewOnlyResyncCountRef.current = 0;
     setBox(null);
     setResolvedBaseUrl('');
     void loadStatus(true);
@@ -449,6 +455,11 @@ export const CloudComputerModal: React.FC = () => {
     });
   }, [resolvedBaseUrl, reloadNonce]);
 
+  useEffect(() => {
+    bridgeReadyRef.current = false;
+    viewOnlyResyncCountRef.current = 0;
+  }, [stageVncSrc]);
+
   // Listen to rokbotVnc postMessage updates from embedded noVNC iframe
   useEffect(() => {
     if (!computerModal) return;
@@ -462,6 +473,18 @@ export const CloudComputerModal: React.FC = () => {
       }
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object' || data.rokbotVnc !== 1) return;
+
+      const wasBridgeReady = bridgeReadyRef.current;
+      if (!wasBridgeReady) {
+        bridgeReadyRef.current = true;
+        const wantInteractive = interactiveRef.current;
+        postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !wantInteractive });
+        postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: 'scale' });
+        postVncCmd({ rokbotVncCmd: 'setPointerMode', mode: pointerModeRef.current });
+        if (wantInteractive) {
+          focusRemoteCanvas();
+        }
+      }
 
       if (data.event === 'watchClick') {
         triggerWatchHalo();
@@ -493,8 +516,16 @@ export const CloudComputerModal: React.FC = () => {
       }
 
       if (typeof data.viewOnly === 'boolean' && data.connected === true) {
-        interactiveRef.current = !data.viewOnly;
-        setInteractive(!data.viewOnly);
+        const expectedViewOnly = !interactiveRef.current;
+        if (data.viewOnly === expectedViewOnly) {
+          viewOnlyResyncCountRef.current = 0;
+        } else if (viewOnlyResyncCountRef.current < 3) {
+          viewOnlyResyncCountRef.current += 1;
+          postVncCmd({ rokbotVncCmd: 'setViewOnly', value: expectedViewOnly });
+          if (interactiveRef.current) {
+            focusRemoteCanvas();
+          }
+        }
       }
 
       if (typeof data.zoom === 'number' && Number.isFinite(data.zoom)) {
@@ -546,7 +577,7 @@ export const CloudComputerModal: React.FC = () => {
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [computerModal, triggerWatchHalo, pushToast, lang]);
+  }, [computerModal, triggerWatchHalo, pushToast, lang, focusRemoteCanvas, postVncCmd]);
 
   // Always-on automatic bidirectional clipboard sync on connect, focus, visibility, pointer, and paste
   useEffect(() => {
@@ -662,15 +693,20 @@ export const CloudComputerModal: React.FC = () => {
   const handleTakeControl = () => {
     clearWatchHintTimer();
     setWatchHintActive(false);
+    viewOnlyResyncCountRef.current = 0;
     interactiveRef.current = true;
     setInteractive(true);
     initialViewOnlyRef.current = false;
     postVncCmd({ rokbotVncCmd: 'setViewOnly', value: false });
     void syncLocalClipboardToRemote();
     focusRemoteCanvas();
+    if (!bridgeReadyRef.current) {
+      setReloadNonce((n) => n + 1);
+    }
   };
 
   const handleStopControl = () => {
+    viewOnlyResyncCountRef.current = 0;
     interactiveRef.current = false;
     setInteractive(false);
     initialViewOnlyRef.current = true;
@@ -679,6 +715,9 @@ export const CloudComputerModal: React.FC = () => {
     setKeysOpen(false);
     setStickyModifiers({ ctrl: false, alt: false, meta: false });
     postVncCmd({ rokbotVncCmd: 'setViewOnly', value: true });
+    if (!bridgeReadyRef.current) {
+      setReloadNonce((n) => n + 1);
+    }
   };
 
   const handleHandBack = async () => {

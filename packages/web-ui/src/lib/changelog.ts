@@ -18,6 +18,30 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.20',
+    date: '2026-12-24',
+    highlightsZh: [
+      '修复桌面端与网页端连接旧版 Host 打开云电脑时无法操作（表现为类似透明遮罩层拦截点击/键盘）的问题：桌面端内嵌注入 VNC 控制桥接并隐藏原生侧栏按钮，网页端无桥接时切换控制权自动切换交互会话。',
+      '优化桌面端自动聚焦体验：新建 Bot、点击 Bot 名称编辑及主要弹窗打开时自动聚焦输入框。',
+    ],
+    highlightsEn: [
+      'Fixed uncontrollable Cloud Computer sessions on Desktop and Web against Legacy Host (appearing like an invisible overlay blocking clicks/keyboard): Desktop now injects the VNC control bridge and hides stock noVNC chrome, and Web automatically reloads into an interactive session when unbridged.',
+      'Improved Desktop auto-focus UX across New Bot, inline Bot name editing, and primary dialogs.',
+    ],
+    items: [
+      {
+        zh: '修复桌面端与网页端连接旧版 Host 打开云电脑时无法操作（表现为类似透明遮罩层拦截点击/键盘）的问题：桌面端内嵌注入 VNC 控制桥接并隐藏原生侧栏按钮，网页端无桥接时切换控制权自动切换交互会话。',
+        en: 'Fixed uncontrollable Cloud Computer sessions on Desktop and Web against Legacy Host (appearing like an invisible overlay blocking clicks/keyboard): Desktop now injects the VNC control bridge and hides stock noVNC chrome, and Web automatically reloads into an interactive session when unbridged.',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '优化桌面端自动聚焦体验：新建 Bot、点击 Bot 名称编辑及主要弹窗打开时自动聚焦输入框。',
+        en: 'Improved Desktop auto-focus UX across New Bot, inline Bot name editing, and primary dialogs.',
+        platforms: ['desktop'],
+      },
+    ],
+  },
+  {
     version: '0.1.19',
     date: '2026-12-24',
     highlightsZh: [

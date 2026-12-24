@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class TailcatLongBackgroundTest {
@@ -53,6 +54,25 @@ public class TailcatLongBackgroundTest {
 
         assertEquals(1, recoveredCount.get());
         assertTrue(TailcatReconnectStateMachine.backoffDelayMs(0) <= 500L);
+    }
+
+    @Test
+    public void consumeBackgroundElapsedMs_clearsTimestampSoRetriesDoNotLoopKill() {
+        AtomicLong bgAt = new AtomicLong(10_000L);
+        long first = TailcatManager.consumeBackgroundElapsedMs(bgAt, 45_000L);
+        long second = TailcatManager.consumeBackgroundElapsedMs(bgAt, 50_000L);
+        assertEquals(35_000L, first);
+        assertEquals(0L, second);
+        assertEquals(0L, bgAt.get());
+    }
+
+    @Test
+    public void shouldBypassFreshTunnelGrace_protectsHealthyDialingTunnel() {
+        assertFalse(TailcatManager.shouldBypassFreshTunnelGrace(false, 10_000L, 15_000L, true, ""));
+        assertTrue(TailcatManager.shouldBypassFreshTunnelGrace(true, 10_000L, 15_000L, true, ""));
+        assertTrue(TailcatManager.shouldBypassFreshTunnelGrace(false, 10_000L, 15_000L, false, ""));
+        assertTrue(TailcatManager.shouldBypassFreshTunnelGrace(false, 10_000L, 15_000L, true, "dial failed"));
+        assertTrue(TailcatManager.shouldBypassFreshTunnelGrace(false, 10_000L, 22_000L, true, ""));
     }
 
     private static void drainImmediate(List<Runnable> tasks) {

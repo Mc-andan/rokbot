@@ -270,6 +270,12 @@ public final class AppSessionViewModel {
     public let voiceCall: VoiceCallEngine
 
     public static let longBackgroundThresholdSeconds: TimeInterval = 30
+    public static let socketResetBackgroundThresholdSeconds: TimeInterval = 5
+
+    public static func shouldResetSocketsOnResume(backgroundedAt: Date?, now: Date = Date()) -> Bool {
+        guard let backgroundedAt else { return false }
+        return now.timeIntervalSince(backgroundedAt) >= socketResetBackgroundThresholdSeconds
+    }
 
     private var mainSSE: SSEStreamClient?
     private var notifSSE: SSEStreamClient?
@@ -923,16 +929,24 @@ public final class AppSessionViewModel {
     }
 
     private func scheduleForegroundRefreshRetry(attempt: Int = 0) {
-        guard attempt < 2 else { return }
+        let delays: [UInt64] = [700_000_000, 1_500_000_000, 3_000_000_000, 5_000_000_000]
+        guard attempt < delays.count else { return }
         foregroundRetryTask?.cancel()
-        let delayNs: UInt64 = attempt == 0 ? 800_000_000 : 2_000_000_000
+        let delayNs = delays[attempt]
         let reqEpoch = sessionEpoch
         foregroundRetryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled, self.isForegroundScene, self.isPaired, self.sessionEpoch == reqEpoch else { return }
+            if attempt >= 1 {
+                await self.http.resetConnectionsForForegroundResume()
+                if self.connectionState != .connected {
+                    await self.mainSSE?.resume(resetSession: true)
+                    await self.notifSSE?.resume(resetSession: true)
+                }
+            }
             await self.refreshAll()
-            if self.isSnapshotStale && attempt == 0 {
-                self.scheduleForegroundRefreshRetry(attempt: 1)
+            if self.isSnapshotStale && attempt + 1 < delays.count {
+                self.scheduleForegroundRefreshRetry(attempt: attempt + 1)
             }
         }
     }
@@ -941,19 +955,19 @@ public final class AppSessionViewModel {
         guard isPaired else { return }
         switch phase {
         case .active:
-            let wasLongBg = backgroundedAt.map { Date().timeIntervalSince($0) >= Self.longBackgroundThresholdSeconds } ?? false
+            let shouldResetSockets = Self.shouldResetSocketsOnResume(backgroundedAt: backgroundedAt) || connectionState != .connected
             backgroundedAt = nil
             isForegroundScene = true
             Task { [weak self] in
                 guard let self else { return }
-                if wasLongBg {
+                if shouldResetSockets {
                     await self.http.resetConnectionsForForegroundResume()
                 }
                 async let focusTask: Void = { _ = try? await self.http.setWindowFocused(true) }()
-                async let mainTask: Void = { await self.mainSSE?.resume(resetSession: wasLongBg) }()
+                async let mainTask: Void = { await self.mainSSE?.resume(resetSession: shouldResetSockets) }()
                 async let notifTask: Void = {
                     await self.notifSSE?.setExtraHeaders(["x-rokbot-foreground": "1"], reconnect: false)
-                    await self.notifSSE?.resume(resetSession: wasLongBg)
+                    await self.notifSSE?.resume(resetSession: shouldResetSockets)
                 }()
                 await self.refreshAll()
                 _ = await (focusTask, mainTask, notifTask)
@@ -977,8 +991,9 @@ public final class AppSessionViewModel {
 
     public func reconnectNow() {
         Task {
-            await mainSSE?.reconnectNow()
-            await notifSSE?.reconnectNow()
+            await http.resetConnectionsForForegroundResume()
+            await mainSSE?.resume(resetSession: true)
+            await notifSSE?.resume(resetSession: true)
             await refreshAll()
         }
     }
@@ -1485,6 +1500,9 @@ public final class AppSessionViewModel {
                     self?.connectionState = state
                     if state == .connected {
                         Task { await self?.processOutboxQueue() }
+                        if self?.isSnapshotStale == true {
+                            Task { await self?.refreshAll() }
+                        }
                     }
                 }
             },

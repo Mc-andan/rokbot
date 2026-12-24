@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.ui.theme.AvatarHelpers
 import dev.rokbot.app.ui.theme.LocalReducedMotion
@@ -94,6 +96,7 @@ import dev.rokbot.design.tokens.RokBotType
 import dev.rokbot.design.tokens.glassStroke
 import dev.rokbot.design.tokens.glassSurface
 import dev.rokbot.nativeapp.RokBotAvatarManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val LocalAvatarStyle = staticCompositionLocalOf { BotAvatarStyle.defaultStyle }
@@ -204,8 +207,11 @@ fun AgentAvatar(
     val isActive = showRunningDot || agent.isRunning || agent.isComposingMessage
 
     Box(modifier = modifier.size(size)) {
-        val customAvatarUrl = remember(agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, gatewayUrl) {
+        val customAvatarUrl = remember(agent.id, agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, gatewayUrl) {
             resolveAvatarUrl(agent, gatewayUrl)
+        }
+        val stableCacheKey = remember(agent.id, agent.avatarVersion, customAvatarUrl) {
+            buildStableAvatarCacheKey(agent.id, agent.avatarVersion, customAvatarUrl)
         }
         val isGroupMosaic = agent.isGroup && agent.memberIds.isNotEmpty()
         val members = remember(agent.isGroup, agent.memberIds, allAgents) {
@@ -225,7 +231,8 @@ fun AgentAvatar(
                         members = members,
                         gatewayUrl = gatewayUrl,
                         fallbackStyle = effectiveStyle,
-                        size = size
+                        size = size,
+                        dimmed = dimmed
                     )
                 } else {
                     SingleAvatarCore(
@@ -236,23 +243,23 @@ fun AgentAvatar(
                     )
                 }
                 if (coilModel != null) {
-                    key(customAvatarUrl) {
-                        AsyncImage(
-                            model = coilModel,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(CircleShape)
-                        )
-                    }
+                    RetryableAvatarAsyncImage(
+                        avatarUrl = customAvatarUrl,
+                        coilModel = coilModel,
+                        stableCacheKey = stableCacheKey,
+                        dimmed = dimmed,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
                 }
             } else if (members.size >= 2) {
                 GroupAvatarMosaic(
                     members = members,
                     gatewayUrl = gatewayUrl,
                     fallbackStyle = effectiveStyle,
-                    size = size
+                    size = size,
+                    dimmed = dimmed
                 )
             } else {
                 BotAvatarLeaf(
@@ -261,6 +268,7 @@ fun AgentAvatar(
                     style = effectiveStyle,
                     size = size,
                     isActive = isActive,
+                    dimmed = dimmed,
                     livingState = livingState,
                     pokeTrigger = pokeTrigger
                 )
@@ -358,6 +366,68 @@ fun OverlappingGroupAvatars(
     }
 }
 
+internal fun buildStableAvatarCacheKey(
+    agentId: String,
+    avatarVersion: String?,
+    resolvedUrl: String?
+): String? {
+    if (agentId.isBlank() || resolvedUrl.isNullOrBlank() || resolvedUrl.startsWith("data:")) {
+        return null
+    }
+    val version = avatarVersion?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+    if (version != null) {
+        return "bot_avatar:$agentId:v:$version"
+    }
+    val pathAndQuery = runCatching {
+        val uri = java.net.URI(resolvedUrl)
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        "$path$query"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    return "bot_avatar:$agentId:$pathAndQuery"
+}
+
+@Composable
+private fun RetryableAvatarAsyncImage(
+    avatarUrl: String,
+    coilModel: Any,
+    stableCacheKey: String?,
+    dimmed: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var loadFailed by remember(avatarUrl) { mutableStateOf(false) }
+    var retryEpoch by remember(avatarUrl) { mutableIntStateOf(0) }
+    LaunchedEffect(dimmed, loadFailed, avatarUrl) {
+        if (loadFailed && !dimmed && avatarUrl.isNotBlank()) {
+            delay(300L)
+            loadFailed = false
+            retryEpoch++
+        }
+    }
+    val requestModel = remember(coilModel, stableCacheKey, retryEpoch, context) {
+        if (coilModel is ByteArray || stableCacheKey == null) {
+            coilModel
+        } else {
+            ImageRequest.Builder(context)
+                .data(coilModel)
+                .memoryCacheKey(stableCacheKey)
+                .diskCacheKey(stableCacheKey)
+                .build()
+        }
+    }
+    key(avatarUrl, retryEpoch) {
+        AsyncImage(
+            model = requestModel,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onSuccess = { loadFailed = false },
+            onError = { loadFailed = true },
+            modifier = modifier
+        )
+    }
+}
+
 @Composable
 private fun BotAvatarLeaf(
     agent: AgentSummary,
@@ -365,6 +435,7 @@ private fun BotAvatarLeaf(
     style: BotAvatarStyle,
     size: Dp,
     isActive: Boolean,
+    dimmed: Boolean = false,
     livingState: BotLivingState? = null,
     pokeTrigger: Int = 0
 ) {
@@ -396,6 +467,9 @@ private fun BotAvatarLeaf(
         null
     }
     val coilModel = rememberAvatarCoilModel(avatarUrl)
+    val stableCacheKey = remember(agent.id, agent.avatarVersion, avatarUrl) {
+        buildStableAvatarCacheKey(agent.id, agent.avatarVersion, avatarUrl)
+    }
     val hasRemoteAvatar = !avatarUrl.isNullOrBlank() && coilModel != null
     Box(
         modifier = Modifier
@@ -423,17 +497,16 @@ private fun BotAvatarLeaf(
             pokeTrigger = pokeTrigger,
             modifier = Modifier.fillMaxSize()
         )
-        if (hasRemoteAvatar) {
-            key(avatarUrl) {
-                AsyncImage(
-                    model = coilModel,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                )
-            }
+        if (hasRemoteAvatar && avatarUrl != null && coilModel != null) {
+            RetryableAvatarAsyncImage(
+                avatarUrl = avatarUrl,
+                coilModel = coilModel,
+                stableCacheKey = stableCacheKey,
+                dimmed = dimmed,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+            )
         }
     }
 }
@@ -474,11 +547,12 @@ fun SingleAvatarCore(
         )
         if (!avatarUrl.isNullOrBlank()) {
             val coilModel = rememberAvatarCoilModel(avatarUrl)
-            key(avatarUrl) {
-                AsyncImage(
-                    model = coilModel,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+            if (coilModel != null) {
+                RetryableAvatarAsyncImage(
+                    avatarUrl = avatarUrl,
+                    coilModel = coilModel,
+                    stableCacheKey = null,
+                    dimmed = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -491,7 +565,8 @@ private fun GroupAvatarMosaic(
     members: List<AgentSummary>,
     gatewayUrl: String?,
     fallbackStyle: BotAvatarStyle,
-    size: Dp
+    size: Dp,
+    dimmed: Boolean = false
 ) {
     val colors = RokBotPalette
     val shown = members.take(4)
@@ -518,7 +593,8 @@ private fun GroupAvatarMosaic(
                             avatarUrl = resolveAvatarUrl(m, gatewayUrl),
                             style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
                             size = cellSize,
-                            isActive = false
+                            isActive = false,
+                            dimmed = dimmed
                         )
                     }
                 }
@@ -537,7 +613,8 @@ private fun GroupAvatarMosaic(
                             avatarUrl = resolveAvatarUrl(m, gatewayUrl),
                             style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
                             size = cellSize,
-                            isActive = false
+                            isActive = false,
+                            dimmed = dimmed
                         )
                     }
                 }
@@ -554,7 +631,8 @@ private fun GroupAvatarMosaic(
                             avatarUrl = resolveAvatarUrl(m, gatewayUrl),
                             style = BotAvatarStyle.fromId(m.avatarStyle ?: fallbackStyle.id),
                             size = cellSize,
-                            isActive = false
+                            isActive = false,
+                            dimmed = dimmed
                         )
                     }
                 }
@@ -599,6 +677,18 @@ fun RunningStatusDot(modifier: Modifier = Modifier) {
     }
 }
 
+fun selectEffectiveHttpGatewayUrl(liveGatewayUrl: String?, storedGatewayUrl: String?): String? {
+    val live = liveGatewayUrl?.trim()?.trimEnd('/')
+    if (!live.isNullOrEmpty() && (live.startsWith("http://", ignoreCase = true) || live.startsWith("https://", ignoreCase = true))) {
+        return live
+    }
+    val stored = storedGatewayUrl?.trim()?.trimEnd('/')
+    if (!stored.isNullOrEmpty() && (stored.startsWith("http://", ignoreCase = true) || stored.startsWith("https://", ignoreCase = true))) {
+        return stored
+    }
+    return null
+}
+
 fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
     val dataUrl = agent.avatarDataUrl?.trim()?.takeIf { it.isNotEmpty() }
     if (dataUrl != null) return dataUrl
@@ -606,14 +696,16 @@ fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
     val raw = agent.avatarUrl?.trim()?.takeIf { it.isNotEmpty() }
     if (raw != null) {
         val resolved = when {
-            raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") -> raw
+            raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("https://", ignoreCase = true) ||
+                raw.startsWith("data:", ignoreCase = true) -> raw
             else -> {
-                val base = gatewayUrl?.trimEnd('/') ?: return null
+                val base = selectEffectiveHttpGatewayUrl(gatewayUrl, null) ?: return null
                 val path = if (raw.startsWith("/")) raw else "/$raw"
                 "$base$path"
             }
         }
-        if (version != null && !resolved.startsWith("data:") && !resolved.contains("v=")) {
+        if (version != null && !resolved.startsWith("data:", ignoreCase = true) && !resolved.contains("v=")) {
             val sep = if (resolved.contains("?")) "&" else "?"
             val encodedVer = java.net.URLEncoder.encode(version, "UTF-8").replace("+", "%20")
             return "$resolved${sep}v=$encodedVer"
@@ -621,7 +713,7 @@ fun resolveAvatarUrl(agent: AgentSummary, gatewayUrl: String?): String? {
         return resolved
     }
     if (version != null && agent.id.isNotBlank()) {
-        val base = gatewayUrl?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
+        val base = selectEffectiveHttpGatewayUrl(gatewayUrl, null) ?: return null
         val encodedId = java.net.URLEncoder.encode(agent.id, "UTF-8").replace("+", "%20")
         val encodedVer = java.net.URLEncoder.encode(version, "UTF-8").replace("+", "%20")
         return "$base/avatars/$encodedId?v=$encodedVer"

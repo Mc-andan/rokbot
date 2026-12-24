@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { HostDatabase } from '../storage/db.js';
 import { extractDocumentText, isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError, badRequest, forbidden, notFound } from '../util/http.js';
@@ -131,8 +133,140 @@ export function parseByteRangeHeader(rangeHeader: string | string[] | undefined,
   return { start, end: Math.min(rawEnd, totalSize - 1) };
 }
 
+const execFileAsync = promisify(execFile);
+const THUMB_MIN_ORIGINAL_BYTES = 48 * 1024;
+const THUMB_CACHE_HIGH_WATER_BYTES = 128 * 1024 * 1024;
+const THUMB_CACHE_LOW_WATER_BYTES = 96 * 1024 * 1024;
+const SCALABLE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+let thumbWriteCount = 0;
+let thumbPruning = false;
+
+export function computeFileEtag(absPath: string, size: number, mtimeMs: number): string {
+  return `"${sha256Hex(`${absPath}|${size}|${Math.floor(mtimeMs)}`).slice(0, 20)}"`;
+}
+
+function etagMatchesHeader(ifNoneMatch: string | string[] | undefined, etag: string): boolean {
+  const raw = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch;
+  if (!raw || !raw.trim()) return false;
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => part === '*' || part === etag || part === `W/${etag}` || `W/${part}` === etag);
+}
+
+async function pruneThumbCacheIfNeeded(cacheDir: string): Promise<void> {
+  if (thumbPruning) return;
+  thumbPruning = true;
+  try {
+    const names = await fs.promises.readdir(cacheDir);
+    const entries: Array<{ filePath: string; size: number; mtimeMs: number }> = [];
+    let total = 0;
+    for (const name of names) {
+      if (!name.endsWith('.jpg')) continue;
+      const filePath = path.join(cacheDir, name);
+      try {
+        const st = await fs.promises.stat(filePath);
+        total += st.size;
+        entries.push({ filePath, size: st.size, mtimeMs: st.mtimeMs });
+      } catch {
+        // ignore race
+      }
+    }
+    if (total <= THUMB_CACHE_HIGH_WATER_BYTES) return;
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const item of entries) {
+      if (total <= THUMB_CACHE_LOW_WATER_BYTES) break;
+      await fs.promises.rm(item.filePath, { force: true }).catch(() => undefined);
+      total -= item.size;
+    }
+  } catch {
+    // ignore missing dir
+  } finally {
+    thumbPruning = false;
+  }
+}
+
+export async function resolveScaledImageThumbnail(opts: {
+  absPath: string;
+  size: number;
+  mtimeMs: number;
+  contentType: string;
+  maxWidth: number;
+  quality?: number;
+  cacheDir: string;
+}): Promise<{ absPath: string; size: number; contentType: string; etag: string } | null> {
+  const mime = opts.contentType.split(';')[0]!.trim().toLowerCase();
+  if (!SCALABLE_IMAGE_MIMES.has(mime)) return null;
+  if (opts.size <= THUMB_MIN_ORIGINAL_BYTES) return null;
+
+  const clampedWidth = Math.max(128, Math.min(1440, Math.round(opts.maxWidth)));
+  const clampedQuality = Math.max(40, Math.min(95, Math.round(opts.quality ?? 82)));
+
+  // Skip scaling if original image is already narrower than target width.
+  try {
+    const fd = fs.openSync(opts.absPath, 'r');
+    try {
+      const head = Buffer.alloc(Math.min(opts.size, 64 * 1024));
+      const readBytes = fs.readSync(fd, head, 0, head.length, 0);
+      const dims = readImageDimensions(head.subarray(0, readBytes));
+      if (dims && dims.width > 0 && dims.width <= clampedWidth && dims.height <= clampedWidth) {
+        return null;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+
+  const key = sha256Hex(`${opts.absPath}|${opts.size}|${Math.floor(opts.mtimeMs)}|w=${clampedWidth}|q=${clampedQuality}`).slice(0, 32);
+  const cachedFile = path.join(opts.cacheDir, `${key}.jpg`);
+  const thumbEtag = `"t-${key.slice(0, 18)}"`;
+  try {
+    const st = await fs.promises.stat(cachedFile);
+    if (st.isFile() && st.size > 0) {
+      return { absPath: cachedFile, size: st.size, contentType: 'image/jpeg', etag: thumbEtag };
+    }
+  } catch {
+    // cache miss
+  }
+
+  const tmpPath = `${cachedFile}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    await fs.promises.mkdir(opts.cacheDir, { recursive: true });
+    if (process.platform === 'darwin') {
+      await execFileAsync(
+        'sips',
+        ['-Z', String(clampedWidth), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(clampedQuality), opts.absPath, '--out', tmpPath],
+        { timeout: 4000, windowsHide: true },
+      );
+    } else {
+      const ffmpegQ = Math.max(2, Math.min(31, Math.round(31 - (clampedQuality / 100) * 29)));
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-v', 'error', '-i', opts.absPath, '-vf', `scale='min(${clampedWidth},iw)':-2`, '-q:v', String(ffmpegQ), '-frames:v', '1', tmpPath],
+        { timeout: 4000, windowsHide: true },
+      );
+    }
+    const st = await fs.promises.stat(tmpPath);
+    if (!st.isFile() || st.size === 0) {
+      await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined);
+      return null;
+    }
+    await fs.promises.rename(tmpPath, cachedFile);
+    thumbWriteCount += 1;
+    if (thumbWriteCount % 25 === 0) {
+      void pruneThumbCacheIfNeeded(opts.cacheDir);
+    }
+    return { absPath: cachedFile, size: st.size, contentType: 'image/jpeg', etag: thumbEtag };
+  } catch {
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined);
+    return null;
+  }
+}
+
 /**
- * Streams a file over HTTP with RFC 7233 `Range` (`206 Partial Content` / `416`) and `HEAD` support.
+ * Streams a file over HTTP with RFC 7233 `Range` (`206 Partial Content` / `416`), `ETag`/`304`, and `HEAD` support.
  */
 export function serveRangeFile(
   req: IncomingMessage,
@@ -144,6 +278,7 @@ export function serveRangeFile(
     name: string;
     disposition: 'inline' | 'attachment';
     cacheControl?: string;
+    etag?: string;
   },
 ): void {
   const safeName = opts.name.replace(/["\r\n]/g, '_');
@@ -155,12 +290,22 @@ export function serveRangeFile(
     'Content-Security-Policy': 'sandbox',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': opts.cacheControl ?? 'no-store',
+    ...(opts.etag ? { ETag: opts.etag } : {}),
   };
 
   if (req.headers['sec-fetch-site'] === 'cross-site') {
     throw forbidden('cross-site media range access forbidden');
   }
   const method = (req.method ?? 'GET').toUpperCase();
+  if (opts.etag && !req.headers.range && etagMatchesHeader(req.headers['if-none-match'], opts.etag)) {
+    res.writeHead(304, {
+      ETag: opts.etag,
+      'Cache-Control': opts.cacheControl ?? 'no-store',
+      'Accept-Ranges': 'bytes',
+    });
+    res.end();
+    return;
+  }
   const parsed = parseByteRangeHeader(req.headers.range, opts.size);
 
   if (parsed === 'unsatisfiable') {
@@ -258,9 +403,11 @@ export function maxSizeForFilename(name: string): number {
 }
 
 export class AttachmentService {
+  readonly dataDir: string;
   private readonly stagingRoot: string;
 
   constructor(private readonly db: HostDatabase) {
+    this.dataDir = this.db.dataDir;
     this.stagingRoot = path.join(path.dirname(this.db.agentsDir), '.uploads');
   }
 

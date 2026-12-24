@@ -3,10 +3,14 @@ package dev.rokbot.app.data.remote
 import android.content.Context
 import android.util.Base64
 import dev.rokbot.app.BuildConfig
+import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.data.model.*
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,6 +49,12 @@ class HostHttpException(
         get() = statusCode in setOf(400, 403, 404, 413)
     val isUnauthorized: Boolean
         get() = statusCode == 401
+}
+
+internal fun isHttpGatewayUrl(url: String?): Boolean {
+    val clean = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true)
 }
 
 internal fun buildResolveApprovalRpc(
@@ -232,14 +242,25 @@ class HostApiService(
     private var cachedResolvedGateway: String? = null
     @Volatile
     private var cachedResolvedAtMs: Long = 0L
+    private val _liveGatewayUrl = MutableStateFlow<String?>(null)
+    val liveGatewayUrl: StateFlow<String?> = _liveGatewayUrl.asStateFlow()
     @Volatile
     private var lastForegroundEvictAtMs: Long = 0L
     @Volatile
     private var lastRecoveryAtMs: Long = 0L
 
     suspend fun resolveGatewayUrl(forceRefresh: Boolean = false): String? = withContext(Dispatchers.IO) {
-        gatewayUrlProvider?.let { return@withContext it()?.trimEnd('/')?.takeIf { u -> u.isNotBlank() } }
-        if (!Storage.isPaired(context)) return@withContext null
+        gatewayUrlProvider?.let {
+            val provided = it()?.trimEnd('/')?.takeIf { u -> u.isNotBlank() }
+            if (isHttpGatewayUrl(provided)) {
+                _liveGatewayUrl.value = provided
+            }
+            return@withContext provided
+        }
+        if (!Storage.isPaired(context)) {
+            _liveGatewayUrl.value = null
+            return@withContext null
+        }
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedResolvedGateway != null && now - cachedResolvedAtMs < 15_000L) {
             return@withContext cachedResolvedGateway
@@ -251,10 +272,16 @@ class HostApiService(
             }
             val resolved = runCatching { HostApiClient.resolveServer(context) }.getOrNull()
                 ?.trimEnd('/')
-                ?.takeIf { it.isNotBlank() }
-                ?: Storage.getGatewayUrl(context)?.trimEnd('/')
-            cachedResolvedGateway = resolved
-            cachedResolvedAtMs = System.currentTimeMillis()
+                ?.takeIf { isHttpGatewayUrl(it) }
+                ?: Storage.getGatewayUrl(context)?.trimEnd('/')?.takeIf { isHttpGatewayUrl(it) }
+            if (resolved != null) {
+                cachedResolvedGateway = resolved
+                cachedResolvedAtMs = System.currentTimeMillis()
+                _liveGatewayUrl.value = resolved
+            } else {
+                cachedResolvedGateway = null
+                cachedResolvedAtMs = 0L
+            }
             resolved
         }
     }
@@ -262,6 +289,11 @@ class HostApiService(
     fun invalidateGatewayCache() {
         cachedResolvedGateway = null
         cachedResolvedAtMs = 0L
+    }
+
+    fun clearLiveGatewayUrl() {
+        invalidateGatewayCache()
+        _liveGatewayUrl.value = null
     }
 
     fun cancelInFlightInteractiveCalls() {
@@ -280,18 +312,29 @@ class HostApiService(
         lastForegroundEvictAtMs = now
         invalidateGatewayCache()
         runCatching { okHttpClient.connectionPool.evictAll() }
+        runCatching { RokBotApp.evictImageConnections() }
     }
 
-    suspend fun prepareTransportForForegroundResume(longBackground: Boolean): String? = withContext(Dispatchers.IO) {
-        invalidateGatewayCache()
-        cancelInFlightInteractiveCalls()
-        runCatching { okHttpClient.connectionPool.evictAll() }
-        if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && longBackground) {
-            runCatching {
-                dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, true)
+    suspend fun prepareTransportForForegroundResume(
+        longBackground: Boolean,
+        forceProbe: Boolean = longBackground
+    ): String? = withContext(Dispatchers.IO) {
+        recoveryMutex.withLock {
+            invalidateGatewayCache()
+            if (longBackground) {
+                cancelInFlightInteractiveCalls()
             }
+            runCatching { okHttpClient.connectionPool.evictAll() }
+            runCatching { RokBotApp.evictImageConnections() }
+            if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && (longBackground || forceProbe)) {
+                runCatching {
+                    dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, longBackground)
+                }
+            }
+            val resolved = resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+            lastRecoveryAtMs = System.currentTimeMillis()
+            resolved
         }
-        resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
     }
 
     private suspend fun recoverTransportAndRefreshGateway(): String? = recoveryMutex.withLock {
@@ -333,6 +376,7 @@ class HostApiService(
                     json.decodeFromString<HealthResponse>(bodyStr) to route
                 }
             } catch (e: IOException) {
+                if (call.isCanceled()) throw e
                 if (e is HostHttpException || gatewayUrl != null || attempt > 0) {
                     if (e !is HostHttpException && gatewayUrl == null) {
                         runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
@@ -1205,16 +1249,44 @@ class HostApiService(
         })
     }
 
+    fun currentHostStorageKey(): String {
+        val raw = Storage.getGatewayUrl(context)?.trim()?.trimEnd('/').orEmpty()
+        return raw.ifEmpty {
+            gatewayUrlProvider?.invoke()?.trim()?.trimEnd('/').orEmpty().ifEmpty { "default" }
+        }
+    }
+
+    suspend fun readAttachmentChunk(
+        agentId: String,
+        path: String,
+        offset: Long,
+        length: Int = 512 * 1024
+    ): ReadAttachmentChunkResponse {
+        return rpc(
+            "readAttachmentChunk",
+            buildJsonObject {
+                put("agentId", agentId)
+                put("path", path)
+                put("offset", offset)
+                put("length", length)
+            }
+        )
+    }
+
     fun attachmentStreamUrl(
         gatewayUrl: String,
         agentId: String,
         path: String,
-        download: Boolean = false
+        download: Boolean = false,
+        maxWidth: Int? = null
     ): String {
         val base = gatewayUrl.trimEnd('/')
         val qAgent = URLEncoder.encode(agentId, "UTF-8")
         val qPath = URLEncoder.encode(path, "UTF-8")
-        val suffix = if (download) "&download=1" else ""
+        val suffix = buildString {
+            if (download) append("&download=1")
+            if (!download && maxWidth != null && maxWidth >= 128) append("&w=$maxWidth")
+        }
         return "$base/local/attachments/stream?agentId=$qAgent&path=$qPath$suffix"
     }
 
@@ -1259,7 +1331,8 @@ class HostApiService(
     suspend fun attachmentStreamSpec(
         agentId: String,
         path: String,
-        download: Boolean = false
+        download: Boolean = false,
+        maxWidth: Int? = null
     ): StreamRequestSpec? = withContext(Dispatchers.IO) {
         val trimmed = path.trim()
         if (trimmed.isEmpty()) return@withContext null
@@ -1278,7 +1351,7 @@ class HostApiService(
             return@withContext null
         }
         StreamRequestSpec(
-            url = attachmentStreamUrl(base, agentId, trimmed, download),
+            url = attachmentStreamUrl(base, agentId, trimmed, download, maxWidth),
             headers = mapOf("Authorization" to "Bearer $token")
         )
     }
@@ -3822,6 +3895,7 @@ class HostApiService(
                     }
                 } catch (e: IOException) {
                     if (e is HostHttpException) throw e
+                    if (call.isCanceled()) throw e
                     if (attempt == 0 && isSafeToRetryOnTransportFailure(method, path, e)) {
                         base = recoverTransportAndRefreshGateway() ?: throw e
                         continue

@@ -31,6 +31,7 @@ import dev.rokbot.app.data.model.CanvasItem
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.CircleIconButton
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
+import dev.rokbot.app.ui.components.selectEffectiveHttpGatewayUrl
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
@@ -74,8 +75,9 @@ fun CanvasScreen(
     var reloadNonce by remember { mutableIntStateOf(0) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
-    val effectiveGateway = remember(gatewayUrl, context) {
-        Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl.orEmpty()
+    val liveGateway by repository.api.liveGatewayUrl.collectAsState()
+    val effectiveGateway = remember(liveGateway, gatewayUrl, context) {
+        selectEffectiveHttpGatewayUrl(liveGateway ?: gatewayUrl, Storage.getGatewayUrl(context)).orEmpty()
     }
     val authToken = remember(context) { Storage.getToken(context).orEmpty() }
 

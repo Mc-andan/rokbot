@@ -61,6 +61,7 @@ import dev.rokbot.app.ui.components.RokBotToastController
 import dev.rokbot.app.ui.components.RokBotToastTone
 import dev.rokbot.app.ui.components.SquircleShape
 import dev.rokbot.app.ui.components.ToastHost
+import dev.rokbot.app.ui.components.selectEffectiveHttpGatewayUrl
 import dev.rokbot.app.ui.connectors.ConnectorsScreen
 import dev.rokbot.app.ui.detail.AutomationScreen
 import dev.rokbot.app.ui.detail.AvatarStyleScreen
@@ -150,7 +151,11 @@ class MainActivity : ComponentActivity() {
             } else {
                 androidx.compose.ui.unit.LayoutDirection.Ltr
             }
-            var resolvedGateway by remember { mutableStateOf(Storage.getGatewayUrl(context)) }
+            var resolvedGateway by remember { mutableStateOf(selectEffectiveHttpGatewayUrl(null, Storage.getGatewayUrl(context))) }
+            val liveGateway by repository.api.liveGatewayUrl.collectAsState()
+            val activeGatewayUrl = remember(liveGateway, resolvedGateway, rootConfig.isPaired) {
+                selectEffectiveHttpGatewayUrl(liveGateway ?: resolvedGateway, Storage.getGatewayUrl(context))
+            }
             val navController = rememberNavController()
             val unpairedNavController = rememberNavController()
             val voiceCallController = remember { VoiceCallSessionController() }
@@ -265,7 +270,7 @@ class MainActivity : ComponentActivity() {
                     }
                     return@LaunchedEffect
                 }
-                dispatchDeepLink(uri, navController, voiceCallController, resolvedGateway)
+                dispatchDeepLink(uri, navController, voiceCallController, activeGatewayUrl)
             }
 
             val rootDensity = LocalDensity.current
@@ -281,7 +286,7 @@ class MainActivity : ComponentActivity() {
                 LocalToastController provides toastController,
                 LocalInAppLinkHandler provides { rawUrl ->
                     if (isInAppDeepLinkUrl(rawUrl)) {
-                        dispatchDeepLink(Uri.parse(rawUrl), navController, voiceCallController, resolvedGateway)
+                        dispatchDeepLink(Uri.parse(rawUrl), navController, voiceCallController, activeGatewayUrl)
                         true
                     } else {
                         false
@@ -373,7 +378,7 @@ class MainActivity : ComponentActivity() {
                                 RokBotNavHost(
                                     navController = navController,
                                     repository = repository,
-                                    gatewayUrl = resolvedGateway,
+                                    gatewayUrl = activeGatewayUrl,
                                     voiceCallController = voiceCallController,
                                     onSignedOut = {
                                         voiceCallController.clearSession()

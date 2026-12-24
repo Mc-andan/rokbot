@@ -1,5 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   EffortLevelSchema,
@@ -34,7 +36,12 @@ import { badRequest, conflict, forbidden, HttpError, notFound, parseCookies, rea
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { generateArtisticAvatarPng } from '../util/png.js';
 import type { HotReloadResult, HotReloadScope } from './app.js';
-import { serveRangeFile, type AttachmentService } from './attachments.js';
+import {
+  computeFileEtag,
+  resolveScaledImageThumbnail,
+  serveRangeFile,
+  type AttachmentService,
+} from './attachments.js';
 import { compileCanvasTsx } from './canvas-compiler.js';
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
 import { handleFederationLocalRoutes } from './federation.js';
@@ -1444,13 +1451,16 @@ export async function handleLocalRoute(
     deps.auth.assertAgentAccess(auth, agentId);
     const file = deps.attachments.resolveLibraryFile(agentId, name);
     const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('disposition') === 'inline';
+    const st = fs.statSync(file.absPath);
+    const etag = computeFileEtag(file.absPath, file.size, st.mtimeMs);
     serveRangeFile(req, res, {
       absPath: file.absPath,
       size: file.size,
       contentType: file.contentType,
       name: file.name,
       disposition: inline ? 'inline' : 'attachment',
-      cacheControl: 'no-store',
+      cacheControl: 'private, max-age=300',
+      etag,
     });
     return true;
   }
@@ -1479,13 +1489,38 @@ export async function handleLocalRoute(
     deps.auth.assertAgentAccess(auth, agentId);
     const file = deps.attachments.resolveAttachmentFile(agentId, rawPath);
     const download = url.searchParams.get('download') === '1' || url.searchParams.get('disposition') === 'attachment';
+    const st = fs.statSync(file.absPath);
+    let servePath = file.absPath;
+    let serveSize = file.size;
+    let serveType = file.contentType;
+    let serveEtag = computeFileEtag(file.absPath, file.size, st.mtimeMs);
+    const maxW = Number(url.searchParams.get('w'));
+    const qVal = Number(url.searchParams.get('q'));
+    if (!download && Number.isFinite(maxW) && maxW >= 128 && file.contentType.startsWith('image/')) {
+      const thumb = await resolveScaledImageThumbnail({
+        absPath: file.absPath,
+        size: file.size,
+        mtimeMs: st.mtimeMs,
+        contentType: file.contentType,
+        maxWidth: maxW,
+        quality: Number.isFinite(qVal) ? qVal : undefined,
+        cacheDir: path.join(deps.attachments.dataDir, 'thumb-cache'),
+      });
+      if (thumb) {
+        servePath = thumb.absPath;
+        serveSize = thumb.size;
+        serveType = thumb.contentType;
+        serveEtag = thumb.etag;
+      }
+    }
     serveRangeFile(req, res, {
-      absPath: file.absPath,
-      size: file.size,
-      contentType: file.contentType,
+      absPath: servePath,
+      size: serveSize,
+      contentType: serveType,
       name: file.name,
       disposition: download ? 'attachment' : 'inline',
-      cacheControl: 'private, max-age=3600',
+      cacheControl: 'private, max-age=86400, immutable',
+      etag: serveEtag,
     });
     return true;
   }

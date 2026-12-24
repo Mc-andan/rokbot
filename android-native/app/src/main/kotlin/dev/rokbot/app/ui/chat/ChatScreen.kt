@@ -3627,6 +3627,10 @@ fun ChatScreen(
                                         CircularProgressIndicator()
                                     }
                                 } else {
+                                    val isListScrollingState = remember(listState) {
+                                        derivedStateOf { listState.isScrollInProgress }
+                                    }
+                                    CompositionLocalProvider(LocalChatListScrollingState provides isListScrollingState) {
                                     LazyColumn(
                                         state = listState,
                                         reverseLayout = true,
@@ -4002,6 +4006,7 @@ fun ChatScreen(
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }

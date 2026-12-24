@@ -25,6 +25,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,7 +39,11 @@ import dev.grokbot.local.TailcatBridge;
 public final class TailcatManager {
     private static final String TAG = "RokBotTailcat";
     private static final long PEER_INITIAL_GRACE_MS = 25_000L;
-    private static final long PEER_RECOVERY_GRACE_MS = 10_000L;
+    private static final long PEER_RECOVERY_GRACE_MS = 5_000L;
+    private static final long STALE_SOCKET_BACKGROUND_MS = 5_000L;
+    private static final long LONG_BACKGROUND_MS = 30_000L;
+    private static final long FRESH_TUNNEL_GRACE_MS = 12_000L;
+    private static final int FRESH_TUNNEL_WAIT_BUDGET_MS = 8_000;
     private static final int DEFAULT_PROBE_TIMEOUT_MS = 2_500;
     private static final int POST_RESTART_PROBE_TIMEOUT_MS = 3_500;
     private static final int MAX_KNOWN_LOOPBACK_PORTS = 32;
@@ -98,7 +103,7 @@ public final class TailcatManager {
     private int preferredPort = 0;
     private final LinkedHashSet<Integer> knownLoopbackPorts = new LinkedHashSet<>();
     private long activeStartedAtMs = 0L;
-    private volatile long backgroundedAtMs = 0L;
+    private final AtomicLong backgroundedAtMs = new AtomicLong(0L);
     private long lastHealthyProbeAtMs = 0L;
     private ProbeResult lastHealthyProbeResult = null;
     private long unhealthySinceMs = 0L;
@@ -551,23 +556,44 @@ public final class TailcatManager {
         return resolved;
     }
 
+    static long consumeBackgroundElapsedMs(AtomicLong backgroundedAtRef, long nowMs) {
+        long bgAt = backgroundedAtRef.getAndSet(0L);
+        if (bgAt <= 0L) return 0L;
+        return Math.max(0L, nowMs - bgAt);
+    }
+
+    static boolean shouldBypassFreshTunnelGrace(
+            boolean longBackground,
+            long startedAtMs,
+            long nowMs,
+            boolean listening,
+            String error
+    ) {
+        if (longBackground) return true;
+        if (!listening) return true;
+        if (error != null && !error.isEmpty()) return true;
+        if (startedAtMs <= 0L) return true;
+        return (nowMs - startedAtMs) >= FRESH_TUNNEL_GRACE_MS;
+    }
+
+    private long consumeBackgroundElapsedMs() {
+        return consumeBackgroundElapsedMs(backgroundedAtMs, SystemClock.elapsedRealtime());
+    }
+
     public ProbeResult ensureReadyForForeground(Context context, boolean longBackground) {
-        boolean treatAsLong = longBackground;
-        long bgAt = backgroundedAtMs;
-        if (bgAt > 0L) {
-            backgroundedAtMs = 0L;
-            if (SystemClock.elapsedRealtime() - bgAt >= 30_000L) {
-                treatAsLong = true;
-            }
-        }
-        int probeTimeout = treatAsLong ? 1_200 : DEFAULT_PROBE_TIMEOUT_MS;
-        return probeAndRecoverInternal(context, probeTimeout, true, treatAsLong);
+        long bgElapsed = consumeBackgroundElapsedMs();
+        boolean treatAsLong = longBackground || bgElapsed >= LONG_BACKGROUND_MS;
+        boolean staleSocket = treatAsLong || bgElapsed >= STALE_SOCKET_BACKGROUND_MS;
+        int probeTimeout = staleSocket ? 1_200 : DEFAULT_PROBE_TIMEOUT_MS;
+        return probeAndRecoverInternal(context, probeTimeout, true, treatAsLong, staleSocket);
     }
 
     public ProbeResult probeAndRecover(Context context, int timeoutMs, boolean notifyOnReset) {
-        long bgAt = backgroundedAtMs;
-        boolean longBg = bgAt > 0L && (SystemClock.elapsedRealtime() - bgAt) >= 30_000L;
-        return probeAndRecoverInternal(context, timeoutMs, notifyOnReset, longBg);
+        long bgElapsed = consumeBackgroundElapsedMs();
+        boolean longBg = bgElapsed >= LONG_BACKGROUND_MS;
+        boolean staleSocket = longBg || bgElapsed >= STALE_SOCKET_BACKGROUND_MS;
+        int effectiveTimeout = staleSocket ? Math.min(timeoutMs, 1_200) : timeoutMs;
+        return probeAndRecoverInternal(context, effectiveTimeout, notifyOnReset, longBg, staleSocket);
     }
 
     private boolean waitForHealthReady(String baseUrl, int totalBudgetMs, int perProbeTimeoutMs) {
@@ -594,7 +620,7 @@ public final class TailcatManager {
         }
     }
 
-    private ProbeResult probeAndRecoverInternal(Context context, int timeoutMs, boolean notifyOnReset, boolean longBackground) {
+    private ProbeResult probeAndRecoverInternal(Context context, int timeoutMs, boolean notifyOnReset, boolean longBackground, boolean staleSocket) {
         synchronized (probeLock) {
             int existingHandle;
             long startedAt;
@@ -602,7 +628,7 @@ public final class TailcatManager {
             synchronized (lock) {
                 existingHandle = active != null ? active.handle : 0;
                 startedAt = activeStartedAtMs;
-                if (!longBackground && lastHealthyProbeResult != null
+                if (!longBackground && !staleSocket && lastHealthyProbeResult != null
                         && (nowBefore - lastHealthyProbeAtMs) >= 0L
                         && (nowBefore - lastHealthyProbeAtMs) < 1_200L
                         && active != null && active.handle == existingHandle) {
@@ -625,7 +651,7 @@ public final class TailcatManager {
                     && resolvedHandle > 0
                     && resolvedHandle != existingHandle;
             if (startedFreshInResolve) {
-                boolean ready = waitForHealthReady(base, 5_000, 1_200);
+                boolean ready = waitForHealthReady(base, FRESH_TUNNEL_WAIT_BUDGET_MS, 1_000);
                 if (ready) {
                     ProbeResult ok = new ProbeResult(true, true, base, false);
                     synchronized (lock) {
@@ -640,7 +666,7 @@ public final class TailcatManager {
                 return new ProbeResult(false, true, base, false);
             }
 
-            int initialProbeTimeout = longBackground ? Math.min(timeoutMs, 1_200) : timeoutMs;
+            int initialProbeTimeout = (longBackground || staleSocket) ? Math.min(timeoutMs, 1_200) : timeoutMs;
             if (probeHealth(base, initialProbeTimeout)) {
                 ProbeResult ok = new ProbeResult(true, false, base, false);
                 synchronized (lock) {
@@ -658,20 +684,36 @@ public final class TailcatManager {
 
             // Guard against killing a newer handle or a freshly started tunnel that is still dialing DERP/P2P.
             long nowAfterFail = SystemClock.elapsedRealtime();
+            boolean shouldRestart = true;
             synchronized (lock) {
                 if (active != null && active.handle != resolvedHandle) {
                     return new ProbeResult(false, true, active.localUrl, false);
                 }
-                if (startedAt > 0L && (nowAfterFail - startedAt) < 8_000L && !longBackground) {
-                    if (waitForHealthReady(base, 4_000, 1_200)) {
-                        ProbeResult ok = new ProbeResult(true, false, base, false);
+                JSONObject status = resolvedHandle > 0 ? parseJson(TailcatBridge.safeStatus(resolvedHandle)) : null;
+                boolean listening = status != null && status.optBoolean("listening", false);
+                String error = status != null ? status.optString("error", "") : "";
+                if (!shouldBypassFreshTunnelGrace(longBackground, startedAt, nowAfterFail, listening, error)) {
+                    shouldRestart = false;
+                }
+            }
+            if (!shouldRestart) {
+                if (waitForHealthReady(base, 4_500, 1_000)) {
+                    ProbeResult ok = new ProbeResult(true, false, base, false);
+                    synchronized (lock) {
                         unhealthySinceMs = 0L;
                         wasReady = true;
                         failures = 0;
                         lastHealthyProbeAtMs = SystemClock.elapsedRealtime();
                         lastHealthyProbeResult = ok;
-                        return ok;
                     }
+                    return ok;
+                }
+                JSONObject statusAfterWait = resolvedHandle > 0 ? parseJson(TailcatBridge.safeStatus(resolvedHandle)) : null;
+                boolean stillListening = statusAfterWait != null && statusAfterWait.optBoolean("listening", false);
+                String errAfterWait = statusAfterWait != null ? statusAfterWait.optString("error", "") : "";
+                if (stillListening && errAfterWait.isEmpty()) {
+                    Log.i(TAG, "Tailcat tunnel on " + base + " is still dialing; keeping handle alive");
+                    return new ProbeResult(false, false, base, false);
                 }
             }
 
@@ -715,7 +757,7 @@ public final class TailcatManager {
                 ResetListener l = resetListener;
                 if (l != null) l.onTunnelReset();
             }
-            boolean healthy = !next.isEmpty() && waitForHealthReady(next, 5_000, 1_200);
+            boolean healthy = !next.isEmpty() && waitForHealthReady(next, FRESH_TUNNEL_WAIT_BUDGET_MS, 1_000);
             ProbeResult result = new ProbeResult(healthy, true, next, portChanged);
             if (healthy) {
                 synchronized (lock) {
@@ -784,7 +826,7 @@ public final class TailcatManager {
     }
 
     public void onAppBackground() {
-        backgroundedAtMs = SystemClock.elapsedRealtime();
+        backgroundedAtMs.set(SystemClock.elapsedRealtime());
         TailcatReconnectStateMachine engine = reconnectEngine;
         if (engine != null) {
             engine.onAppBackground();
@@ -906,6 +948,7 @@ public final class TailcatManager {
             preferredPort = 0;
             knownLoopbackPorts.clear();
             unhealthySinceMs = 0L;
+            backgroundedAtMs.set(0L);
             wasReady = false;
             lastAttemptMs = 0L;
             failures = 0;

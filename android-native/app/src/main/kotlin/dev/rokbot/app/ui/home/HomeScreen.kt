@@ -396,8 +396,9 @@ fun HomeScreen(
             itemAnimationsEnabled = true
         }
     }
-    val effectiveGatewayUrl = remember(gatewayUrl, state.savedAccounts, state.profile) {
-        Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
+    val liveGateway by repository.api.liveGatewayUrl.collectAsState()
+    val effectiveGatewayUrl = remember(liveGateway, gatewayUrl, state.savedAccounts, state.profile) {
+        selectEffectiveHttpGatewayUrl(liveGateway ?: gatewayUrl, Storage.getGatewayUrl(context))
     }
 
     var plusButtonBounds by remember { mutableStateOf(Rect.Zero) }

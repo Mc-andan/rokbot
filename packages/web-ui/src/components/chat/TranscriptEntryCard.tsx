@@ -43,6 +43,14 @@ import {
 } from '@rokbot/protocol';
 import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { bi, formatExactClock } from '@/lib/i18n';
+import {
+  getCachedMediaDims,
+  readCachedMediaBlobUrl,
+  setCachedMediaDims,
+  writeCachedMediaBlob,
+  writeCachedMediaDataUrl,
+} from '@/lib/media-cache';
+import { useViewportMediaVisible } from '@/lib/viewport-lazy';
 import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { useTtsStore } from '@/lib/tts-player';
 import { useChatStore } from '@/stores/chat-store';
@@ -694,6 +702,9 @@ function setCachedImage(key: string, dataUrl: string): void {
     if (oldestKey !== undefined) resolvedImageCache.delete(oldestKey);
   }
   resolvedImageCache.set(key, dataUrl);
+  if (dataUrl.startsWith('data:')) {
+    void writeCachedMediaDataUrl(`img:${key}`, dataUrl);
+  }
 }
 
 function setCachedImageDims(key: string, w: number, h: number): void {
@@ -705,6 +716,7 @@ function setCachedImageDims(key: string, w: number, h: number): void {
     if (oldestKey !== undefined) resolvedImageDimsCache.delete(oldestKey);
   }
   resolvedImageDimsCache.set(key, { w, h });
+  setCachedMediaDims(key, w, h);
 }
 
 function computeConstrainedImageBox(
@@ -732,28 +744,50 @@ const AttachmentImage: React.FC<{
   onContextMenu?: (e: React.MouseEvent, resolvedSrc: string) => void;
 }> = ({ agentId, path, src, name, width, height, onClick, onContextMenu }) => {
   const lang = useSessionStore((s) => s.lang);
+  const containerRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
   const cacheKey = path ? `${agentId}:${path}` : '';
   const dimKey = cacheKey || src || '';
   const directDataOrBlob = src && /^(?:data:|blob:)/i.test(src) ? src : '';
+  const fullStreamUrl = path
+    ? api.transport.assetUrl(
+        `/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(path)}`,
+      )
+    : src
+      ? api.transport.assetUrl(src)
+      : '';
+  const thumbStreamUrl =
+    path && fullStreamUrl.includes('/local/attachments/stream')
+      ? `${fullStreamUrl}${fullStreamUrl.includes('?') ? '&' : '?'}w=720`
+      : fullStreamUrl;
+  const preferDesktopStream = Boolean(thumbStreamUrl && thumbStreamUrl.startsWith('rokbot-host://'));
+  const hasImmediateSrc = Boolean(
+    directDataOrBlob || (cacheKey && resolvedImageCache.has(cacheKey)) || (!path && src),
+  );
+  const noObserver = typeof IntersectionObserver === 'undefined';
+  const [retryTick, setRetryTick] = useState(0);
+  const inViewport = useViewportMediaVisible(containerRef, hasImmediateSrc || retryTick > 0, {
+    rootMargin: '200px 0px',
+    settleMs: 70,
+  });
   const initialDataUrl =
     directDataOrBlob ||
     (cacheKey ? (resolvedImageCache.get(cacheKey) ?? '') : '') ||
+    (preferDesktopStream && (hasImmediateSrc || noObserver) ? thumbStreamUrl : '') ||
     (!path && src ? api.transport.assetUrl(src) : '');
   const initialDims =
     width && height && width > 0 && height > 0
       ? { w: width, h: height }
       : dimKey
-        ? resolvedImageDimsCache.get(dimKey) ?? null
+        ? resolvedImageDimsCache.get(dimKey) ?? getCachedMediaDims(dimKey) ?? null
         : null;
   const [dataUrl, setDataUrl] = useState<string>(() => initialDataUrl);
   const [knownDims, setKnownDims] = useState<{ w: number; h: number } | null>(() => initialDims);
   const [loaded, setLoaded] = useState<boolean>(
-    () => Boolean(initialDataUrl && dimKey && resolvedImageDimsCache.has(dimKey)),
+    () => Boolean(initialDataUrl && dimKey && (resolvedImageDimsCache.has(dimKey) || getCachedMediaDims(dimKey))),
   );
   const [loadFailed, setLoadFailed] = useState(false);
-  const [retryTick, setRetryTick] = useState(0);
   const triedRpcRef = useRef(false);
-  const triedStreamRef = useRef(false);
+  const triedStreamRef = useRef(preferDesktopStream && (hasImmediateSrc || noObserver));
   const triedChunkRef = useRef(false);
   const placeholderBox = computeConstrainedImageBox(knownDims?.w, knownDims?.h);
 
@@ -776,12 +810,31 @@ const AttachmentImage: React.FC<{
       setLoadFailed(false);
       return;
     }
+    if (!inViewport && !hasImmediateSrc && retryTick === 0) {
+      return;
+    }
+    if (preferDesktopStream && retryTick === 0) {
+      triedStreamRef.current = true;
+      triedRpcRef.current = false;
+      triedChunkRef.current = false;
+      setDataUrl(thumbStreamUrl);
+      setLoadFailed(false);
+      return;
+    }
     let cancelled = false;
     triedRpcRef.current = true;
     triedStreamRef.current = false;
     triedChunkRef.current = false;
     setLoadFailed(false);
     void (async () => {
+      if (retryTick === 0 && cacheKey) {
+        const persistedUrl = await readCachedMediaBlobUrl(`img:${cacheKey}`);
+        if (!cancelled && persistedUrl) {
+          setCachedImage(cacheKey, persistedUrl);
+          setDataUrl(persistedUrl);
+          return;
+        }
+      }
       const candidates: string[] = [path];
       if (/^file:/i.test(path)) {
         const stripped = path.replace(/^file:\/\//i, '').replace(/^file:/i, '');
@@ -841,7 +894,18 @@ const AttachmentImage: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [agentId, cacheKey, directDataOrBlob, path, retryTick, src]);
+  }, [
+    agentId,
+    cacheKey,
+    directDataOrBlob,
+    hasImmediateSrc,
+    inViewport,
+    path,
+    preferDesktopStream,
+    retryTick,
+    src,
+    thumbStreamUrl,
+  ]);
 
   const handleImageError = () => {
     if (!path) {
@@ -929,6 +993,9 @@ const AttachmentImage: React.FC<{
   if (!dataUrl) {
     return (
       <div
+        ref={(el) => {
+          containerRef.current = el;
+        }}
         data-testid="attachment-image-loading"
         aria-busy="true"
         aria-label={bi('图片加载中', 'Loading image', lang)}
@@ -938,16 +1005,22 @@ const AttachmentImage: React.FC<{
     );
   }
 
+  const openFullSrc =
+    preferDesktopStream && dataUrl === thumbStreamUrl && fullStreamUrl ? fullStreamUrl : dataUrl;
+
   return (
     <button
+      ref={(el) => {
+        containerRef.current = el;
+      }}
       type="button"
-      onClick={() => onClick(dataUrl)}
+      onClick={() => onClick(openFullSrc)}
       onContextMenu={
         onContextMenu
           ? (e) => {
               e.preventDefault();
               e.stopPropagation();
-              onContextMenu(e, dataUrl);
+              onContextMenu(e, openFullSrc);
             }
           : undefined
       }
@@ -973,6 +1046,7 @@ const AttachmentImage: React.FC<{
         }}
         src={dataUrl}
         alt={name}
+        loading="lazy"
         decoding="async"
         onLoad={(e) => {
           const el = e.currentTarget;
@@ -1102,19 +1176,40 @@ const VideoPosterTile: React.FC<{
   onOpen: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }> = ({ src, posterUrl, durationMs, name, agentId, path, onOpen, onContextMenu }) => {
+  const tileRef = useRef<HTMLButtonElement | null>(null);
+  const inViewport = useViewportMediaVisible(tileRef, Boolean(posterUrl), {
+    rootMargin: '200px 0px',
+    settleMs: 80,
+  });
   const [durationSec, setDurationSec] = useState<number | undefined>(
     durationMs && durationMs > 0 ? durationMs / 1000 : undefined,
   );
   const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
   const [fallbackTried, setFallbackTried] = useState(false);
+  const [cachedPosterUrl, setCachedPosterUrl] = useState<string | null>(null);
+  const posterCacheKey = agentId && path ? `poster:${agentId}:${path}` : '';
+
+  useEffect(() => {
+    if (posterUrl || !posterCacheKey) return;
+    let cancelled = false;
+    void readCachedMediaBlobUrl(posterCacheKey).then((hit) => {
+      if (!cancelled && hit) setCachedPosterUrl(hit);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [posterCacheKey, posterUrl]);
+
+  const effectivePosterUrl = posterUrl || cachedPosterUrl || undefined;
   const effectiveSrc = fallbackSrc ?? src;
   const videoSrc =
-    !posterUrl && !effectiveSrc.startsWith('blob:') && !effectiveSrc.includes('#')
+    !effectivePosterUrl && !effectiveSrc.startsWith('blob:') && !effectiveSrc.includes('#')
       ? `${effectiveSrc}#t=0.1`
       : effectiveSrc;
 
   return (
     <button
+      ref={tileRef}
       type="button"
       data-testid="video-attachment-card"
       onClick={onOpen}
@@ -1130,8 +1225,16 @@ const VideoPosterTile: React.FC<{
       aria-label={name}
       className="group/vid relative rounded-[16px] overflow-hidden border border-[var(--rok-border)] bg-black/95 w-[240px] sm:w-[300px] h-[170px] sm:h-[200px] shadow-xs cursor-pointer block focus:outline-none"
     >
-      {posterUrl ? (
-        <img src={posterUrl} alt={name} className="w-full h-full object-cover" />
+      {effectivePosterUrl ? (
+        <img
+          src={effectivePosterUrl}
+          alt={name}
+          loading="lazy"
+          decoding="async"
+          className="w-full h-full object-cover"
+        />
+      ) : !inViewport ? (
+        <div aria-hidden="true" className="w-full h-full bg-black/90" />
       ) : (
         <video
           preload="metadata"
@@ -1148,6 +1251,33 @@ const VideoPosterTile: React.FC<{
           onLoadedMetadata={(e) => {
             const d = e.currentTarget.duration;
             if (Number.isFinite(d) && d > 0) setDurationSec(d);
+          }}
+          onLoadedData={(e) => {
+            if (!posterCacheKey || effectivePosterUrl) return;
+            const v = e.currentTarget;
+            if (v.videoWidth <= 0 || v.videoHeight <= 0) return;
+            try {
+              const scale = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+              const cw = Math.max(1, Math.round(v.videoWidth * scale));
+              const ch = Math.max(1, Math.round(v.videoHeight * scale));
+              const canvas = document.createElement('canvas');
+              canvas.width = cw;
+              canvas.height = ch;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return;
+              ctx.drawImage(v, 0, 0, cw, ch);
+              canvas.toBlob(
+                (blob) => {
+                  if (blob && blob.size > 0) {
+                    void writeCachedMediaBlob(posterCacheKey, blob, 'image/jpeg');
+                  }
+                },
+                'image/jpeg',
+                0.78,
+              );
+            } catch {
+              // ignore tainted canvas / unsupported capture
+            }
           }}
           className="w-full h-full object-cover pointer-events-none"
         />

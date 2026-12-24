@@ -123,8 +123,9 @@ fun BotDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
-    val effectiveGatewayUrl = remember(gatewayUrl, homeState.savedAccounts, homeState.profile) {
-        dev.rokbot.nativeapp.Storage.getGatewayUrl(context)?.takeIf { it.isNotBlank() } ?: gatewayUrl
+    val liveGateway by repository.api.liveGatewayUrl.collectAsState()
+    val effectiveGatewayUrl = remember(liveGateway, gatewayUrl, homeState.savedAccounts, homeState.profile) {
+        selectEffectiveHttpGatewayUrl(liveGateway ?: gatewayUrl, dev.rokbot.nativeapp.Storage.getGatewayUrl(context))
     }
 
     val agent = remember(homeState.agents, agentId) {
@@ -136,8 +137,8 @@ fun BotDetailScreen(
     val resolvedAvatarStyle = remember(agent.avatarStyle, homeState.avatarStyle) {
         BotAvatarStyle.fromId(agent.avatarStyle?.takeIf { it.isNotBlank() } ?: homeState.avatarStyle)
     }
-    val hasCustomPhoto = remember(agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, gatewayUrl) {
-        !resolveAvatarUrl(agent, gatewayUrl).isNullOrBlank()
+    val hasCustomPhoto = remember(agent.id, agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, effectiveGatewayUrl) {
+        !resolveAvatarUrl(agent, effectiveGatewayUrl).isNullOrBlank()
     }
 
     val cachedDetail = remember(agentId) { repository.getCachedBotDetail(agentId) }
@@ -314,7 +315,7 @@ fun BotDetailScreen(
                     AgentAvatar(
                         agent = agent,
                         allAgents = homeState.agents,
-                        gatewayUrl = gatewayUrl,
+                        gatewayUrl = effectiveGatewayUrl,
                         size = RokBotSize.detailAvatar,
                         showRunningDot = false,
                         modifier = Modifier.align(Alignment.Center)

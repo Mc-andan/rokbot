@@ -39,7 +39,12 @@ import { handleAdminApi } from './admin-routes.js';
 import { ROKBOT_FAVICON_SVG } from './admin-ui-svg.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { handleAiServerRoute } from './aiserver-routes.js';
-import { AttachmentService, serveRangeFile } from './attachments.js';
+import {
+  AttachmentService,
+  computeFileEtag,
+  resolveScaledImageThumbnail,
+  serveRangeFile,
+} from './attachments.js';
 import { renderCanvasShellHtml, renderSandboxedCanvasFrame } from './canvas-compiler.js';
 import { handleExtRoutes } from './ext-routes.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
@@ -1252,13 +1257,38 @@ export class HostServer {
           }
           const file = this.attachments.resolveAttachmentFile(agentId, rawPath);
           const download = url.searchParams.get('download') === '1' || url.searchParams.get('disposition') === 'attachment';
+          const st = fs.statSync(file.absPath);
+          let servePath = file.absPath;
+          let serveSize = file.size;
+          let serveType = file.contentType;
+          let serveEtag = computeFileEtag(file.absPath, file.size, st.mtimeMs);
+          const maxW = Number(url.searchParams.get('w'));
+          const qVal = Number(url.searchParams.get('q'));
+          if (!download && Number.isFinite(maxW) && maxW >= 128 && file.contentType.startsWith('image/')) {
+            const thumb = await resolveScaledImageThumbnail({
+              absPath: file.absPath,
+              size: file.size,
+              mtimeMs: st.mtimeMs,
+              contentType: file.contentType,
+              maxWidth: maxW,
+              quality: Number.isFinite(qVal) ? qVal : undefined,
+              cacheDir: path.join(this.attachments.dataDir, 'thumb-cache'),
+            });
+            if (thumb) {
+              servePath = thumb.absPath;
+              serveSize = thumb.size;
+              serveType = thumb.contentType;
+              serveEtag = thumb.etag;
+            }
+          }
           serveRangeFile(req, res, {
-            absPath: file.absPath,
-            size: file.size,
-            contentType: file.contentType,
+            absPath: servePath,
+            size: serveSize,
+            contentType: serveType,
             name: file.name,
             disposition: download ? 'attachment' : 'inline',
-            cacheControl: 'private, max-age=300',
+            cacheControl: 'private, max-age=86400, immutable',
+            etag: serveEtag,
           });
           return;
         }

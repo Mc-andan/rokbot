@@ -128,7 +128,18 @@ export async function resolveImageItemBytes(
   index: number,
 ): Promise<{ bytes: Uint8Array; filename: string; mimeType: string }> {
   let src = img.src;
-  if (!src.startsWith('data:') && img.path) {
+  const isStreamSrc = src.startsWith('rokbot-host://') || src.includes('/local/attachments/stream');
+  if (isStreamSrc) {
+    // Strip thumbnail width param when saving/exporting full-resolution bytes.
+    try {
+      const u = new URL(src);
+      u.searchParams.delete('w');
+      u.searchParams.delete('q');
+      src = u.toString();
+    } catch {
+      // keep raw src
+    }
+  } else if (!src.startsWith('data:') && img.path) {
     try {
       const res = await api.readAttachmentImage(img.path, img.agentId);
       src = res.dataUrl;

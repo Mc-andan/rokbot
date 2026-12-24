@@ -144,5 +144,16 @@ final class ChatRefreshFastPathTests: XCTestCase {
         XCTAssertEqual(transport.resetCount, 2)
         let threshold = await MainActor.run { AppSessionViewModel.longBackgroundThresholdSeconds }
         XCTAssertEqual(threshold, 30)
+        let socketThreshold = await MainActor.run { AppSessionViewModel.socketResetBackgroundThresholdSeconds }
+        XCTAssertEqual(socketThreshold, 5)
+    }
+
+    @MainActor
+    func testSocketResetThresholdOnResume() {
+        let base = Date(timeIntervalSince1970: 1_000)
+        XCTAssertFalse(AppSessionViewModel.shouldResetSocketsOnResume(backgroundedAt: nil, now: base))
+        XCTAssertFalse(AppSessionViewModel.shouldResetSocketsOnResume(backgroundedAt: base, now: base.addingTimeInterval(4.9)))
+        XCTAssertTrue(AppSessionViewModel.shouldResetSocketsOnResume(backgroundedAt: base, now: base.addingTimeInterval(5.0)))
+        XCTAssertTrue(AppSessionViewModel.shouldResetSocketsOnResume(backgroundedAt: base, now: base.addingTimeInterval(35.0)))
     }
 }

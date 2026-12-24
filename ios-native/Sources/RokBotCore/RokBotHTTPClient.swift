@@ -132,6 +132,17 @@ public actor RokBotHTTPClient {
     public func currentBaseURL() -> URL? { baseURL }
     public func currentToken() -> String? { token }
 
+    /// Port-independent host cache key so Tailcat dynamic loopback ports never invalidate cached media.
+    public func currentHostCacheKey() -> String {
+        guard let base = baseURL else { return "default" }
+        let host = (base.host ?? "").lowercased()
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            // Stable across ephemeral local Tailcat loopback port changes.
+            return "tailcat-local"
+        }
+        return "\(base.scheme ?? "https")://\(host)\(base.port.map { ":\($0)" } ?? "")"
+    }
+
     public func resetConnectionsForForegroundResume() {
         transport.resetConnections()
     }
@@ -898,6 +909,27 @@ public actor RokBotHTTPClient {
         }
         let res = try await rpc("readAttachmentImage", args: .object(args))
         return res["dataUrl"]?.text
+    }
+
+    public func attachmentStreamURL(
+        agentId: String,
+        path: String,
+        download: Bool = false,
+        maxWidth: Int? = nil
+    ) -> URL? {
+        guard let base = baseURL else { return nil }
+        var comps = URLComponents(url: base.appendingPathComponent("local/attachments/stream"), resolvingAgainstBaseURL: false)
+        var items = [
+            URLQueryItem(name: "agentId", value: agentId),
+            URLQueryItem(name: "path", value: path),
+        ]
+        if download {
+            items.append(URLQueryItem(name: "download", value: "1"))
+        } else if let maxWidth, maxWidth >= 128 {
+            items.append(URLQueryItem(name: "w", value: String(maxWidth)))
+        }
+        comps?.queryItems = items
+        return comps?.url
     }
 
     public func supportsAttachmentStream(agentId: String, path: String) async -> Bool {
@@ -2547,8 +2579,8 @@ public actor RokBotHTTPClient {
     }
 
     public func fetchAuthenticatedBytes(pathOrUrl: String) async throws -> Data {
-        let req = try buildRequest(method: "GET", path: pathOrUrl, body: nil)
-        let (data, _) = try await execute(req)
+        let req = try buildRequest(method: "GET", path: pathOrUrl, body: nil, timeout: 12)
+        let (data, _) = try await execute(req, retryOnceOnTransportReset: true)
         return data
     }
 

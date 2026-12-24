@@ -102,6 +102,8 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import dev.rokbot.app.RokBotApp
+import dev.rokbot.app.data.local.MediaDiskCache
+import dev.rokbot.app.data.remote.AttachmentChunkDataSource
 import dev.rokbot.app.ui.components.LocalBackSwipeLock
 import dev.rokbot.app.ui.components.SheetSpring
 import dev.rokbot.app.ui.components.holdBackSwipeWhileDragging
@@ -151,6 +153,7 @@ internal fun isDirectlyLoadableMediaSource(source: String): Boolean {
     if (s.startsWith("http://", ignoreCase = true) ||
         s.startsWith("https://", ignoreCase = true) ||
         s.startsWith("data:", ignoreCase = true) ||
+        s.startsWith("rokbot-chunk://", ignoreCase = true) ||
         s.startsWith("content://", ignoreCase = true)
     ) {
         return true
@@ -360,13 +363,32 @@ private fun isValidImageFile(file: File): Boolean {
     }.getOrDefault(false)
 }
 
+private fun stableFullImageCacheKeyForItem(item: MediaLightboxItem): String? {
+    val raw = item.rawPath?.takeIf { it.isNotBlank() }
+    return if (raw != null) {
+        val hostKey = runCatching { RokBotApp.instance.apiService.currentHostStorageKey() }.getOrDefault("default")
+        MediaDiskCache.stableMediaCacheKey(hostKey, "", raw, "full")
+    } else {
+        item.attachmentKey?.takeIf { it.isNotBlank() }
+    }
+}
+
 private suspend fun resolveHttpImageToCache(
     context: Context,
     url: String,
     headers: Map<String, String>,
-    isVideo: Boolean = false
+    isVideo: Boolean = false,
+    stableCacheKey: String? = null
 ): File? = withContext(Dispatchers.IO) {
     runCatching {
+        if (!isVideo && !stableCacheKey.isNullOrBlank()) {
+            MediaDiskCache.peekImageFile(context, stableCacheKey)?.let { persisted ->
+                if (isValidImageFile(persisted)) {
+                    return@runCatching persisted
+                }
+                persisted.delete()
+            }
+        }
         val key = ImageViewerMath.sourceKey(url)
         val outFile = File(context.cacheDir, "viewer_http_$key.img")
         if (outFile.exists() && outFile.length() > 0L) {
@@ -379,8 +401,8 @@ private suspend fun resolveHttpImageToCache(
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         lightboxHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
+            val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
             if (!isVideo) {
-                val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
                 if (contentType.startsWith("text/html") ||
                     contentType.startsWith("application/json") ||
                     contentType.startsWith("text/plain")
@@ -397,6 +419,18 @@ private suspend fun resolveHttpImageToCache(
                 tmp.delete()
                 return@runCatching null
             }
+            if (!isVideo && !stableCacheKey.isNullOrBlank()) {
+                val persisted = MediaDiskCache.putImageBytes(
+                    context = context,
+                    cacheKey = stableCacheKey,
+                    bytes = tmp.readBytes(),
+                    mimeHint = contentType.ifBlank { "image/png" }
+                )
+                if (persisted != null && persisted.exists() && persisted.length() > 0L) {
+                    tmp.delete()
+                    return@runCatching persisted
+                }
+            }
             if (!tmp.renameTo(outFile)) {
                 tmp.copyTo(outFile, overwrite = true)
                 tmp.delete()
@@ -410,9 +444,24 @@ private suspend fun readMediaBytesFromLoadableSource(
     context: Context,
     src: String,
     headers: Map<String, String>,
-    isVideo: Boolean
+    isVideo: Boolean,
+    stableCacheKey: String? = null
 ): ByteArray? = withContext(Dispatchers.IO) {
     runCatching {
+        if (src.startsWith("${AttachmentChunkDataSource.SCHEME}://", ignoreCase = true)) {
+            val uri = Uri.parse(src)
+            val agentId = uri.getQueryParameter("agentId").orEmpty()
+            val path = uri.getQueryParameter("path").orEmpty()
+            if (agentId.isNotBlank() && path.isNotBlank()) {
+                val safeKey = ImageViewerMath.sourceKey(src)
+                val tmp = File(context.cacheDir, "viewer_chunk_$safeKey.bin")
+                val mime = RokBotApp.instance.apiService.downloadAttachmentChunksToFile(agentId, path, tmp)
+                if (mime != null && tmp.exists() && tmp.length() > 0L) {
+                    return@runCatching tmp.readBytes().takeIf { it.isNotEmpty() }
+                }
+            }
+            return@runCatching null
+        }
         if (src.startsWith("data:", true)) {
             val comma = src.indexOf(',')
             if (comma >= 0 && src.substring(0, comma).contains("base64", ignoreCase = true)) {
@@ -455,7 +504,7 @@ private suspend fun readMediaBytesFromLoadableSource(
         } else {
             prepareViewerImageSource(context, src)?.let { File(it.path) }
                 ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                    resolveHttpImageToCache(context, src, headers, isVideo = false)
+                    resolveHttpImageToCache(context, src, headers, isVideo = false, stableCacheKey = stableCacheKey)
                 } else {
                     null
                 }
@@ -474,11 +523,12 @@ private suspend fun readItemBytesForExport(
     onResolvedUpdate: ((Pair<String, Map<String, String>>) -> Unit)? = null
 ): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
     val mime = inferMimeFromFile(item.name, item.mimeType)
+    val stableKey = if (!item.isVideo) stableFullImageCacheKeyForItem(item) else null
     val result = resolveExportSourceWithFallback(
         item = item,
         resolvedOverride = resolvedOverride,
         reader = { src, headers ->
-            readMediaBytesFromLoadableSource(context, src, headers, item.isVideo)
+            readMediaBytesFromLoadableSource(context, src, headers, item.isVideo, stableCacheKey = stableKey)
         }
     ) ?: return@withContext null
     onResolvedUpdate?.invoke(result.first)
@@ -503,7 +553,8 @@ private fun inferMimeFromFile(name: String, fallback: String): String {
 private suspend fun resolveItemUriFromLoadableSource(
     context: Context,
     src: String,
-    headers: Map<String, String>
+    headers: Map<String, String>,
+    stableCacheKey: String? = null
 ): Uri? = withContext(Dispatchers.IO) {
     runCatching {
         if (src.startsWith("content://", true)) {
@@ -518,7 +569,7 @@ private suspend fun resolveItemUriFromLoadableSource(
         }
         val local = prepareViewerImageSource(context, src)?.let { File(it.path) }
             ?: if (src.startsWith("http://", true) || src.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, src, headers, isVideo = false)
+                resolveHttpImageToCache(context, src, headers, isVideo = false, stableCacheKey = stableCacheKey)
             } else {
                 File(src).takeIf { it.exists() && it.isFile && it.canRead() && it.length() > 0L }
             }
@@ -532,6 +583,7 @@ private suspend fun resolveItemUriForMarkup(
     resolvedOverride: Pair<String, Map<String, String>>? = null,
     onResolvedUpdate: ((Pair<String, Map<String, String>>) -> Unit)? = null
 ): Uri? = withContext(Dispatchers.IO) {
+    val stableKey = stableFullImageCacheKeyForItem(item)
     val primary = when {
         resolvedOverride != null && isDirectlyLoadableMediaSource(resolvedOverride.first) -> resolvedOverride
         isDirectlyLoadableMediaSource(item.source) -> item.source to item.headers
@@ -543,7 +595,7 @@ private suspend fun resolveItemUriForMarkup(
         item.lazyResolver?.invoke()?.takeIf { isDirectlyLoadableMediaSource(it.first) }
     }
     if (candidate1 != null) {
-        val uri = resolveItemUriFromLoadableSource(context, candidate1.first, candidate1.second)
+        val uri = resolveItemUriFromLoadableSource(context, candidate1.first, candidate1.second, stableCacheKey = stableKey)
         if (uri != null) {
             onResolvedUpdate?.invoke(candidate1)
             return@withContext uri
@@ -559,7 +611,7 @@ private suspend fun resolveItemUriForMarkup(
             null
         }
         if (candidate2 != null && candidate2.first != candidate1?.first) {
-            val uri = resolveItemUriFromLoadableSource(context, candidate2.first, candidate2.second)
+            val uri = resolveItemUriFromLoadableSource(context, candidate2.first, candidate2.second, stableCacheKey = stableKey)
             if (uri != null) {
                 onResolvedUpdate?.invoke(candidate2)
                 return@withContext uri
@@ -1771,15 +1823,26 @@ private fun LightboxVideoPageContent(
             item.source.takeIf { isDirectlyLoadableMediaSource(it) }?.let { it to item.headers }
         )
     }
-    var fallbackTried by remember(item.source) { mutableStateOf(false) }
-    var needsFallbackResolve by remember(item.source) { mutableStateOf(false) }
-    LaunchedEffect(item, needsFallbackResolve) {
-        if (resolvedPair == null || needsFallbackResolve) {
-            val forceFallback = needsFallbackResolve
-            needsFallbackResolve = false
-            val resolved = onRequestResolve(forceFallback)
-                ?: if (forceFallback) (item.fallbackResolver ?: item.lazyResolver)?.invoke() else item.lazyResolver?.invoke()
+    var fallbackStage by remember(item.source) { mutableIntStateOf(0) }
+    var pendingFallbackStage by remember(item.source) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(item, pendingFallbackStage) {
+        val stage = pendingFallbackStage
+        if (resolvedPair == null && stage == null) {
+            val resolved = onRequestResolve(false) ?: item.lazyResolver?.invoke()
             if (resolved != null && isDirectlyLoadableMediaSource(resolved.first)) {
+                resolvedPair = resolved
+            }
+        } else if (stage != null) {
+            pendingFallbackStage = null
+            val currentSrc = resolvedPair?.first
+            val resolved = when (stage) {
+                1 -> item.fallbackResolver?.invoke()
+                    ?: onRequestResolve(true)
+                    ?: item.lazyResolver?.invoke()
+                else -> item.lazyResolver?.invoke()
+                    ?: onRequestResolve(true)
+            }
+            if (resolved != null && isDirectlyLoadableMediaSource(resolved.first) && resolved.first != currentSrc) {
                 resolvedPair = resolved
             }
         }
@@ -1794,9 +1857,16 @@ private fun LightboxVideoPageContent(
     var scrubMs by remember { mutableLongStateOf(0L) }
     var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
 
-    val player = remember(spec) {
+    val player = remember(spec, item.attachmentKey) {
         spec?.let { (src, hdrs) ->
-            createStreamingExoPlayer(context, Uri.parse(src), hdrs).apply {
+            val apiSvc = runCatching { RokBotApp.instance.apiService }.getOrNull()
+            createStreamingExoPlayer(
+                context = context,
+                uri = Uri.parse(src),
+                headers = hdrs,
+                customCacheKey = item.attachmentKey,
+                apiService = apiSvc
+            ).apply {
                 playWhenReady = true
             }
         }
@@ -1820,9 +1890,14 @@ private fun LightboxVideoPageContent(
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    if (!fallbackTried && item.lazyResolver != null) {
-                        fallbackTried = true
-                        needsFallbackResolve = true
+                    val hasStage1 = fallbackStage == 0 && (item.fallbackResolver != null || item.lazyResolver != null)
+                    val hasStage2 = fallbackStage == 1 && item.lazyResolver != null
+                    if (hasStage1) {
+                        fallbackStage = 1
+                        pendingFallbackStage = 1
+                    } else if (hasStage2) {
+                        fallbackStage = 2
+                        pendingFallbackStage = 2
                     }
                 }
 
@@ -2031,7 +2106,8 @@ private fun LightboxPageContent(
             if (local != null) {
                 local
             } else if (effectiveSrc.startsWith("http://", true) || effectiveSrc.startsWith("https://", true)) {
-                resolveHttpImageToCache(context, effectiveSrc, effectiveHeaders, isVideo = false)?.let { cachedFile ->
+                val stableKey = stableFullImageCacheKeyForItem(item)
+                resolveHttpImageToCache(context, effectiveSrc, effectiveHeaders, isVideo = false, stableCacheKey = stableKey)?.let { cachedFile ->
                     prepareViewerImageSource(context, cachedFile.absolutePath)
                 }
             } else {

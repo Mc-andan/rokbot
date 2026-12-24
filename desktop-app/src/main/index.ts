@@ -94,8 +94,10 @@ import {
 import {
   DiskAssetCache,
   isCacheableAssetUrl,
+  isImmutableAttachmentStreamUrl,
   isImmutableVersionedAvatarUrl,
 } from './asset-cache.js';
+import { DiskMediaRangeCache } from './media-range-cache.js';
 import {
   buildFramelessChromeOptions,
   buildPopoutWindowOptions,
@@ -1099,8 +1101,24 @@ async function main(): Promise<void> {
     }
   });
 
-  // Persistent SSD cache for custom bot/user avatars and small images (zero-flicker cold start).
+  // Persistent SSD caches for custom bot/user avatars, chat images, and Range-streamed video/audio.
   const assetCache = new DiskAssetCache(path.join(userDataDir, 'asset-cache'));
+  const mediaRangeCache = new DiskMediaRangeCache(path.join(userDataDir, 'media-range-cache'));
+
+  const parseContentRangeStartAndTotal = (headers: Headers): { start: number; totalSize: number } | null => {
+    const cr = headers.get('content-range');
+    if (cr) {
+      const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(cr.trim());
+      if (m) {
+        return { start: Number(m[1]), totalSize: Number(m[3]) };
+      }
+    }
+    const cl = Number(headers.get('content-length') || 0);
+    if (Number.isFinite(cl) && cl > 0) {
+      return { start: 0, totalSize: cl };
+    }
+    return null;
+  };
 
   // Register rokbot-host:// to stream authenticated Host media/avatars/VNC without exposing Bearer tokens.
   protocol.handle('rokbot-host', async (request) => {
@@ -1129,8 +1147,13 @@ async function main(): Promise<void> {
     }
 
     const canCache = Boolean(targetParsed && isCacheableAssetUrl(targetParsed, request.method));
-    const immutable = Boolean(targetParsed && isImmutableVersionedAvatarUrl(targetParsed));
-    if (canCache && targetParsed && !request.headers.get('range')) {
+    const isMediaStream = Boolean(targetParsed && isImmutableAttachmentStreamUrl(targetParsed));
+    const immutable = Boolean(
+      targetParsed && (isImmutableVersionedAvatarUrl(targetParsed) || isMediaStream),
+    );
+    const reqRange = request.headers.get('range');
+
+    if (canCache && targetParsed && !reqRange) {
       const hit = await assetCache.get(accountKey, targetParsed);
       if (hit) {
         if (!immutable && assetCache.shouldRevalidate(accountKey, targetParsed)) {
@@ -1156,6 +1179,16 @@ async function main(): Promise<void> {
       }
     }
 
+    if (isMediaStream && targetParsed && (request.method === 'GET' || request.method === 'HEAD')) {
+      const rangeHit = await mediaRangeCache.serveCachedRange(
+        accountKey,
+        targetParsed,
+        request.method,
+        reqRange,
+      );
+      if (rangeHit) return rangeHit;
+    }
+
     const upstream = await fetch(resolved.targetUrl, {
       method: request.method,
       headers,
@@ -1169,14 +1202,33 @@ async function main(): Promise<void> {
           const agentId = targetParsed.searchParams.get('agentId') ?? '';
           const rawPath = targetParsed.searchParams.get('path') ?? '';
           if (agentId && rawPath) {
-            return await serveAttachmentViaRpcChunks({
+            const chunkResp = await serveAttachmentViaRpcChunks({
               rpc: (m, a) => hostBridge.rpc(m, a),
               cacheKey: targetParsed.origin,
               agentId,
               rawPath,
               method: request.method,
-              rangeHeader: request.headers.get('range'),
+              rangeHeader: reqRange,
             });
+            if ((chunkResp.status === 200 || chunkResp.status === 206) && chunkResp.body) {
+              const rangeInfo = parseContentRangeStartAndTotal(chunkResp.headers);
+              const ct = chunkResp.headers.get('content-type') || 'application/octet-stream';
+              if (rangeInfo) {
+                const teed = mediaRangeCache.teeStreamToCache(
+                  accountKey,
+                  targetParsed,
+                  { totalSize: rangeInfo.totalSize, contentType: ct },
+                  rangeInfo.start,
+                  chunkResp.body,
+                );
+                return new Response(teed, {
+                  status: chunkResp.status,
+                  statusText: chunkResp.statusText,
+                  headers: chunkResp.headers,
+                });
+              }
+            }
+            return chunkResp;
           }
         }
       } catch {
@@ -1205,9 +1257,9 @@ async function main(): Promise<void> {
       canCache &&
       targetParsed &&
       upstream.status === 200 &&
-      !request.headers.get('range') &&
+      !reqRange &&
       resCt.startsWith('image/') &&
-      (resLen === 0 || resLen <= 2 * 1024 * 1024)
+      (resLen === 0 || resLen <= 32 * 1024 * 1024)
     ) {
       const buf = Buffer.from(await upstream.arrayBuffer());
       void assetCache.put(accountKey, targetParsed, buf, {
@@ -1225,6 +1277,30 @@ async function main(): Promise<void> {
         statusText: upstream.statusText,
         headers: respHeaders,
       });
+    }
+
+    if (
+      isMediaStream &&
+      targetParsed &&
+      upstream.body &&
+      (upstream.status === 200 || upstream.status === 206) &&
+      (resCt.startsWith('video/') || resCt.startsWith('audio/') || reqRange)
+    ) {
+      const rangeInfo = parseContentRangeStartAndTotal(upstream.headers);
+      if (rangeInfo) {
+        const teed = mediaRangeCache.teeStreamToCache(
+          accountKey,
+          targetParsed,
+          { totalSize: rangeInfo.totalSize, contentType: resCt || 'application/octet-stream' },
+          rangeInfo.start,
+          upstream.body,
+        );
+        return new Response(teed, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: respHeaders,
+        });
+      }
     }
 
     return new Response(upstream.body, {

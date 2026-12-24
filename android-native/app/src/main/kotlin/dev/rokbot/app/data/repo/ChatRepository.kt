@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
+import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.RokBotStatusWidgetProvider
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
@@ -37,11 +38,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
-internal const val FOREGROUND_OFFLINE_GRACE_MS = 4_000L
+internal const val FOREGROUND_OFFLINE_GRACE_MS = 8_000L
 internal const val LONG_BACKGROUND_THRESHOLD_MS = 30_000L
+internal const val SOCKET_STALE_BACKGROUND_THRESHOLD_MS = 5_000L
 
 internal fun isLongBackgroundResume(backgroundedAtMs: Long, nowMs: Long): Boolean =
     backgroundedAtMs > 0L && (nowMs - backgroundedAtMs) >= LONG_BACKGROUND_THRESHOLD_MS
+
+internal fun isStaleSocketResume(backgroundedAtMs: Long, nowMs: Long): Boolean =
+    backgroundedAtMs > 0L && (nowMs - backgroundedAtMs) >= SOCKET_STALE_BACKGROUND_THRESHOLD_MS
 
 internal fun computeEffectiveOfflineState(
     streamState: StreamConnectionState,
@@ -252,6 +257,12 @@ class ChatRepository(
     private var backgroundedAtMs: Long = 0L
     @Volatile
     private var lastResumeWasLongBackground: Boolean = false
+    @Volatile
+    private var lastResumeWasStaleSocket: Boolean = false
+    @Volatile
+    private var lastEventStreamWakeAtMs: Long = 0L
+    @Volatile
+    private var lastKnownGatewayUrl: String? = null
     private var offlineGraceCheckJob: Job? = null
     private var foregroundRetryRefreshJob: Job? = null
 
@@ -425,6 +436,10 @@ class ChatRepository(
         val epoch = sessionEpoch.incrementAndGet()
         val paired = Storage.isPaired(context)
         api.invalidateGatewayCache()
+        if (!paired) {
+            api.clearLiveGatewayUrl()
+            lastKnownGatewayUrl = null
+        }
         val accounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
         _homeState.update { it.copy(isPaired = paired, savedAccounts = accounts) }
         if (paired) {
@@ -1124,17 +1139,31 @@ class ChatRepository(
 
     private fun scheduleForegroundRetryRefresh(attempt: Int = 0) {
         if (foregroundRetryRefreshJob?.isActive == true) return
-        val delayMs = if (attempt <= 0) 800L else 2_000L
+        val delays = longArrayOf(700L, 1_500L, 3_000L, 5_000L)
+        if (attempt !in delays.indices) return
+        val delayMs = delays[attempt]
         foregroundRetryRefreshJob = scope.launch(Dispatchers.IO) {
             delay(delayMs)
             if (AppContextHolder.isForeground() && Storage.isPaired(context)) {
-                launch { runCatching { refreshHomeFromHost() } }
-                val curActiveId = activeAgentId
-                if (!curActiveId.isNullOrBlank()) {
-                    launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
+                if (attempt >= 1 && _homeState.value.isOffline) {
+                    val freshGw = api.prepareTransportForForegroundResume(longBackground = false, forceProbe = true)
+                    if (!freshGw.isNullOrBlank()) {
+                        lastKnownGatewayUrl = freshGw
+                    }
+                    if (eventStream.connectionState.value != StreamConnectionState.CONNECTED) {
+                        eventStream.triggerReconnect(forceRefresh = true)
+                        lastEventStreamWakeAtMs = System.currentTimeMillis()
+                    }
                 }
-                if (attempt == 0 && _homeState.value.isOffline) {
-                    scheduleForegroundRetryRefresh(attempt = 1)
+                coroutineScope {
+                    launch { runCatching { refreshHomeFromHost() } }
+                    val curActiveId = activeAgentId
+                    if (!curActiveId.isNullOrBlank()) {
+                        launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
+                    }
+                }
+                if (_homeState.value.isOffline && attempt + 1 < delays.size) {
+                    scheduleForegroundRetryRefresh(attempt = attempt + 1)
                 }
             }
         }
@@ -1143,15 +1172,29 @@ class ChatRepository(
     suspend fun performForegroundResumeRefresh() {
         val longBg = lastResumeWasLongBackground
         lastResumeWasLongBackground = false
-        if (longBg) {
-            api.prepareTransportForForegroundResume(longBackground = true)
-            eventStream.triggerReconnect(forceRefresh = true)
+        val staleSocket = lastResumeWasStaleSocket
+        lastResumeWasStaleSocket = false
+        val needTransportCheck = longBg || staleSocket || _homeState.value.isOffline ||
+            eventStream.connectionState.value != StreamConnectionState.CONNECTED
+        if (needTransportCheck) {
+            val freshGateway = api.prepareTransportForForegroundResume(
+                longBackground = longBg,
+                forceProbe = longBg || staleSocket || _homeState.value.isOffline
+            )
+            val gatewayChanged = !freshGateway.isNullOrBlank() && freshGateway != lastKnownGatewayUrl
+            if (!freshGateway.isNullOrBlank()) {
+                lastKnownGatewayUrl = freshGateway
+            }
+            if (gatewayChanged || eventStream.connectionState.value != StreamConnectionState.CONNECTED) {
+                eventStream.triggerReconnect(forceRefresh = true)
+                lastEventStreamWakeAtMs = System.currentTimeMillis()
+            }
         }
         coroutineScope {
             launch { runCatching { refreshHomeFromHost() } }
             val curActiveId = activeAgentId
             if (!curActiveId.isNullOrBlank()) {
-                launch { runCatching { refreshActiveChat(curActiveId, force = longBg) } }
+                launch { runCatching { refreshActiveChat(curActiveId, force = longBg || staleSocket) } }
             }
         }
     }
@@ -1159,6 +1202,7 @@ class ChatRepository(
     fun onAppForeground() {
         val now = System.currentTimeMillis()
         lastResumeWasLongBackground = isLongBackgroundResume(backgroundedAtMs, now)
+        lastResumeWasStaleSocket = isStaleSocketResume(backgroundedAtMs, now)
         backgroundedAtMs = 0L
         lastForegroundResumeAtMs = now
         offlineGraceCheckJob?.cancel()
@@ -1166,6 +1210,7 @@ class ChatRepository(
         api.cancelInFlightInteractiveCalls()
         scope.launch(Dispatchers.IO) { api.onAppForeground() }
         eventStream.setForeground(true)
+        lastEventStreamWakeAtMs = now
     }
 
     fun onAppBackground() {
@@ -1177,8 +1222,13 @@ class ChatRepository(
 
     fun markForegroundActivityResumed() {
         val now = System.currentTimeMillis()
+        if (isStaleSocketResume(backgroundedAtMs, now)) {
+            lastResumeWasStaleSocket = true
+        }
         if (isLongBackgroundResume(backgroundedAtMs, now)) {
             lastResumeWasLongBackground = true
+            backgroundedAtMs = 0L
+        } else if (lastResumeWasStaleSocket && backgroundedAtMs > 0L) {
             backgroundedAtMs = 0L
         }
         val shouldRefreshGrace = lastForegroundResumeAtMs == 0L ||
@@ -1190,26 +1240,39 @@ class ChatRepository(
             scope.launch(Dispatchers.IO) { api.onAppForeground() }
         }
         val st = eventStream.connectionState.value
-        if (st != StreamConnectionState.CONNECTED) {
+        val recentlyWoke = (now - lastEventStreamWakeAtMs) in 0L until 1_500L
+        if (st != StreamConnectionState.CONNECTED && (st != StreamConnectionState.CONNECTING || !recentlyWoke)) {
             eventStream.setForeground(true)
             eventStream.triggerReconnect(forceRefresh = true)
+            lastEventStreamWakeAtMs = now
         }
     }
 
     fun onTransportChanged(recovered: Boolean) {
         api.invalidateGatewayCache()
-        api.cancelInFlightInteractiveCalls()
         scope.launch(Dispatchers.IO) {
             runCatching { api.okHttpClient.connectionPool.evictAll() }
-        }
-        eventStream.triggerReconnect(forceRefresh = true)
-        if (recovered && AppContextHolder.isForeground() && Storage.isPaired(context)) {
-            val curActiveId = activeAgentId
-            lastForegroundResumeAtMs = System.currentTimeMillis()
-            scope.launch(Dispatchers.IO) {
-                launch { runCatching { refreshHomeFromHost() } }
-                if (!curActiveId.isNullOrBlank()) {
-                    launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
+            runCatching { RokBotApp.evictImageConnections() }
+            val nextGateway = api.resolveGatewayUrl(forceRefresh = true)
+            val gatewayChanged = !nextGateway.isNullOrBlank() && nextGateway != lastKnownGatewayUrl
+            if (!nextGateway.isNullOrBlank()) {
+                lastKnownGatewayUrl = nextGateway
+            }
+            if (!recovered || gatewayChanged) {
+                api.cancelInFlightInteractiveCalls()
+            }
+            if (!recovered || gatewayChanged || eventStream.connectionState.value != StreamConnectionState.CONNECTED) {
+                eventStream.triggerReconnect(forceRefresh = true)
+                lastEventStreamWakeAtMs = System.currentTimeMillis()
+            }
+            if (recovered && AppContextHolder.isForeground() && Storage.isPaired(context)) {
+                val curActiveId = activeAgentId
+                lastForegroundResumeAtMs = System.currentTimeMillis()
+                coroutineScope {
+                    launch { runCatching { refreshHomeFromHost() } }
+                    if (!curActiveId.isNullOrBlank()) {
+                        launch { runCatching { refreshActiveChat(curActiveId, force = true) } }
+                    }
                 }
             }
         }

@@ -17,10 +17,14 @@ export interface DiskAssetHit {
   filePath: string;
 }
 
-const MAX_CACHEABLE_BYTES = 2 * 1024 * 1024; // 2 MiB per avatar/image asset
-const PRUNE_HIGH_WATER_BYTES = 80 * 1024 * 1024; // 80 MiB
-const PRUNE_LOW_WATER_BYTES = 60 * 1024 * 1024; // 60 MiB
+const MAX_CACHEABLE_BYTES = 32 * 1024 * 1024; // 32 MiB per avatar/chat image asset
+const PRUNE_HIGH_WATER_BYTES = 256 * 1024 * 1024; // 256 MiB
+const PRUNE_LOW_WATER_BYTES = 192 * 1024 * 1024; // 192 MiB
 const REVALIDATE_MIN_INTERVAL_MS = 30_000;
+
+export function isImmutableAttachmentStreamUrl(url: URL): boolean {
+  return url.pathname.includes('/local/attachments/stream');
+}
 
 export function isCacheableAssetUrl(url: URL, method: string): boolean {
   if (method.toUpperCase() !== 'GET') return false;
@@ -125,7 +129,7 @@ export class DiskAssetCache {
   }
 
   shouldRevalidate(accountKey: string, url: URL, nowMs = Date.now()): boolean {
-    if (isImmutableVersionedAvatarUrl(url)) return false;
+    if (isImmutableVersionedAvatarUrl(url) || isImmutableAttachmentStreamUrl(url)) return false;
     const key = this.computeKey(accountKey, url);
     const prev = this.lastRevalidateAt.get(key) ?? 0;
     if (nowMs - prev < REVALIDATE_MIN_INTERVAL_MS) return false;
@@ -137,9 +141,10 @@ export class DiskAssetCache {
     const headers = new Headers();
     headers.set('content-type', hit.meta.contentType);
     headers.set('content-length', String(hit.bytes.length));
+    headers.set('accept-ranges', 'bytes');
     headers.set(
       'cache-control',
-      immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+      immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
     );
     if (hit.meta.etag) headers.set('etag', hit.meta.etag);
     if (hit.meta.lastModified) headers.set('last-modified', hit.meta.lastModified);

@@ -105,6 +105,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -113,8 +114,11 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import dev.rokbot.app.NativeActivityLauncher
+import dev.rokbot.app.data.local.MediaDiskCache
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.AttachmentRef
+import dev.rokbot.app.data.remote.AttachmentChunkDataSource
+import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.StreamRequestSpec
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
@@ -1466,6 +1470,28 @@ internal fun computeSingleImageSizeDp(
     return w.coerceIn(minWidthDp, maxWidthDp) to h.coerceIn(minHeightDp, maxHeightDp)
 }
 
+internal fun stripThumbnailQueryParams(url: String): String {
+    if (!url.contains("/local/attachments/stream")) return url
+    val hashIdx = url.indexOf('#')
+    val fragment = if (hashIdx >= 0) url.substring(hashIdx) else ""
+    val withoutHash = if (hashIdx >= 0) url.substring(0, hashIdx) else url
+    val qIdx = withoutHash.indexOf('?')
+    if (qIdx < 0) return url
+    val base = withoutHash.substring(0, qIdx)
+    val query = withoutHash.substring(qIdx + 1)
+    if (query.isEmpty()) return base + fragment
+    val kept = query.split('&').filter { part ->
+        if (part.isEmpty()) {
+            false
+        } else {
+            val eqIdx = part.indexOf('=')
+            val key = if (eqIdx >= 0) part.substring(0, eqIdx) else part
+            key != "w" && key != "q"
+        }
+    }
+    return if (kept.isEmpty()) base + fragment else "$base?${kept.joinToString("&")}$fragment"
+}
+
 @Composable
 private fun AttachmentListSection(
     attachments: List<AttachmentRef>,
@@ -1489,15 +1515,17 @@ private fun AttachmentListSection(
     var fileMenuRef by remember { mutableStateOf<AttachmentRef?>(null) }
 
     fun openGalleryAt(imageRefs: List<AttachmentRef>, resolvedMap: Map<Int, Pair<String, Map<String, String>>>, index: Int, resolvedSrc: String) {
+        val hostStorageKey = repository.api.currentHostStorageKey()
         val galleryItems = imageRefs.mapIndexed { idx, refItem ->
             val cachedPair = resolvedMap[idx]?.takeIf { isDirectlyLoadableMediaSource(it.first) }
                 ?: if (idx == index && isDirectlyLoadableMediaSource(resolvedSrc)) {
                     resolvedSrc to emptyMap()
                 } else {
-                    peekResolvedAttachmentImageSource(refItem, agentId, context)
+                    peekResolvedAttachmentImageSource(refItem, agentId, context, hostStorageKey, "full")
                 }
+            val fullResSource = cachedPair?.first?.let(::stripThumbnailQueryParams).orEmpty()
             MediaLightboxItem(
-                source = cachedPair?.first.orEmpty(),
+                source = fullResSource,
                 name = refItem.resolvedName,
                 mimeType = refItem.resolvedMime ?: "image/png",
                 headers = cachedPair?.second ?: emptyMap(),
@@ -2200,7 +2228,9 @@ private fun findCachedDiskImageUri(context: Context, cacheKey: String): String? 
 internal fun peekResolvedAttachmentImageSource(
     ref: AttachmentRef,
     agentId: String,
-    context: Context? = null
+    context: Context? = null,
+    hostKey: String = "default",
+    variant: String = "full"
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
@@ -2222,6 +2252,20 @@ internal fun peekResolvedAttachmentImageSource(
         return result
     }
     if (context != null) {
+        val stableKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, variant)
+        MediaDiskCache.peekImageFile(context, stableKey)?.let { persisted ->
+            val result: Pair<String, Map<String, String>> = Uri.fromFile(persisted).toString() to emptyMap()
+            resolvedImageSourceCache.put(cacheKey, result)
+            return result
+        }
+        if (variant != "full") {
+            val fullKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, "full")
+            MediaDiskCache.peekImageFile(context, fullKey)?.let { persisted ->
+                val result: Pair<String, Map<String, String>> = Uri.fromFile(persisted).toString() to emptyMap()
+                resolvedImageSourceCache.put(cacheKey, result)
+                return result
+            }
+        }
         findCachedDiskImageUri(context, cacheKey)?.let { diskUri ->
             val result: Pair<String, Map<String, String>> = diskUri to emptyMap()
             resolvedImageSourceCache.put(cacheKey, result)
@@ -2260,7 +2304,8 @@ private suspend fun persistDataUrlOrBytesToCache(
     cacheKey: String,
     dataUrl: String? = null,
     rawBytes: ByteArray? = null,
-    mimeHint: String? = null
+    mimeHint: String? = null,
+    stableDiskKey: String? = null
 ): Pair<String, Map<String, String>>? = withContext(Dispatchers.IO) {
     val bytes: ByteArray
     val mime: String
@@ -2279,14 +2324,12 @@ private suspend fun persistDataUrlOrBytesToCache(
         else -> return@withContext null
     }
     if (context != null) {
-        val ext = when {
-            mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
-            mime.contains("webp", true) -> "webp"
-            mime.contains("gif", true) -> "gif"
-            mime.contains("avif", true) -> "avif"
-            mime.contains("bmp", true) -> "bmp"
-            else -> "png"
+        if (!stableDiskKey.isNullOrBlank()) {
+            MediaDiskCache.putImageBytes(context, stableDiskKey, bytes, mime)?.let { file ->
+                return@withContext Uri.fromFile(file).toString() to emptyMap()
+            }
         }
+        val ext = MediaDiskCache.extForMime(mime)
         val written = runCatching {
             val dir = File(context.cacheDir, "att_img_cache").apply { mkdirs() }
             val file = File(dir, "${cacheKey.hashCode().toUInt().toString(16)}.$ext")
@@ -2309,13 +2352,17 @@ internal suspend fun resolveAttachmentImageSource(
     agentId: String,
     repository: ChatRepository,
     forceRpcFallback: Boolean = false,
-    context: Context? = null
+    context: Context? = null,
+    maxWidth: Int? = null
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
     val cacheKey = "$agentId|$p"
+    val hostKey = repository.api.currentHostStorageKey()
+    val variant = if (maxWidth != null && maxWidth >= 128) "w$maxWidth" else "full"
+    val stableDiskKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, variant)
     if (!forceRpcFallback) {
-        peekResolvedAttachmentImageSource(ref, agentId, context)?.let { return it }
+        peekResolvedAttachmentImageSource(ref, agentId, context, hostKey, variant)?.let { return it }
     }
 
     if (p.startsWith("data:", true) || p.startsWith("content:", true)) {
@@ -2329,7 +2376,7 @@ internal suspend fun resolveAttachmentImageSource(
         return result
     }
     if (p.startsWith("http://", true) || p.startsWith("https://", true)) {
-        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p) }.getOrNull()
+        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, p, maxWidth = maxWidth) }.getOrNull()
         val result: Pair<String, Map<String, String>> = if (spec != null && spec.url.isNotBlank()) {
             spec.url to spec.headers
         } else {
@@ -2340,12 +2387,13 @@ internal suspend fun resolveAttachmentImageSource(
     }
 
     val strippedPath = stripFileSchemePath(p)
-    val hostKey = repository.api.currentGatewayUrl()?.trimEnd('/').orEmpty()
+    val gwKey = repository.api.currentGatewayUrl()?.trimEnd('/').orEmpty()
 
-    // Prefer direct binary HTTP stream on Hosts that support image streaming (new host-native).
-    // When forceRpcFallback is true or the host rejected image streaming, fall back to RPC / /connect/attachment.
-    if (!forceRpcFallback && (hostKey.isEmpty() || hostKey !in imageStreamUnsupportedHosts)) {
-        val spec = runCatching { repository.api.attachmentStreamSpec(agentId, strippedPath) }.getOrNull()
+    // Prefer direct binary HTTP stream on Hosts that support image streaming (new host-native & upgraded legacy Host).
+    if (!forceRpcFallback && (gwKey.isEmpty() || gwKey !in imageStreamUnsupportedHosts)) {
+        val spec = runCatching {
+            repository.api.attachmentStreamSpec(agentId, strippedPath, maxWidth = maxWidth)
+        }.getOrNull()
         if (spec != null && spec.url.isNotBlank()) {
             val result: Pair<String, Map<String, String>> = spec.url to spec.headers
             resolvedImageSourceCache.put(cacheKey, result)
@@ -2364,7 +2412,13 @@ internal suspend fun resolveAttachmentImageSource(
     for (candidate in rpcCandidates) {
         val dataUrl = runCatching { repository.api.readAttachmentImage(candidate) }.getOrNull()
         if (!dataUrl.isNullOrBlank()) {
-            val persisted = persistDataUrlOrBytesToCache(context, cacheKey, dataUrl = dataUrl, mimeHint = ref.resolvedMime)
+            val persisted = persistDataUrlOrBytesToCache(
+                context = context,
+                cacheKey = cacheKey,
+                dataUrl = dataUrl,
+                mimeHint = ref.resolvedMime,
+                stableDiskKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, "full")
+            )
             if (persisted != null) {
                 resolvedImageSourceCache.put(cacheKey, persisted)
                 return persisted
@@ -2374,7 +2428,13 @@ internal suspend fun resolveAttachmentImageSource(
     if (p.startsWith("file:", true)) {
         val connectDataUrl = runCatching { repository.api.readConnectAttachment(p) }.getOrNull()
         if (!connectDataUrl.isNullOrBlank()) {
-            val persisted = persistDataUrlOrBytesToCache(context, cacheKey, dataUrl = connectDataUrl, mimeHint = ref.resolvedMime)
+            val persisted = persistDataUrlOrBytesToCache(
+                context = context,
+                cacheKey = cacheKey,
+                dataUrl = connectDataUrl,
+                mimeHint = ref.resolvedMime,
+                stableDiskKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, "full")
+            )
             if (persisted != null) {
                 resolvedImageSourceCache.put(cacheKey, persisted)
                 return persisted
@@ -2389,7 +2449,8 @@ internal suspend fun resolveAttachmentImageSource(
                 context = context,
                 cacheKey = cacheKey,
                 rawBytes = fetched.first,
-                mimeHint = fetched.second.ifBlank { ref.resolvedMime }
+                mimeHint = fetched.second.ifBlank { ref.resolvedMime },
+                stableDiskKey = stableDiskKey
             )
             if (persisted != null) {
                 resolvedImageSourceCache.put(cacheKey, persisted)
@@ -2399,6 +2460,13 @@ internal suspend fun resolveAttachmentImageSource(
     }
     return null
 }
+
+internal const val FAST_SCROLL_NETWORK_SETTLE_MS = 120L
+
+internal fun shouldDeferMediaNetworkFetch(hasLocalHit: Boolean, isScrolling: Boolean): Boolean =
+    !hasLocalHit && isScrolling
+
+val LocalChatListScrollingState = compositionLocalOf<State<Boolean>> { mutableStateOf(false) }
 
 @Composable
 private fun AttachmentImageCard(
@@ -2412,12 +2480,18 @@ private fun AttachmentImageCard(
 ) {
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
+    val scrollingState = LocalChatListScrollingState.current
+    val hostStorageKey = remember(repository) { repository.api.currentHostStorageKey() }
     val rawPathKey = remember(agentId, ref.resolvedPath, ref.dataUrl) {
         ref.dataUrl?.let { "data:${it.hashCode()}" } ?: "$agentId|${ref.resolvedPath.orEmpty()}"
     }
-    val preResolved = remember(rawPathKey) {
-        ref.dataUrl?.takeIf { it.isNotBlank() }?.let { it to emptyMap<String, String>() }
-            ?: ref.resolvedPath?.takeIf { it.isNotBlank() }?.let { resolvedImageSourceCache.get("$agentId|$it") }
+    val stableThumbKey = remember(hostStorageKey, agentId, ref.resolvedPath, ref.dataUrl) {
+        ref.resolvedPath?.takeIf { it.isNotBlank() }?.let {
+            MediaDiskCache.stableMediaCacheKey(hostStorageKey, agentId, it, "w720")
+        } ?: rawPathKey
+    }
+    val preResolved = remember(rawPathKey, hostStorageKey) {
+        peekResolvedAttachmentImageSource(ref, agentId, context, hostStorageKey, "w720")
     }
     var resolvedSource by remember(rawPathKey) { mutableStateOf(preResolved?.first) }
     var streamHeaders by remember(rawPathKey) { mutableStateOf(preResolved?.second ?: emptyMap()) }
@@ -2429,6 +2503,9 @@ private fun AttachmentImageCard(
     LaunchedEffect(rawPathKey, triedRpcFallback, retryNonce) {
         imageDecodeError = false
         if (resolvedSource == null || retryNonce > 0) {
+            if (retryNonce == 0 && shouldDeferMediaNetworkFetch(hasLocalHit = false, isScrolling = scrollingState.value)) {
+                kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
+            }
             if (retryNonce > 0) {
                 ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
             }
@@ -2438,7 +2515,8 @@ private fun AttachmentImageCard(
                 agentId = agentId,
                 repository = repository,
                 forceRpcFallback = triedRpcFallback,
-                context = context
+                context = context,
+                maxWidth = 720
             )
             resolvedSource = res?.first
             streamHeaders = res?.second ?: emptyMap()
@@ -2447,14 +2525,26 @@ private fun AttachmentImageCard(
         resolvedSource?.let { onResolved(it, streamHeaders) }
     }
 
-    val model = remember(resolvedSource, streamHeaders, rawPathKey, triedRpcFallback) {
+    val isRemoteHttpSource = resolvedSource?.startsWith("http", true) == true
+    var networkGateOpen by remember(rawPathKey, resolvedSource) {
+        mutableStateOf(!isRemoteHttpSource || !scrollingState.value)
+    }
+    LaunchedEffect(rawPathKey, resolvedSource) {
+        if (!networkGateOpen) {
+            kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
+            networkGateOpen = true
+        }
+    }
+
+    val model = remember(resolvedSource, streamHeaders, stableThumbKey, triedRpcFallback, networkGateOpen) {
+        if (!networkGateOpen) return@remember null
         val src = resolvedSource ?: return@remember null
         val cacheSuffix = if (triedRpcFallback) ":rpc" else ""
         val builder = ImageRequest.Builder(context)
             .data(src)
             .size(720, 720)
-            .memoryCacheKey("att_img:$rawPathKey$cacheSuffix")
-            .diskCacheKey("att_img:$rawPathKey$cacheSuffix")
+            .memoryCacheKey("att_img:$stableThumbKey$cacheSuffix")
+            .diskCacheKey("att_img:$stableThumbKey$cacheSuffix")
         if (streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
             val nh = NetworkHeaders.Builder().apply {
                 streamHeaders.forEach { (k, v) -> set(k, v) }
@@ -2557,26 +2647,61 @@ private fun AttachmentImageCard(
 internal fun createStreamingExoPlayer(
     context: Context,
     uri: Uri,
-    headers: Map<String, String>
+    headers: Map<String, String>,
+    customCacheKey: String? = null,
+    apiService: HostApiService? = null
 ): ExoPlayer {
-    val isHttp = uri.scheme.equals("http", true) || uri.scheme.equals("https", true)
-    return if (isHttp) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .apply {
-                if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+    val scheme = uri.scheme.orEmpty().lowercase()
+    val mediaItem = MediaItem.Builder()
+        .setUri(uri)
+        .apply {
+            if (!customCacheKey.isNullOrBlank()) {
+                setCustomCacheKey(customCacheKey)
             }
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-            .apply {
-                setMediaItem(MediaItem.fromUri(uri))
+        }
+        .build()
+    return when {
+        scheme == "http" || scheme == "https" -> {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .apply {
+                    if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
+                }
+            val dataSourceFactory = runCatching {
+                CacheDataSource.Factory()
+                    .setCache(MediaDiskCache.getVideoCache(context))
+                    .setUpstreamDataSourceFactory(httpFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            }.getOrElse { httpFactory }
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+                .apply {
+                    setMediaItem(mediaItem)
+                    prepare()
+                }
+        }
+        scheme == AttachmentChunkDataSource.SCHEME && apiService != null -> {
+            val chunkFactory = AttachmentChunkDataSource.Factory(apiService)
+            val dataSourceFactory = runCatching {
+                CacheDataSource.Factory()
+                    .setCache(MediaDiskCache.getVideoCache(context))
+                    .setUpstreamDataSourceFactory(chunkFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            }.getOrElse { chunkFactory }
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+                .apply {
+                    setMediaItem(mediaItem)
+                    prepare()
+                }
+        }
+        else -> {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(mediaItem)
                 prepare()
             }
-    } else {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
-            prepare()
         }
     }
 }
@@ -2605,14 +2730,25 @@ private suspend fun loadVideoPosterThumbnail(
     repository: ChatRepository
 ): ImageBitmap? = withContext(Dispatchers.IO) {
     val path = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return@withContext null
+    val hostKey = repository.api.currentHostStorageKey()
+    val stablePosterKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, path, "poster")
     val cacheKey = "$agentId|$path"
-    videoPosterMemoryCache.get(cacheKey)?.let { return@withContext it.asImageBitmap() }
+    videoPosterMemoryCache.get(stablePosterKey)?.let { return@withContext it.asImageBitmap() }
+
+    MediaDiskCache.peekPosterFile(context, stablePosterKey)?.let { persisted ->
+        val decoded = runCatching { decodeSampledBitmapFile(persisted.absolutePath, 720) }.getOrNull()
+        if (decoded != null) {
+            videoPosterMemoryCache.put(stablePosterKey, decoded)
+            return@withContext decoded.asImageBitmap()
+        }
+    }
 
     val diskCacheFile = File(context.cacheDir, "video_poster_${cacheKey.hashCode()}.jpg")
     if (diskCacheFile.exists() && diskCacheFile.length() > 0L) {
         val decoded = runCatching { decodeSampledBitmapFile(diskCacheFile.absolutePath, 720) }.getOrNull()
         if (decoded != null) {
-            videoPosterMemoryCache.put(cacheKey, decoded)
+            videoPosterMemoryCache.put(stablePosterKey, decoded)
+            MediaDiskCache.putPosterBitmap(context, stablePosterKey, decoded)
             return@withContext decoded.asImageBitmap()
         }
     }
@@ -2675,12 +2811,8 @@ private suspend fun loadVideoPosterThumbnail(
         raw
     }
 
-    runCatching {
-        FileOutputStream(diskCacheFile).use { out ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        }
-    }
-    videoPosterMemoryCache.put(cacheKey, scaled)
+    MediaDiskCache.putPosterBitmap(context, stablePosterKey, scaled)
+    videoPosterMemoryCache.put(stablePosterKey, scaled)
     scaled.asImageBitmap()
 }
 
@@ -2710,6 +2842,9 @@ internal suspend fun resolvePlaybackSpec(
         if (spec != null) {
             return Uri.parse(spec.url) to spec.headers
         }
+        // Stream chunk-by-chunk via ExoPlayer AttachmentChunkDataSource + SimpleCache
+        // so Legacy Host videos play immediately without waiting for full download.
+        return AttachmentChunkDataSource.buildUri(agentId, p) to emptyMap()
     }
     val mime = repository.api.downloadAttachmentChunksToFile(agentId, p, cachedFile)
     if (mime != null && cachedFile.exists() && cachedFile.length() > 0L) {
@@ -2884,7 +3019,31 @@ private fun StreamingVideoAttachmentCard(
     val isZh = LocalIsChinese.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
-    var posterBitmap by remember(ref.resolvedPath) { mutableStateOf<ImageBitmap?>(null) }
+    val scrollingState = LocalChatListScrollingState.current
+    val hostStorageKey = remember(repository) { repository.api.currentHostStorageKey() }
+    val stablePosterKey = remember(hostStorageKey, agentId, ref.resolvedPath) {
+        ref.resolvedPath?.takeIf { it.isNotBlank() }?.let {
+            MediaDiskCache.stableMediaCacheKey(hostStorageKey, agentId, it, "poster")
+        }.orEmpty()
+    }
+    val stableVideoCacheKey = remember(hostStorageKey, agentId, ref.resolvedPath) {
+        ref.resolvedPath?.takeIf { it.isNotBlank() }?.let {
+            MediaDiskCache.stableMediaCacheKey(hostStorageKey, agentId, it, "video")
+        }
+    }
+    var posterBitmap by remember(stablePosterKey) {
+        val mem = if (stablePosterKey.isNotEmpty()) videoPosterMemoryCache.get(stablePosterKey)?.asImageBitmap() else null
+        val disk = if (mem == null && stablePosterKey.isNotEmpty()) {
+            MediaDiskCache.peekPosterFile(context, stablePosterKey)?.let { file ->
+                runCatching { decodeSampledBitmapFile(file.absolutePath, 720) }.getOrNull()?.also { bmp ->
+                    videoPosterMemoryCache.put(stablePosterKey, bmp)
+                }?.asImageBitmap()
+            }
+        } else {
+            mem
+        }
+        mutableStateOf(disk)
+    }
     var durationMs by remember(ref.resolvedPath, ref.resolvedDurationMs) {
         mutableLongStateOf(ref.resolvedDurationMs ?: 0L)
     }
@@ -2899,6 +3058,14 @@ private fun StreamingVideoAttachmentCard(
             val spec = resolvePlaybackSpec(context, ref, agentId, repository)
             loading = false
             if (spec != null) {
+                val primaryScheme = spec.first.scheme.orEmpty().lowercase()
+                val rawPath = ref.resolvedPath
+                val chunkFallback: (suspend () -> Pair<String, Map<String, String>>?)? =
+                    if (!rawPath.isNullOrBlank() && (primaryScheme == "http" || primaryScheme == "https")) {
+                        { AttachmentChunkDataSource.buildUri(agentId, rawPath).toString() to emptyMap() }
+                    } else {
+                        null
+                    }
                 lightboxItem = MediaLightboxItem(
                     source = spec.first.toString(),
                     name = ref.resolvedName,
@@ -2906,6 +3073,9 @@ private fun StreamingVideoAttachmentCard(
                     headers = spec.second,
                     isVideo = true,
                     durationMs = durationMs.takeIf { it > 0L },
+                    attachmentKey = stableVideoCacheKey,
+                    rawPath = rawPath,
+                    fallbackResolver = chunkFallback,
                     lazyResolver = {
                         resolvePlaybackSpec(context, ref, agentId, repository, forceChunkDownload = true)?.let { (uri, hdrs) ->
                             uri.toString() to hdrs
@@ -2919,6 +3089,9 @@ private fun StreamingVideoAttachmentCard(
     }
 
     LaunchedEffect(ref.resolvedPath, agentId) {
+        if (shouldDeferMediaNetworkFetch(hasLocalHit = posterBitmap != null, isScrolling = scrollingState.value)) {
+            kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
+        }
         if (posterBitmap == null) {
             posterBitmap = loadVideoPosterThumbnail(context, ref, agentId, repository)
         }

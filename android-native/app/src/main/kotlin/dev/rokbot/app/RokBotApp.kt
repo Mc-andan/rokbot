@@ -40,6 +40,8 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
     lateinit var repository: ChatRepository
         private set
 
+    @Volatile
+    private var imageOkHttpClient: OkHttpClient? = null
     private val _updateTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val updateTrigger = _updateTrigger.asSharedFlow()
 
@@ -131,6 +133,7 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
                 chain.proceed(next)
             }
             .build()
+        imageOkHttpClient = authClient
 
         return ImageLoader.Builder(context)
             .memoryCache {
@@ -140,8 +143,8 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(context.cacheDir, "coil_image_cache").toOkioPath())
-                    .maxSizeBytes(128L * 1024L * 1024L)
+                    .directory(File(context.filesDir, "media_cache/coil_images").toOkioPath())
+                    .maxSizeBytes(256L * 1024L * 1024L)
                     .build()
             }
             .crossfade(false)
@@ -155,5 +158,11 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
         @Volatile
         lateinit var instance: RokBotApp
             private set
+
+        fun evictImageConnections() {
+            if (::instance.isInitialized) {
+                runCatching { instance.imageOkHttpClient?.connectionPool?.evictAll() }
+            }
+        }
     }
 }

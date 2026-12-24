@@ -334,6 +334,29 @@ const POST_SEND_ACK_PHRASES = new Set([
   '收到',
 ]);
 
+const LONG_TASK_TOOL_NAMES = new Set([
+  'box_exec',
+  'await_shell',
+  'box_gui_action',
+  'box_screenshot',
+  'box_browser_navigate',
+  'box_browser_snapshot',
+  'box_browser_act',
+  'box_browser_eval',
+  'WebSearch',
+  'WebFetch',
+  'GenerateImage',
+  'GenerateVideo',
+  'canvas_create',
+  'canvas_update',
+  'CreateAgent',
+  'CreateGroupChat',
+]);
+
+export function isLongTaskToolName(toolName: string): boolean {
+  return LONG_TASK_TOOL_NAMES.has(toolName) || toolName.startsWith('plg_cua_driver_');
+}
+
 export function isSilentSentinelText(text: string, opts?: { afterSend?: boolean }): boolean {
   const trimmed = String(text ?? '').trim();
   if (!trimmed) return true;
@@ -1496,6 +1519,8 @@ export class AgentKernel {
         this.bus.publishNotification(finalRec.ownerUserId, {
           id: notifId,
           type: 'reply',
+          kind: 'agent-done',
+          messageId: `done:${agentId}:${summary.lastActivityAt ?? endMs}`,
           agentId,
           title: finalRec.name,
           body: replyPreview,
@@ -1520,14 +1545,19 @@ export class AgentKernel {
     if (status === 'completed' && totalUsage.input > 0) {
       const cands = this.router.resolveCandidates(agentId);
       const summaryThreshold = cands[0]?.summaryThresholdTokens ?? 96_000;
-      const effectiveInput =
-        totalUsage.input + (totalUsage.cacheRead ?? 0) + (totalUsage.cacheWrite ?? 0);
-      this.compactor.compactIfNeeded({
+      const latestInputTokens =
+        this.lastObservedContext.get(agentId)?.inputTokens || this.inspectContext(agentId).usedTokens;
+      const cmpRes = await this.compactor.compactIfNeededAsync({
         agentId,
         ownerUserId: agent.ownerUserId,
-        estimatedTokens: effectiveInput + totalUsage.output,
+        estimatedTokens: latestInputTokens,
         summaryThresholdTokens: summaryThreshold,
+        useLlm: !this.isDemoLlmMode(),
+        streamSummaryFn: (p) => this.streamSummaryText(p),
       });
+      if (cmpRes.compacted) {
+        this.lastObservedContext.delete(agentId);
+      }
     }
   }
 
@@ -3448,7 +3478,7 @@ export class AgentKernel {
         }
       }
 
-      // Gentle mid-turn progress nudge for slow multi-step tool chains with nothing user-visible yet.
+      // Gentle mid-turn progress nudge for slow or long-running tool chains with nothing user-visible yet.
       if (
         !midTurnAckNudged &&
         !deliveredUserVisibleInTurn &&
@@ -3456,13 +3486,15 @@ export class AgentKernel {
         !turnOpts?.hiddenPrompt &&
         turnOpts?.role !== 'automation' &&
         !this.isDemoLlmMode() &&
-        (Date.now() - turnStartMs >= 2500 || turnState.stepIndex >= 1)
+        (Date.now() - turnStartMs >= 1500 ||
+          turnState.stepIndex >= 1 ||
+          toolCalls.some((tc) => isLongTaskToolName(tc.name)))
       ) {
         midTurnAckNudged = true;
         messages.push({
           role: 'user',
           content:
-            '<system_reminder>You have been running tools for a while without any user-visible update yet. If more steps remain, briefly share a natural one-sentence progress update while continuing; if you already have the answer, deliver it directly.</system_reminder>',
+            '<system_reminder>You started a longer task without any user-visible reply yet. If more steps remain, immediately write one crisp, natural kickoff sentence telling the user what you are doing right now while continuing; if you already have the answer, deliver it directly.</system_reminder>',
         });
       }
 

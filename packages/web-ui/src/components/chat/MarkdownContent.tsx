@@ -24,10 +24,11 @@ import {
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { dispatchRokBotOAuthCallbackUrl } from '@/lib/oauth-flow';
+import { openPluginDeepLink } from '@/lib/plugin-deeplink';
 import { resolveEffectiveTheme } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
+import { useUiStore, type RightPanelTab, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport/api-client';
 import { Modal } from '@/components/common/Modal';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
@@ -310,7 +311,7 @@ const EMPTY_AGENTS_MD: AgentSummary[] = [];
 function mdUrlTransform(url: string): string {
   const trimmed = url.trim();
   if (
-    /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+    /^(?:rokbot|rokbot-local|grokbot|sand|canvas):\/\//i.test(trimmed) ||
     /^(?:sand-workflow|sand-skill|sand-msg|mailto|tel):/i.test(trimmed) ||
     /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed)
   ) {
@@ -851,17 +852,47 @@ function transformInlineNode(
   return node;
 }
 
+const VALID_RIGHT_PANEL_TABS = new Set<RightPanelTab>([
+  'detail',
+  'files',
+  'tools',
+  'skills',
+  'routines',
+  'notifications',
+  'memory',
+  'browser',
+  'computer',
+  'canvas',
+  'library',
+  'context',
+]);
+
 function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
   const a = (anchor ?? '').toLowerCase();
-  if (a.includes('usage') || a === 'billing') return 'usage';
+  if (a.includes('usage') || a === 'billing' || a === 'plan') return 'usage';
   if (a.includes('model')) return 'models';
+  if (a.includes('coding-workbench') || a.includes('workbench')) return 'coding-workbench';
   if (a.includes('suggestion')) return 'suggestions';
   if (a.includes('proactive')) return 'proactive';
-  if (a.includes('computer')) return 'computers';
-  if (a.includes('connector') || a.includes('plugin')) return 'connectors';
-  if (a.includes('review')) return 'autoreview';
-  if (a.includes('appearance') || a.includes('notification')) return 'appearance';
-  if (a.includes('diagnostic')) return 'diagnostics';
+  if (a.includes('migrate') || a.includes('import-memory') || a.includes('data-sharing')) return 'migrate';
+  if (a.includes('computer') || a.includes('remote-desktop') || a.includes('local-execution')) return 'computers';
+  if (a.includes('connector') || a.includes('connected-apps') || a.includes('plugin')) return 'connectors';
+  if (a.includes('review') || a.includes('permission')) return 'autoreview';
+  if (
+    a.includes('appearance') ||
+    a.includes('theme') ||
+    a.includes('accent') ||
+    a.includes('avatar') ||
+    a.includes('list-arrangement') ||
+    a.includes('language') ||
+    a.includes('timezone') ||
+    a.includes('voice') ||
+    a.includes('notification') ||
+    a.includes('sound')
+  ) {
+    return 'appearance';
+  }
+  if (a.includes('diagnostic') || a.includes('network-debugger')) return 'diagnostics';
   if (a.includes('update')) return 'updates';
   if (a === 'about') return 'about';
   return 'account';
@@ -1104,10 +1135,80 @@ export function routeInAppDeepLink(rawHref: string, label?: string): boolean {
     if (parsed.entryId) {
       ui.setPendingJumpEntryId(parsed.entryId);
     }
+    if (parsed.panel && VALID_RIGHT_PANEL_TABS.has(parsed.panel as RightPanelTab)) {
+      ui.setRightPanelOpen(true);
+      ui.setRightPanelTab(parsed.panel as RightPanelTab);
+    }
     return true;
   }
   if (parsed.kind === 'settings') {
     ui.openSettings(mapAnchorToSettingsSection(parsed.anchor));
+    return true;
+  }
+  if (parsed.kind === 'panel') {
+    if (parsed.agentId) {
+      roster.selectAgent(parsed.agentId);
+    }
+    if (VALID_RIGHT_PANEL_TABS.has(parsed.tab as RightPanelTab)) {
+      ui.setRightPanelOpen(true);
+      ui.setRightPanelTab(parsed.tab as RightPanelTab);
+    }
+    return true;
+  }
+  if (parsed.kind === 'modal') {
+    switch (parsed.modal) {
+      case 'tasks':
+        ui.setTasksHubOpen(true);
+        break;
+      case 'templates':
+        ui.setTemplatesOpen(true);
+        break;
+      case 'notifications':
+        ui.setNotificationsOpen(true);
+        break;
+      case 'new-bot':
+        ui.setNewBotOpen(true);
+        break;
+      case 'new-group':
+        ui.setNewGroupOpen(true);
+        break;
+      case 'trays':
+        ui.setTraysOpen(true);
+        break;
+      case 'shortcuts':
+        ui.setShortcutsOpen(true);
+        break;
+      case 'plugin-studio':
+        ui.setPluginStudioOpen(true);
+        break;
+      case 'changelog':
+        ui.setChangelogOpen(true);
+        break;
+    }
+    return true;
+  }
+  if (parsed.kind === 'plugin') {
+    openPluginDeepLink({
+      pluginId: parsed.pluginId,
+      tabId: parsed.tabId,
+      conversationId: parsed.conversationId,
+      machineId: parsed.machineId,
+      query: parsed.query ?? {},
+    });
+    return true;
+  }
+  if (parsed.kind === 'admin') {
+    const base = (
+      useSessionStore.getState().activeAccount?.gatewayUrl ||
+      (typeof window !== 'undefined' ? window.location.origin : '')
+    ).replace(/\/+$/, '');
+    const hash = parsed.page
+      ? `#/${encodeURIComponent(parsed.page)}${parsed.tab ? `/${encodeURIComponent(parsed.tab)}` : ''}`
+      : '';
+    const targetUrl = `${base}/admin/${hash}`;
+    if (typeof window !== 'undefined') {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
     return true;
   }
   if (parsed.kind === 'connectors') {
@@ -1810,10 +1911,10 @@ const MarkdownBlockRenderer: React.FC<{
           );
         }
         const isInApp =
-          /^(?:rokbot|rokbot-local|sand|canvas):\/\//i.test(trimmed) ||
+          /^(?:rokbot|rokbot-local|grokbot|sand|canvas):\/\//i.test(trimmed) ||
           /^(?:mailto|tel):/i.test(trimmed) ||
           /\/canvas\/app\/[A-Za-z0-9][A-Za-z0-9_-]{2,63}/i.test(trimmed) ||
-          /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.test(trimmed);
+          /^#?cnv-[A-Za-z0-9_-]{2,64}$/i.exec(trimmed) !== null;
         if (isInApp) {
           const parsedLink = parseRokBotInAppUri(trimmed);
           const linkedBot =
@@ -1861,7 +1962,7 @@ const MarkdownBlockRenderer: React.FC<{
                     }
               }
               {...buildLinkMenuHandlers(trimmed, linkLabel, 'inapp')}
-              className="active:opacity-60"
+              className="underline decoration-current/45 underline-offset-[3px] hover:decoration-current active:opacity-60 cursor-pointer"
             >
               {hq ? transformInlineNode(children, [], hq) : children}
             </a>
@@ -1907,6 +2008,7 @@ const MarkdownContentInner: React.FC<{
       content.includes('@') ||
       content.includes('rokbot://') ||
       content.includes('rokbot-local://') ||
+      content.includes('grokbot://') ||
       content.includes('sand://'),
     [content],
   );

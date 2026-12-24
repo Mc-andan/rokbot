@@ -98,6 +98,7 @@ export const READ_ONLY_CONCURRENT_TOOLS: ReadonlySet<string> = new Set([
   'read_library_doc',
   'box_screen_info',
   'box_list_windows',
+  'box_browser_snapshot',
   'ListAgents',
   'ListGroupBots',
   'ReadGroupChat',

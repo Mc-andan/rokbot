@@ -121,6 +121,98 @@ export class AutoCompactionController {
       summaryEntryId: summaryId,
     };
   }
+
+  async compactIfNeededAsync(params: {
+    agentId: string;
+    ownerUserId: string;
+    estimatedTokens: number;
+    summaryThresholdTokens: number;
+    keepRecentEntries?: number;
+    useLlm?: boolean;
+    streamSummaryFn?: (p: {
+      agentId: string;
+      systemPrompt: string;
+      transcriptText: string;
+      signal: AbortSignal;
+    }) => Promise<string>;
+  }): Promise<CompactionCheckResult> {
+    if (!this.shouldCompact(params.agentId, params.estimatedTokens, params.summaryThresholdTokens)) {
+      return { compacted: false, entryCountBefore: 0, entryCountRetained: 0 };
+    }
+    const tail = this.db.getTranscriptTail(params.agentId, undefined, 2000).entries.filter(
+      (e) => !(e as { branched?: boolean }).branched,
+    );
+    const keepRecent = Math.max(8, params.keepRecentEntries ?? 16);
+    if (tail.length <= keepRecent) {
+      return { compacted: false, entryCountBefore: tail.length, entryCountRetained: tail.length };
+    }
+
+    const toArchive = tail.slice(0, tail.length - keepRecent);
+    let summaryText: string;
+    if (this.summarizer) {
+      const res = await this.summarizer.summarizeNow({
+        agentId: params.agentId,
+        entries: toArchive as unknown as SummarizableEntry[],
+        tokensBefore: params.estimatedTokens,
+        useLlm: Boolean(params.useLlm),
+        streamSummaryFn: params.streamSummaryFn,
+      });
+      summaryText = res.summary;
+    } else {
+      const lines: string[] = [];
+      for (const e of toArchive) {
+        if (e.kind === 'message') {
+          const msg = e as { role?: string; content?: string };
+          const text = String(msg.content ?? '').replace(/\s+/g, ' ').trim();
+          if (text) lines.push(`- ${msg.role ?? 'msg'}: ${text.slice(0, 140)}`);
+        } else if (e.kind === 'send-message') {
+          const sm = e as { message?: { content?: string } };
+          const text = String(sm.message?.content ?? '').replace(/\s+/g, ' ').trim();
+          if (text) lines.push(`- assistant: ${text.slice(0, 140)}`);
+        }
+        if (lines.length >= 24) break;
+      }
+      summaryText =
+        lines.length > 0
+          ? `[Auto-compacted ${toArchive.length} earlier entries (~${params.estimatedTokens} tokens)]\n${lines.join('\n')}`
+          : `[Auto-compacted ${toArchive.length} earlier entries]`;
+    }
+
+    const summaryId = `cmp-${uuid().slice(0, 10)}`;
+    const now = Date.now();
+    const tx = this.db.db.transaction(() => {
+      for (const old of toArchive) {
+        if (old.id) {
+          this.db.db
+            .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND id = ?')
+            .run(params.agentId, old.id);
+        }
+      }
+      return this.db.appendTranscriptEntry(params.agentId, {
+        id: summaryId,
+        kind: 'context-compaction',
+        summary: summaryText,
+        isSummary: true,
+        compactedCount: toArchive.length,
+        timestampMs: now,
+      } as unknown as TolerantTranscriptEntry);
+    });
+
+    const entry = tx();
+    this.lastCompactAtMs.set(params.agentId, now);
+    this.bus.publish(
+      'transcript',
+      { type: 'compacted', agentId: params.agentId, entry },
+      { ownerUserId: params.ownerUserId, agentId: params.agentId },
+    );
+
+    return {
+      compacted: true,
+      entryCountBefore: tail.length,
+      entryCountRetained: keepRecent,
+      summaryEntryId: summaryId,
+    };
+  }
 }
 
 const OVERFLOW_HARD_CAP_CHARS = 12_000;

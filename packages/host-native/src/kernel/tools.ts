@@ -16,6 +16,8 @@ import { sha256Hex, uuid } from '../util/ids.js';
 import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
+import { runBoxBrowserAction, validateBrowserUrl } from './box-browser.js';
+import { registerToolHints } from './engine/tool-hints.js';
 import type { PromptRole } from './prompt-assembler.js';
 import type { FetchLike, ToolSpec } from './providers/types.js';
 import { isValidCron, type AutomationScheduler } from './scheduler.js';
@@ -40,6 +42,10 @@ const BOX_DISABLED_TOOLS = new Set([
   'box_gui_action',
   'box_request_takeover',
   'box_send_file',
+  'box_browser_navigate',
+  'box_browser_snapshot',
+  'box_browser_act',
+  'box_browser_eval',
   'CopyToBox',
   'CopyFromBox',
 ]);
@@ -1170,7 +1176,95 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       required: ['pattern'],
     },
   },
+  {
+    name: 'box_browser_navigate',
+    description:
+      'Open a URL (http/https/about:blank) or navigate history in the cloud computer Chromium browser via CDP and return title, URL, and text preview.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Target URL for action="goto".' },
+        action: { type: 'string', enum: ['goto', 'back', 'forward', 'reload'], description: 'Navigation action (default "goto").' },
+        waitMs: { type: 'number', description: 'Extra settle wait in ms after load (default 600).' },
+      },
+    },
+  },
+  {
+    name: 'box_browser_snapshot',
+    description:
+      'Capture the current cloud computer browser DOM text and numbered interactive element refs (`e1`, `e2`, ...) for reliable clicking and typing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        maxTextChars: { type: 'number', description: 'Max visible body text chars (default 6000).' },
+        maxElements: { type: 'number', description: 'Max interactive element refs (default 60).' },
+      },
+    },
+  },
+  {
+    name: 'box_browser_act',
+    description:
+      'Interact with the cloud computer browser page: click, type, press a key, select an option, scroll, or wait. Prefer `ref` from `box_browser_snapshot`.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['click', 'type', 'press', 'select', 'scroll', 'wait'] },
+        ref: { type: 'string', description: 'Element ref from box_browser_snapshot (e.g. "e3").' },
+        selector: { type: 'string', description: 'Optional CSS selector fallback.' },
+        text: { type: 'string', description: 'Text to enter for action="type".' },
+        key: { type: 'string', description: 'Key name for action="press" (e.g. "Enter", "Tab", "Escape").' },
+        value: { type: 'string', description: 'Option value for action="select".' },
+        clear: { type: 'boolean', description: 'Clear existing value before typing (default true).' },
+        deltaY: { type: 'number', description: 'Vertical scroll pixels for action="scroll" (default 600).' },
+        waitMs: { type: 'number', description: 'Wait duration in ms.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'box_browser_eval',
+    description:
+      'Evaluate a JavaScript expression inside the active cloud computer browser page and return its JSON value (capped at 16 KB).',
+    parameters: {
+      type: 'object',
+      properties: {
+        expression: { type: 'string', description: 'JavaScript expression to evaluate in page context.' },
+      },
+      required: ['expression'],
+    },
+  },
 ];
+
+let builtinToolHintsRegistered = false;
+
+/** Register declarative context-pruning and image-retention hints for built-in kernel tools. */
+export function registerBuiltinToolHints(): void {
+  if (builtinToolHintsRegistered) return;
+  builtinToolHintsRegistered = true;
+
+  for (const name of ['box_screenshot', 'box_gui_action']) {
+    registerToolHints(name, { pruningPolicy: 'ephemeral-snapshot', imagePolicy: 'high-res-ui' });
+  }
+  for (const name of ['box_browser_snapshot', 'box_browser_act', 'box_browser_navigate']) {
+    registerToolHints(name, { pruningPolicy: 'ephemeral-snapshot' });
+  }
+  for (const name of [
+    'RecallMemory',
+    'UpdateMemory',
+    'ListTrackedTasks',
+    'CreateTrackedTasks',
+    'UpdateTrackedTasks',
+    'ListAgents',
+    'CreateAgent',
+    'CreateGroupChat',
+    'HostSystemInfo',
+  ]) {
+    registerToolHints(name, { pruningPolicy: 'keep' });
+  }
+  for (const name of ['box_read_file', 'box_exec', 'box_grep', 'WebFetch', 'WebSearch', 'doc_extract_text', 'box_browser_eval']) {
+    registerToolHints(name, { pruningPolicy: 'default' });
+  }
+}
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
 
@@ -1452,6 +1546,7 @@ export class ToolRunner {
     hooks?: ToolRunnerHooks,
   ) {
     if (hooks) this.hooks = hooks;
+    registerBuiltinToolHints();
   }
 
   setHooks(hooks: ToolRunnerHooks): void {
@@ -3705,6 +3800,32 @@ export class ToolRunner {
         output: result,
         isError: !result.ok,
       };
+    }
+
+    if (
+      toolName === 'box_browser_navigate' ||
+      toolName === 'box_browser_snapshot' ||
+      toolName === 'box_browser_act' ||
+      toolName === 'box_browser_eval'
+    ) {
+      if (toolName === 'box_browser_navigate' && String(args.action ?? 'goto').toLowerCase() === 'goto') {
+        try {
+          validateBrowserUrl(String(args.url ?? ''));
+        } catch (err) {
+          return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
+        }
+      }
+      const boxClient = this.boxManager.getClientForAgent(convId, userId);
+      if (!boxClient) return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+      const op = toolName.replace('box_browser_', '') as 'navigate' | 'snapshot' | 'act' | 'eval';
+      try {
+        return await runBoxBrowserAction(boxClient, op, args);
+      } catch (err) {
+        return {
+          output: { ok: false, error: err instanceof Error ? err.message : String(err) },
+          isError: true,
+        };
+      }
     }
 
     if (this.connectors) {

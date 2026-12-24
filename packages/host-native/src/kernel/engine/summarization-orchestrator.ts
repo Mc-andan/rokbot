@@ -13,13 +13,18 @@
 
 import { createHash } from 'node:crypto';
 
-export const STRUCTURED_SUMMARY_SYSTEM_PROMPT =
-  'Summarize the conversation below into a concise structured handoff note covering: ' +
-  '(1) user goals & preferences, ' +
-  '(2) key decisions & verified facts/paths/commands, ' +
-  '(3) completed artifacts, and ' +
-  '(4) open tasks or blockers. ' +
-  'Preserve the user language and do not invent details.';
+export const STRUCTURED_SUMMARY_SYSTEM_PROMPT = [
+  'Summarize the conversation below into a lossless, structured 7-section handoff note so work can continue seamlessly without losing any exact details.',
+  'Include all 7 headings in order (write "None" under a section only when genuinely empty):',
+  '1. ## Standing User Rules & Preferences',
+  '2. ## Agreed Decisions & Rejected Options',
+  '3. ## Exact Facts, Accounts, Paths & IDs',
+  '4. ## Recent Dated State & Open Tasks',
+  '5. ## Key User Requests',
+  '6. ## Work Done & Deliverables',
+  '7. ## Current Work & Next Step',
+  'Preserve the user language, exact file paths, IDs, commands, URLs, numbers, and error messages. Never invent details.',
+].join('\n');
 
 export const BACKGROUND_SUMMARY_THRESHOLD_RATIO = 0.85;
 const DEFAULT_SUMMARY_TIMEOUT_MS = 15_000;
@@ -41,6 +46,10 @@ export interface SummarizableEntry {
   role?: string;
   content?: string;
   name?: string;
+  output?: unknown;
+  isError?: boolean;
+  cardType?: string;
+  title?: string;
   message?: { content?: string; text?: string };
 }
 
@@ -69,19 +78,28 @@ export function computeEntriesPrefixHash(entries: SummarizableEntry[]): string {
 
 export function formatEntriesForSummary(
   entries: SummarizableEntry[],
-  maxChars: number = 24_000,
+  maxChars: number = 32_000,
 ): string {
   const lines: string[] = [];
-  for (const e of entries.slice(-80)) {
+  for (const e of entries.slice(-120)) {
     if (e.kind === 'message' && typeof e.content === 'string' && e.content.trim()) {
-      lines.push(`${e.role ?? 'user'}: ${e.content.slice(0, 500)}`);
+      lines.push(`${e.role ?? 'user'}: ${e.content.slice(0, 600)}`);
     } else if (e.kind === 'send-message') {
       const txt = e.message?.content ?? e.message?.text;
       if (typeof txt === 'string' && txt.trim()) {
-        lines.push(`assistant: ${txt.slice(0, 500)}`);
+        lines.push(`assistant: ${txt.slice(0, 600)}`);
       }
+    } else if (e.kind === 'render-card') {
+      const label = e.cardType || e.title || 'card';
+      lines.push(`render-card: ${label}${e.title && e.cardType ? ` (${e.title})` : ''}`);
     } else if (e.kind === 'tool-call' && typeof e.name === 'string' && e.name) {
       lines.push(`tool-call: ${e.name}`);
+    } else if (e.kind === 'tool-result' && e.output !== undefined) {
+      const raw = typeof e.output === 'string' ? e.output : JSON.stringify(e.output);
+      const compact = raw.replace(/\s+/g, ' ').trim().slice(0, 360);
+      if (compact) {
+        lines.push(`tool-result${e.isError ? ' [ERROR]' : ''}: ${compact}`);
+      }
     }
   }
   return lines.join('\n').slice(0, maxChars);

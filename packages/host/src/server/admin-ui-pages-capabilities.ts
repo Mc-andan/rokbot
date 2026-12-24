@@ -128,10 +128,28 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         var val = botOverrideEls[bi].value;
         if (val) {
           var prevBr = cfg.botRoutes[bid] || {};
+          var botFbEls = document.querySelectorAll('[data-bot-fb-profile="' + bid + '"]');
+          var nextBotFbs = [];
+          if (botFbEls && botFbEls.length > 0) {
+            for (var bfi = 0; bfi < botFbEls.length; bfi++) {
+              var fbPid = botFbEls[bfi].value;
+              if (!fbPid) continue;
+              var fbIdx = botFbEls[bfi].getAttribute('data-bot-fb-index');
+              var fbEfEl = document.querySelector('[data-bot-fb-effort="' + bid + '"][data-bot-fb-index="' + fbIdx + '"]');
+              nextBotFbs.push({
+                profileId: fbPid,
+                effort: fbEfEl ? fbEfEl.value : 'default',
+                order: nextBotFbs.length
+              });
+              if (nextBotFbs.length >= 12) break;
+            }
+          } else if (Array.isArray(prevBr.fallbacks)) {
+            nextBotFbs = prevBr.fallbacks.slice(0, 12);
+          }
           cfg.botRoutes[bid] = {
             profileId: val,
             effort: beEl ? beEl.value : (prevBr.effort || 'default'),
-            fallbacks: Array.isArray(prevBr.fallbacks) ? prevBr.fallbacks : []
+            fallbacks: nextBotFbs
           };
         } else {
           delete cfg.botRoutes[bid];
@@ -2052,14 +2070,45 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
 
       var bots = state.bots || [];
       var botRoutesRowsHtml = bots.map(function (b) {
-        var curBr = botRoutes[b.id] || { profileId: '', effort: 'default' };
+        var curBr = botRoutes[b.id] || { profileId: '', effort: 'default', fallbacks: [] };
         var isCustomBot = Boolean(curBr.profileId);
+        var botFbs = Array.isArray(curBr.fallbacks) ? curBr.fallbacks : [];
+        var botFbRowsHtml = isCustomBot && botFbs.length > 0
+          ? '<div class="bot-fb-list">' +
+            botFbs.map(function (fb, fi) {
+              return (
+                '<div class="bot-fb-row">' +
+                '<span class="route-step-badge is-bot-fb">' + esc(t('次选 ', 'FB ')) + (fi + 1) + '</span>' +
+                renderModelPickerTriggerHtml({
+                  selectedProfileId: fb.profileId,
+                  dataAttr: 'data-bot-fb-profile="' + esc(b.id) + '" data-bot-fb-index',
+                  dataVal: String(fi),
+                  triggerDataAttr: 'data-bot-fb-picker="' + esc(b.id) + '" data-bot-fb-index',
+                  triggerDataVal: String(fi),
+                  wrapStyle: 'flex:1;min-width:160px'
+                }) +
+                profileTunePill(fb.profileId) +
+                '<select class="select" data-select-compact="1" style="width:92px;flex-shrink:0" data-bot-fb-effort="' + esc(b.id) + '" data-bot-fb-index="' + fi + '">' + effortOpts(fb.effort) + '</select>' +
+                '<div class="bot-fb-move-group">' +
+                '<button type="button" class="bot-fb-move-btn" data-move-bot-fb-up="' + esc(b.id) + '" data-bot-fb-index="' + fi + '"' + (fi === 0 ? ' disabled' : '') + ' title="' + esc(t('上移', 'Move up')) + '">↑</button>' +
+                '<button type="button" class="bot-fb-move-btn" data-move-bot-fb-down="' + esc(b.id) + '" data-bot-fb-index="' + fi + '"' + (fi >= botFbs.length - 1 ? ' disabled' : '') + ' title="' + esc(t('下移', 'Move down')) + '">↓</button>' +
+                '</div>' +
+                '<button type="button" class="route-del-btn" data-del-bot-fb="' + esc(b.id) + '" data-bot-fb-index="' + fi + '" title="' + esc(t('移除次选模型', 'Remove fallback')) + '">' + CLOSE_X_SVG + '</button>' +
+                '</div>'
+              );
+            }).join('') +
+            (botFbs.length < 12
+              ? '<div class="row" style="justify-content:flex-end;margin-top:2px"><button type="button" class="btn btn-ghost btn-xs" data-add-bot-fb="' + esc(b.id) + '">+ ' + esc(t('添加次选回退模型', 'Add Fallback')) + ' (' + botFbs.length + '/12)</button></div>'
+              : '') +
+            '</div>'
+          : '';
         return (
-          '<div class="list-row" style="gap:12px;flex-wrap:nowrap;align-items:center">' +
+          '<div class="bot-route-block">' +
+          '<div class="bot-route-primary">' +
           '<div class="row" style="gap:10px;min-width:0;flex:1;flex-wrap:nowrap">' +
           RokBotSvg.botAvatar(b.avatarStyle || 'orb', b.avatarColor || 'blue', 32) +
           '<div style="min-width:0">' +
-          '<div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.name || b.id) + '</div>' +
+          '<div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.name || b.id) + (botFbs.length > 0 ? ' <span class="badge badge-info" style="font-size:10px;padding:1px 6px">' + esc(t(botFbs.length + ' 次选', botFbs.length + ' FB')) + '</span>' : '') + '</div>' +
           '<div class="mono" style="font-size:11px;color:var(--text-muted)">' + esc(b.id) + '</div>' +
           '</div>' +
           '</div>' +
@@ -2071,11 +2120,14 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             dataVal: b.id,
             triggerDataAttr: 'data-bot-override-picker',
             triggerDataVal: b.id,
-            wrapStyle: 'width:260px;max-width:46vw'
+            wrapStyle: 'width:240px;max-width:42vw'
           }) +
           (isCustomBot ? profileTunePill(curBr.profileId) : '') +
-          '<select class="select" data-select-compact="1"' + (!isCustomBot ? ' data-select-muted="1"' : '') + ' style="width:96px;flex-shrink:0" data-bot-override-effort="' + esc(b.id) + '">' + effortOpts(curBr.effort) + '</select>' +
+          '<select class="select" data-select-compact="1"' + (!isCustomBot ? ' data-select-muted="1"' : '') + ' style="width:92px;flex-shrink:0" data-bot-override-effort="' + esc(b.id) + '">' + effortOpts(curBr.effort) + '</select>' +
+          (botFbs.length < 12 ? '<button type="button" class="btn btn-secondary btn-xs" style="white-space:nowrap;flex-shrink:0" data-add-bot-fb="' + esc(b.id) + '" title="' + esc(t('为该 Bot 添加次选回退模型', 'Add fallback model for this Bot')) + '">+ ' + esc(t('次选', 'FB')) + '</button>' : '') +
           '</div>' +
+          '</div>' +
+          botFbRowsHtml +
           '</div>'
         );
       }).join('');
@@ -2083,7 +2135,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var botRoutesCardHtml =
         '<div class="card-flush" style="margin-bottom:16px" id="botRoutesCard">' +
         '<div class="row" style="padding:14px 18px;border-bottom:1px solid var(--border-subtle);justify-content:space-between">' +
-        '<div><strong style="font-size:14px">' + esc(t('单 Bot 专属模型路由', 'Per-Bot Model Routes')) + '</strong><div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('为特定 Bot 指定专属模型与推理强度，未指定时沿用默认主路由', 'Assign dedicated models per Bot; unset entries inherit the default route')) + '</div></div>' +
+        '<div><strong style="font-size:14px">' + esc(t('单 Bot 专属模型路由', 'Per-Bot Model Routes')) + '</strong><div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('为特定 Bot 指定专属主模型与最多 12 个有序次选回退模型，未指定时沿用默认主路由', 'Assign a primary model and up to 12 ordered fallback models per Bot')) + '</div></div>' +
         '<button type="button" class="btn btn-secondary btn-sm" id="saveBotRoutesBtn">' + esc(t('保存 Bot 路由', 'Save Bot Routes')) + '</button>' +
         '</div>' +
         (botRoutesRowsHtml || '<div class="list-row" style="color:var(--text-muted)">' + esc(state.botsLoading ? t('正在加载 Bot 列表...', 'Loading Bots...') : t('暂无可用 Bot', 'No Bots available')) + '</div>') +
@@ -3499,12 +3551,109 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             } else {
               delete cfg.botRoutes[botId];
             }
-            var botEfEl = document.querySelector('[data-bot-override-effort="' + botId + '"]');
-            if (botEfEl && botEfEl.parentNode && botEfEl.parentNode.classList && botEfEl.parentNode.classList.contains('rok-select')) {
-              botEfEl.parentNode.classList.toggle('is-inherit-muted', !nextProfileId);
-            }
+            render();
           }
         });
+      };
+    }
+
+    var botFbPickers = document.querySelectorAll('[data-bot-fb-picker]');
+    for (var bfp = 0; bfp < botFbPickers.length; bfp++) {
+      botFbPickers[bfp].onclick = function () {
+        var btnEl = this;
+        var botId = btnEl.getAttribute('data-bot-fb-picker');
+        var fbIdx = Number(btnEl.getAttribute('data-bot-fb-index'));
+        openModelPickerPopover(btnEl, {
+          allowInherit: false,
+          onSelect: function (nextProfileId) {
+            if (!nextProfileId) return;
+            var cfg = state.modelResp.config;
+            captureRoutingFormDraft(cfg);
+            var br = cfg.botRoutes && cfg.botRoutes[botId];
+            if (br && Array.isArray(br.fallbacks) && br.fallbacks[fbIdx]) {
+              br.fallbacks[fbIdx].profileId = nextProfileId;
+            }
+            render();
+          }
+        });
+      };
+    }
+
+    var addBotFbBtns = document.querySelectorAll('[data-add-bot-fb]');
+    for (var abf = 0; abf < addBotFbBtns.length; abf++) {
+      addBotFbBtns[abf].onclick = function () {
+        var botId = this.getAttribute('data-add-bot-fb');
+        var cfg = state.modelResp.config;
+        captureRoutingFormDraft(cfg);
+        var profs = cfg.profiles || [];
+        if (!profs.length) return;
+        cfg.botRoutes = cfg.botRoutes || {};
+        var defPid = (cfg.defaultRoute && cfg.defaultRoute.profileId) || profs[0].id;
+        var br = cfg.botRoutes[botId];
+        if (!br || !br.profileId) {
+          br = { profileId: defPid, effort: (cfg.defaultRoute && cfg.defaultRoute.effort) || 'default', fallbacks: [] };
+          cfg.botRoutes[botId] = br;
+        }
+        br.fallbacks = Array.isArray(br.fallbacks) ? br.fallbacks : [];
+        if (br.fallbacks.length >= 12) {
+          toast(t('每个 Bot 最多支持 12 个次选回退模型', 'Up to 12 fallback models per Bot'), 'warning');
+          return;
+        }
+        var usedIds = {};
+        usedIds[br.profileId] = true;
+        for (var ui = 0; ui < br.fallbacks.length; ui++) usedIds[br.fallbacks[ui].profileId] = true;
+        var nextCand = profs.find(function (p) { return !usedIds[p.id]; }) || profs[1] || profs[0];
+        br.fallbacks.push({ profileId: nextCand.id, effort: 'default', order: br.fallbacks.length });
+        render();
+      };
+    }
+
+    var delBotFbBtns = document.querySelectorAll('[data-del-bot-fb]');
+    for (var dbf = 0; dbf < delBotFbBtns.length; dbf++) {
+      delBotFbBtns[dbf].onclick = function () {
+        var botId = this.getAttribute('data-del-bot-fb');
+        var fbIdx = Number(this.getAttribute('data-bot-fb-index'));
+        var cfg = state.modelResp.config;
+        captureRoutingFormDraft(cfg);
+        var br = cfg.botRoutes && cfg.botRoutes[botId];
+        if (br && Array.isArray(br.fallbacks)) {
+          br.fallbacks.splice(fbIdx, 1);
+        }
+        render();
+      };
+    }
+
+    var moveBotFbUpBtns = document.querySelectorAll('[data-move-bot-fb-up]');
+    for (var mbu = 0; mbu < moveBotFbUpBtns.length; mbu++) {
+      moveBotFbUpBtns[mbu].onclick = function () {
+        var botId = this.getAttribute('data-move-bot-fb-up');
+        var fbIdx = Number(this.getAttribute('data-bot-fb-index'));
+        var cfg = state.modelResp.config;
+        captureRoutingFormDraft(cfg);
+        var br = cfg.botRoutes && cfg.botRoutes[botId];
+        if (br && Array.isArray(br.fallbacks) && fbIdx > 0) {
+          var tmp = br.fallbacks[fbIdx - 1];
+          br.fallbacks[fbIdx - 1] = br.fallbacks[fbIdx];
+          br.fallbacks[fbIdx] = tmp;
+        }
+        render();
+      };
+    }
+
+    var moveBotFbDownBtns = document.querySelectorAll('[data-move-bot-fb-down]');
+    for (var mbd = 0; mbd < moveBotFbDownBtns.length; mbd++) {
+      moveBotFbDownBtns[mbd].onclick = function () {
+        var botId = this.getAttribute('data-move-bot-fb-down');
+        var fbIdx = Number(this.getAttribute('data-bot-fb-index'));
+        var cfg = state.modelResp.config;
+        captureRoutingFormDraft(cfg);
+        var br = cfg.botRoutes && cfg.botRoutes[botId];
+        if (br && Array.isArray(br.fallbacks) && fbIdx < br.fallbacks.length - 1) {
+          var tmp = br.fallbacks[fbIdx + 1];
+          br.fallbacks[fbIdx + 1] = br.fallbacks[fbIdx];
+          br.fallbacks[fbIdx] = tmp;
+        }
+        render();
       };
     }
 
@@ -3562,6 +3711,10 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       captureRoutingFormDraft(cfg);
       cfg.defaultRoute = cfg.defaultRoute || { profileId: cfg.profiles[0].id, effort: 'default', fallbacks: [] };
       cfg.defaultRoute.fallbacks = cfg.defaultRoute.fallbacks || [];
+      if (cfg.defaultRoute.fallbacks.length >= 12) {
+        toast(t('最多支持 12 个备用模型', 'Up to 12 fallback models'), 'warning');
+        return;
+      }
       var fallbackCandidate = cfg.profiles[1] || cfg.profiles[0];
       cfg.defaultRoute.fallbacks.push({ profileId: fallbackCandidate.id, effort: 'default' });
       render();

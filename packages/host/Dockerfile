@@ -29,6 +29,8 @@ RUN set -e; \
   fi; \
   cp "$PKG/package.json" /app/package.json; \
   cp -r "$PKG/dist" /app/dist; \
+  if [ -d "$PKG/locales" ]; then cp -r "$PKG/locales" /app/locales; else mkdir -p /app/locales; fi; \
+  if [ -f "$PKG/start-container.mjs" ]; then cp "$PKG/start-container.mjs" /app/start-container.mjs; fi; \
   if [ -d /src/packages/web-ui/dist ]; then \
     cp -r /src/packages/web-ui/dist /app/web-dist; \
   else \
@@ -48,8 +50,10 @@ ENV NODE_ENV=production \
 
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/locales ./locales
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/web-dist ./web-dist
+COPY --from=build /app/start-container.mjs ./start-container.mjs
 
 VOLUME ["/data"]
 EXPOSE 18990
@@ -57,4 +61,4 @@ EXPOSE 18990
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||18990)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["sh", "-c", "if [ -f /app/web-dist/index.html ] || [ -n \"${ROKBOT_WEB_DIST}\" ]; then exec node dist/cli.standalone.mjs --host \"${HOST}\" --port \"${PORT}\" --data \"${ROKBOT_DATA_DIR}\" --web-dist \"${ROKBOT_WEB_DIST:-/app/web-dist}\"; else exec node dist/cli.standalone.mjs --host \"${HOST}\" --port \"${PORT}\" --data \"${ROKBOT_DATA_DIR}\"; fi"]
+CMD ["node", "/app/start-container.mjs"]

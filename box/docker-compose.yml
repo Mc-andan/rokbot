@@ -64,8 +64,12 @@ services:
       ROKBOT_TTS_URL: ${ROKBOT_TTS_URL:-http://host.docker.internal:5050/v1/audio/speech}
       ROKBOT_TTS_API_KEY: ${ROKBOT_TTS_API_KEY:-}
       ROKBOT_HOST_MEMORY_MOUNTS: "1"
+      ROKBOT_BOX_CONTAINER: ${ROKBOT_BOX_CONTAINER:-rokbot-box}
+      ROKBOT_BOX_UPSTREAM_IMAGE: ${ROKBOT_BOX_UPSTREAM_IMAGE:-}
     volumes:
       - host-data:/data
+      # Optional: uncomment to enable one-click Box image upgrades from the Admin Console
+      # - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
 
 volumes:

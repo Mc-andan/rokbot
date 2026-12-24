@@ -150,18 +150,24 @@ ${ADMIN_UI_PAGES_OPS_JS}
     var demoBadge = (state.status && state.status.demoLlm)
       ? '<span class="badge badge-warning">Demo LLM</span>'
       : '<span class="badge badge-success">Real LLM</span>';
-    var hostVer = (state.status && state.status.hostVersion) || '0.1.10-native';
+    var hostVer = (state.status && state.status.hostVersion) || '0.1.13-native';
+    var updInfo = typeof getUpdateBadgeInfo === 'function' ? getUpdateBadgeInfo() : null;
 
     return (
       '<div class="app-shell">' +
       (state.sidebarOpen ? '<div class="mobile-backdrop" id="mobileBackdrop"></div>' : '') +
       '<aside class="sidebar' + (state.sidebarOpen ? ' open' : '') + '" id="sidebar">' +
+      '<div class="sidebar-top-wrap">' +
       '<div class="sidebar-top">' +
       '<div class="brand-row">' +
       RokBotSvg.livingLogo(32, 'sb-logo', true) +
       '<div class="brand-title"><span>RokBot</span><span class="brand-subtitle">Host</span></div>' +
       '</div>' +
       '<a href="/web/" class="btn btn-ghost btn-sm" title="' + esc(t('打开工作区', 'Open Web UI')) + '">' + RokBotSvg.icon('external', 15) + '</a>' +
+      '</div>' +
+      '<div id="topLeftUpdateWrap">' +
+      (updInfo ? '<button type="button" class="sb-update-pill" id="topLeftUpdateBtn"><span class="sb-update-dot"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(updInfo.label) + '</span></button>' : '') +
+      '</div>' +
       '</div>' +
       '<nav class="sidebar-nav" aria-label="' + esc(t('主导航', 'Primary navigation')) + '">' + navHtml + '</nav>' +
       '<div class="sidebar-bottom">' +
@@ -176,7 +182,7 @@ ${ADMIN_UI_PAGES_OPS_JS}
       langSelectHtml('sbLangSelect') +
       '</div>' +
       '<div class="row" style="justify-content:space-between;gap:6px">' +
-      '<span class="badge">' + esc(hostVer) + '</span>' +
+      '<button type="button" class="badge" id="sbVersionBtn" style="cursor:pointer;border:none" title="' + esc(t('检查更新与更新日志', 'Check updates & changelog')) + '">' + esc(hostVer) + '</button>' +
       demoBadge +
       '</div>' +
       '<div class="user-strip">' +
@@ -195,7 +201,12 @@ ${ADMIN_UI_PAGES_OPS_JS}
       '<div class="mobile-header">' +
       '<button type="button" class="btn btn-ghost btn-sm" id="mobileMenuBtn" aria-label="' + esc(t('菜单', 'Menu')) + '">' + RokBotSvg.icon('menu', 18) + '</button>' +
       '<div class="brand-title"><span>RokBot</span><span class="brand-subtitle">Host</span></div>' +
+      '<div class="row" style="gap:6px;align-items:center">' +
+      '<span id="mobileTopUpdateWrap">' +
+      (updInfo ? '<button type="button" class="mobile-update-btn" id="mobileTopUpdateBtn"><span class="sb-update-dot"></span><span>' + esc(t('更新', 'Update')) + '</span></button>' : '') +
+      '</span>' +
       '<a href="/web/" class="btn btn-ghost btn-sm" title="' + esc(t('打开工作区', 'Open Web UI')) + '">' + RokBotSvg.icon('external', 16) + '</a>' +
+      '</div>' +
       '</div>' +
       '<main class="page-container" id="pageContainer">' + renderActivePage() + '</main>' +
       '</div>' +
@@ -237,6 +248,12 @@ ${ADMIN_UI_PAGES_OPS_JS}
       state.user = null;
       render();
     };
+    var topUpdBtn = document.getElementById('topLeftUpdateBtn');
+    if (topUpdBtn) topUpdBtn.onclick = function () { void openSystemUpdateModal(false); };
+    var mobUpdBtn = document.getElementById('mobileTopUpdateBtn');
+    if (mobUpdBtn) mobUpdBtn.onclick = function () { void openSystemUpdateModal(false); };
+    var sbVerBtn = document.getElementById('sbVersionBtn');
+    if (sbVerBtn) sbVerBtn.onclick = function () { void openSystemUpdateModal(true); };
     var pageContainer = document.getElementById('pageContainer');
     if (pageContainer) {
       pageContainer.addEventListener('click', function (ev) {
@@ -360,6 +377,12 @@ ${ADMIN_UI_PAGES_OPS_JS}
     render();
     if (state.authenticated && !state.setupWizardActive) {
       await loadPageData(state.page);
+      void loadSystemUpdatesOverview(false);
+      if (!state.systemUpdateTimer) {
+        state.systemUpdateTimer = setInterval(function () {
+          void loadSystemUpdatesOverview(false);
+        }, 15 * 60 * 1000);
+      }
     }
   }
 

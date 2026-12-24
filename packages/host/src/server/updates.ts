@@ -25,9 +25,11 @@ const MAX_PROXY_BYTES = 512 * 1024 * 1024;
 const MAX_WEB_UPDATE_BYTES = 128 * 1024 * 1024;
 const MAX_WEB_EXTRACTED_BYTES = 256 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
-const INITIAL_POLL_DELAY_MS = 15_000;
+const INITIAL_POLL_DELAY_MS = 5_000;
 const WEB_DIST_ACTIVE_DIRNAME = 'web-dist-active';
 const WEB_DIST_VERSION_FILE = '.rokbot-web-version.json';
+export const HOST_DIST_ACTIVE_DIRNAME = 'host-dist-active';
+export const HOST_DIST_META_FILE = '.rokbot-host-active.json';
 
 function parseOctal(buf: Buffer): number {
   const str = buf.toString('ascii').replace(/\0.*$/, '').trim();
@@ -179,6 +181,8 @@ export interface ApplyHostUpdateResult {
   appliedAt: string;
   downloadUrl: string;
   installDir: string;
+  activeHostDir: string;
+  activeScriptPath: string;
   webUpdated: boolean;
   restarting: boolean;
   seamless: true;
@@ -186,7 +190,7 @@ export interface ApplyHostUpdateResult {
 }
 
 export type UpdateTrack = 'stable' | 'beta';
-export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web' | 'host';
+export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web' | 'host' | 'box';
 
 export interface HostUpdatesPlatformUrls {
   android?: string;
@@ -196,6 +200,7 @@ export interface HostUpdatesPlatformUrls {
   linux?: string;
   web?: string;
   host?: string;
+  box?: string;
 }
 
 export interface HostUpdatesConfig {
@@ -280,8 +285,8 @@ export const DEFAULT_UPDATES_CONFIG: HostUpdatesConfig = {
   updatedAt: new Date(0).toISOString(),
 };
 
-const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'linux', 'web', 'host'];
-const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'web', 'host'];
+const ALL_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'linux', 'web', 'host', 'box'];
+const DEFAULT_SYNC_PLATFORMS: UpdatePlatformKey[] = ['android', 'ios', 'mac', 'win', 'web', 'host', 'box'];
 
 export function normalizeUpdatePlatform(raw: string): UpdatePlatformKey | null {
   const s = raw.trim().toLowerCase().replace(/\.json$/i, '');
@@ -292,6 +297,7 @@ export function normalizeUpdatePlatform(raw: string): UpdatePlatformKey | null {
   if (s === 'linux') return 'linux';
   if (s === 'web') return 'web';
   if (s === 'host' || s === 'server' || s === 'host-native') return 'host';
+  if (s === 'box' || s === 'box-native' || s === 'sandbox') return 'box';
   return null;
 }
 
@@ -428,7 +434,12 @@ export class HostUpdatesService {
       fetchImpl?: FetchLike;
       lookupFn?: DnsLookupFn;
       allowPrivateUpstream?: boolean;
-      onHostUpdatedRestart?: (info: { version: string; previousVersion: string | null; installDir: string }) => void;
+      onHostUpdatedRestart?: (info: {
+        version: string;
+        previousVersion: string | null;
+        installDir: string;
+        activeScriptPath?: string;
+      }) => void;
     } = {},
   ) {
     this.dataDir = opts.dataDir;
@@ -470,7 +481,7 @@ export class HostUpdatesService {
     const rawUrls =
       raw.platformUrls && typeof raw.platformUrls === 'object' ? raw.platformUrls : {};
     const platformUrls: HostUpdatesPlatformUrls = {};
-    for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host'] as const) {
+    for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host', 'box'] as const) {
       const v = rawUrls[k];
       if (typeof v === 'string' && v.trim()) platformUrls[k] = v.trim();
     }
@@ -520,7 +531,7 @@ export class HostUpdatesService {
     const platformUrls: HostUpdatesPlatformUrls = { ...current.platformUrls };
     if (patch.platformUrls && typeof patch.platformUrls === 'object' && !Array.isArray(patch.platformUrls)) {
       const incoming = patch.platformUrls as Record<string, unknown>;
-      for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host'] as const) {
+      for (const k of ['android', 'ios', 'macos', 'windows', 'linux', 'web', 'host', 'box'] as const) {
         if (!(k in incoming)) continue;
         const val = typeof incoming[k] === 'string' ? (incoming[k] as string).trim() : '';
         if (!val) {
@@ -740,6 +751,20 @@ export class HostUpdatesService {
       }
 
       if (!resp.ok) {
+        if (platform === 'box' && resp.status === 404) {
+          // Upstream box.json is optional when Box image updates come from OCI registry digests.
+          const emptyEntry: PlatformManifestCacheEntry = {
+            manifest: {},
+            upstreamUrl,
+            fetchedAt: new Date().toISOString(),
+            fetchedAtMs: Date.now(),
+          };
+          this.memCache.set(platform, emptyEntry);
+          const state = this.loadState();
+          state.cache[platform] = emptyEntry;
+          this.saveState(state);
+          return { disabled: false, manifest: {} };
+        }
         throw new Error(`HTTP ${resp.status} from ${upstreamUrl}`);
       }
       const text = await resp.text();
@@ -1158,6 +1183,47 @@ export class HostUpdatesService {
     }
   }
 
+  private writeHostBundleToDir(hostRoot: string, targetDir: string): void {
+    fs.mkdirSync(targetDir, { recursive: true });
+    this.swapFileAtomically(
+      path.join(hostRoot, 'dist', 'cli.standalone.mjs'),
+      path.join(targetDir, 'dist', 'cli.standalone.mjs'),
+    );
+
+    const newPkgSrc = path.join(hostRoot, 'package.json');
+    if (fs.existsSync(newPkgSrc)) {
+      this.swapFileAtomically(newPkgSrc, path.join(targetDir, 'package.json'));
+    }
+    const startShSrc = path.join(hostRoot, 'start.sh');
+    if (fs.existsSync(startShSrc)) {
+      const startDst = path.join(targetDir, 'start.sh');
+      this.swapFileAtomically(startShSrc, startDst);
+      try {
+        fs.chmodSync(startDst, 0o755);
+      } catch {
+        // ignore
+      }
+    }
+    const localesSrc = path.join(hostRoot, 'locales');
+    if (fs.existsSync(localesSrc)) {
+      const localesDst = path.join(targetDir, 'locales');
+      const localesTmp = `${localesDst}.rokbot-tmp-${uuid().slice(0, 6)}`;
+      const localesPrev = `${localesDst}.rokbot-prev-${Date.now()}`;
+      fs.cpSync(localesSrc, localesTmp, { recursive: true });
+      if (fs.existsSync(localesDst)) {
+        fs.renameSync(localesDst, localesPrev);
+      }
+      fs.renameSync(localesTmp, localesDst);
+      fs.rmSync(localesPrev, { recursive: true, force: true });
+    }
+  }
+
+  getCachedManifest(platform: UpdatePlatformKey): Record<string, unknown> | null {
+    const entry = this.memCache.get(platform) ?? this.loadState().cache[platform];
+    if (!entry || !entry.manifest || Object.keys(entry.manifest).length === 0) return null;
+    return entry.manifest;
+  }
+
   private async applyHostUpdateInternal(opts: {
     refresh?: boolean;
     track?: string;
@@ -1200,12 +1266,13 @@ export class HostUpdatesService {
     }
 
     const stagingDir = path.join(dataDir, `host-update-staging-${uuid().slice(0, 8)}`);
+    const activeHostDir = path.resolve(path.join(dataDir, HOST_DIST_ACTIVE_DIRNAME));
     const defaultInstallDir =
       opts.installDir?.trim() ||
       process.env.ROKBOT_HOST_INSTALL_DIR?.trim() ||
       (process.argv[1] && process.argv[1].endsWith('cli.standalone.mjs')
         ? path.resolve(path.dirname(process.argv[1]), '..')
-        : path.join(dataDir, 'host-dist-active'));
+        : activeHostDir);
     const installDir = path.resolve(defaultInstallDir);
 
     let previousVersion: string | null = null;
@@ -1231,38 +1298,32 @@ export class HostUpdatesService {
         throw badRequest('host update archive does not contain dist/cli.standalone.mjs');
       }
 
-      fs.mkdirSync(installDir, { recursive: true });
-      // Atomically replace runtime bundle files without ever touching .data / dataDir.
-      this.swapFileAtomically(
-        path.join(hostRoot, 'dist', 'cli.standalone.mjs'),
-        path.join(installDir, 'dist', 'cli.standalone.mjs'),
+      const appliedAt = new Date().toISOString();
+      const appliedAtMs = Date.now();
+
+      // Always persist the updated bundle in <dataDir>/host-dist-active so Docker restarts
+      // and future container launches seamlessly boot the newest version without losing state.
+      this.writeHostBundleToDir(hostRoot, activeHostDir);
+      fs.writeFileSync(
+        path.join(activeHostDir, HOST_DIST_META_FILE),
+        JSON.stringify(
+          { version, previousVersion, appliedAt, appliedAtMs, sha256: actualSha, downloadUrl },
+          null,
+          2,
+        ),
+        'utf8',
       );
 
-      const newPkgSrc = path.join(hostRoot, 'package.json');
-      if (fs.existsSync(newPkgSrc)) {
-        this.swapFileAtomically(newPkgSrc, oldPkgPath);
-      }
-      const startShSrc = path.join(hostRoot, 'start.sh');
-      if (fs.existsSync(startShSrc)) {
-        const startDst = path.join(installDir, 'start.sh');
-        this.swapFileAtomically(startShSrc, startDst);
+      // Also mirror atomically into installDir when distinct and writable (bare-metal / explicit opts).
+      if (installDir !== activeHostDir) {
         try {
-          fs.chmodSync(startDst, 0o755);
-        } catch {
-          // ignore
+          this.writeHostBundleToDir(hostRoot, installDir);
+        } catch (err) {
+          if (opts.installDir) {
+            throw err;
+          }
+          // Non-fatal in immutable/read-only container layers since host-dist-active is written.
         }
-      }
-      const localesSrc = path.join(hostRoot, 'locales');
-      if (fs.existsSync(localesSrc)) {
-        const localesDst = path.join(installDir, 'locales');
-        const localesTmp = `${localesDst}.rokbot-tmp-${uuid().slice(0, 6)}`;
-        const localesPrev = `${localesDst}.rokbot-prev-${Date.now()}`;
-        fs.cpSync(localesSrc, localesTmp, { recursive: true });
-        if (fs.existsSync(localesDst)) {
-          fs.renameSync(localesDst, localesPrev);
-        }
-        fs.renameSync(localesTmp, localesDst);
-        fs.rmSync(localesPrev, { recursive: true, force: true });
       }
 
       // If bundled with web-dist, atomically update active Web UI dir in lockstep.
@@ -1274,7 +1335,7 @@ export class HostUpdatesService {
         fs.cpSync(bundledWeb, webTmp, { recursive: true });
         fs.writeFileSync(
           path.join(webTmp, WEB_DIST_VERSION_FILE),
-          JSON.stringify({ version, appliedAt: new Date().toISOString(), sha256: actualSha, downloadUrl }, null, 2),
+          JSON.stringify({ version, appliedAt, sha256: actualSha, downloadUrl }, null, 2),
           'utf8',
         );
         if (fs.existsSync(activeWebDir)) {
@@ -1285,28 +1346,31 @@ export class HostUpdatesService {
         webUpdated = true;
       }
 
-      const newDepsSig = this.readDepsJson(oldPkgPath);
+      const newDepsSig = this.readDepsJson(path.join(activeHostDir, 'package.json'));
       if (
         newDepsSig &&
         newDepsSig !== oldDepsSig &&
         !opts.skipNpmInstall &&
         process.env.VITEST !== 'true'
       ) {
+        const npmCwd = installDir !== activeHostDir ? installDir : activeHostDir;
         await new Promise<void>((resolve, reject) => {
           execFile(
             'npm',
             ['install', '--omit=dev', '--no-audit', '--no-fund'],
-            { cwd: installDir, timeout: 120_000 },
+            { cwd: npmCwd, timeout: 120_000 },
             (err) => (err ? reject(err) : resolve()),
           );
+        }).catch(() => {
+          // Best-effort when offline or sharing /app/node_modules inside Docker.
         });
       }
 
-      const appliedAt = new Date().toISOString();
       const state = this.loadState();
       state.lastHostUpdate = { version, previousVersion, appliedAt };
       this.saveState(state);
 
+      const activeScriptPath = path.join(activeHostDir, 'dist', 'cli.standalone.mjs');
       const restarting = Boolean(this.opts.onHostUpdatedRestart);
       this.bus.publish('host-updating', {
         version,
@@ -1320,7 +1384,7 @@ export class HostUpdatesService {
       if (this.opts.onHostUpdatedRestart) {
         const restartFn = this.opts.onHostUpdatedRestart;
         const timer = setTimeout(() => {
-          restartFn({ version, previousVersion, installDir });
+          restartFn({ version, previousVersion, installDir, activeScriptPath });
         }, 350);
         timer.unref?.();
       }
@@ -1332,6 +1396,8 @@ export class HostUpdatesService {
         appliedAt,
         downloadUrl,
         installDir,
+        activeHostDir,
+        activeScriptPath,
         webUpdated,
         restarting,
         seamless: true,
@@ -1385,6 +1451,16 @@ export class HostUpdatesService {
       };
     });
 
+    const hostManifest = this.getCachedManifest('host');
+    const hostSha =
+      hostManifest && typeof hostManifest.sha256 === 'string'
+        ? hostManifest.sha256
+        : hostManifest?.latest &&
+            typeof hostManifest.latest === 'object' &&
+            typeof (hostManifest.latest as Record<string, unknown>).sha256 === 'string'
+          ? String((hostManifest.latest as Record<string, unknown>).sha256)
+          : null;
+
     return {
       host: {
         currentVersion: cleanHostVer,
@@ -1394,6 +1470,8 @@ export class HostUpdatesService {
         releaseNotes: status.platforms.host?.releaseNotes ?? null,
         downloadUrl: status.platforms.host?.downloadUrl ?? null,
         publishedAt: status.platforms.host?.publishedAt ?? null,
+        size: status.platforms.host?.size ?? null,
+        sha256: hostSha,
       },
       web: {
         currentVersion: webCurrent,
@@ -1402,6 +1480,7 @@ export class HostUpdatesService {
         releaseNotes: status.platforms.web?.releaseNotes ?? null,
         downloadUrl: status.platforms.web?.downloadUrl ?? null,
         publishedAt: status.platforms.web?.publishedAt ?? null,
+        size: status.platforms.web?.size ?? null,
       },
       computers,
       config: cfg,

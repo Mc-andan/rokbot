@@ -946,6 +946,10 @@ function parseArgs(argv) {
     hostVersion: '',
     hostWebDist: '',
     hostOnline: true,
+    boxImage: '',
+    boxDigest: '',
+    boxVersion: '',
+    boxTar: '',
     assetsDir: '',
     skipSiteAssets: false,
     concurrency: 6,
@@ -1076,6 +1080,18 @@ function parseArgs(argv) {
         break;
       case '--host-web-dist':
         args.hostWebDist = next();
+        break;
+      case '--box-image':
+        args.boxImage = next();
+        break;
+      case '--box-digest':
+        args.boxDigest = next();
+        break;
+      case '--box-version':
+        args.boxVersion = next();
+        break;
+      case '--box-tar':
+        args.boxTar = next();
         break;
       case '--assets-dir':
         args.assetsDir = next();
@@ -3351,6 +3367,41 @@ async function main() {
     hostManifest = null;
   }
 
+  let boxManifest = null;
+  if (args.boxImage || args.boxDigest || args.boxVersion || (args.boxTar && fs.existsSync(args.boxTar))) {
+    let boxTarUrl = null;
+    let boxTarSha = null;
+    let boxTarSize = null;
+    const boxVer = args.boxVersion || args.hostVersion || args.version || '0.1.0';
+    if (args.boxTar && fs.existsSync(args.boxTar)) {
+      const boxTarPath = path.resolve(args.boxTar);
+      const boxTarBuf = fs.readFileSync(boxTarPath);
+      boxTarSha = sha256Hex(boxTarBuf);
+      boxTarSize = boxTarBuf.length;
+      const boxTarName = `rokbot-box-v${boxVer}.tar.gz`;
+      const boxTarKey = `box/${boxVer}/${boxTarName}`;
+      boxTarUrl = `${args.domain}/${boxTarKey}`;
+      queuePut(boxTarKey, boxTarPath, 'application/gzip', 'public, max-age=31536000, immutable', buildAttachmentDisposition(boxTarName));
+    }
+    boxManifest = {
+      ok: true,
+      schema: 'rokbot-box-update/v1',
+      platform: 'box',
+      version: boxVer,
+      versionName: boxVer,
+      ...(args.boxImage ? { image: args.boxImage } : {}),
+      ...(args.boxDigest ? { imageDigest: args.boxDigest } : {}),
+      ...(boxTarUrl ? { url: boxTarUrl, downloadUrl: boxTarUrl } : {}),
+      ...(boxTarSha ? { sha256: boxTarSha } : {}),
+      ...(boxTarSize !== null ? { size: boxTarSize } : {}),
+      notes: releaseNotes,
+      releaseNotes,
+      pubDate: publishedAt,
+      publishedAt,
+      track: args.channel,
+    };
+  }
+
   // Track explicitly updated platforms beyond android (already added above).
   if (macManifest) updatedPlatforms.add('mac');
   if (iosManifest) updatedPlatforms.add('ios');
@@ -3358,6 +3409,7 @@ async function main() {
   if (winManifest) updatedPlatforms.add('win');
   if (linuxManifest) updatedPlatforms.add('linux');
   if (hostManifest) updatedPlatforms.add('host');
+  if (boxManifest) updatedPlatforms.add('box');
 
   // ---- Site Media Assets ----
   const resolvedAssetsDir = args.assetsDir ? path.resolve(args.assetsDir) : path.join(SCRIPT_DIR, 'site-assets');
@@ -3481,7 +3533,7 @@ async function main() {
   });
 
   if (args.dryRun) {
-    const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host'];
+    const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host', 'box'];
     const current = {
       android: androidManifest,
       mac: macManifest,
@@ -3490,6 +3542,7 @@ async function main() {
       win: winManifest,
       linux: linuxManifest,
       host: hostManifest,
+      box: boxManifest,
     };
     await Promise.all(
       allPlats
@@ -3514,7 +3567,7 @@ async function main() {
   // Phase 2: Locked manifest merge & parallel commit (CDN-cache-proof local sidecar state).
   const lockDir = path.join(os.tmpdir(), `rokbot-cf-publish-${args.bucket}.lock`);
   const statePath = path.join(os.tmpdir(), `rokbot-cf-publish-state-${args.bucket}-${args.channel}.json`);
-  const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host'];
+  const allPlats = ['android', 'mac', 'ios', 'web', 'win', 'linux', 'host', 'box'];
   await withManifestLock(lockDir, async () => {
     const localState = readLocalPublishState(statePath);
     const merged = {
@@ -3525,6 +3578,7 @@ async function main() {
       win: winManifest,
       linux: linuxManifest,
       host: hostManifest,
+      box: boxManifest,
     };
     await Promise.all(
       allPlats

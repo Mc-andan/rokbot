@@ -22,6 +22,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   ExternalLink,
   Eye,
@@ -31,6 +32,7 @@ import {
   Loader2,
   LogOut,
   Play,
+  Plus,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -39,12 +41,14 @@ import {
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import { BOT_AVATAR_STYLES, type BotAvatarStyleId } from '@rokbot/design-tokens';
 import type {
   EffortLevel,
   ModelRoutingConfig,
   ModelSummaryProfile,
+  RouteFallback,
   ScenarioKey,
   UsageReportResponse,
 } from '@rokbot/protocol';
@@ -2486,21 +2490,49 @@ export const ModelsSettingsPanel: React.FC = () => {
         if (configurableBots.length === 0) return null;
         const botRoutesMap = modelSummary?.botRoutes ?? config?.botRoutes ?? {};
         const botOverrideCount = configurableBots.filter((b) => Boolean(botRoutesMap[b.id]?.profileId)).length;
-        const handleSwitchBot = async (botId: string, nextProfileId: string | null) => {
+        const handleSwitchBot = async (
+          botId: string,
+          nextProfileId: string | null,
+          nextFallbacksOverride?: RouteFallback[],
+        ) => {
           if (savingBotId) return;
           setSavingBotId(botId);
           try {
-            const res = await switchBotModelRoute(botId, { profileId: nextProfileId });
+            const existingRoute = botRoutesMap[botId];
+            const preservedFallbacks = nextProfileId
+              ? (nextFallbacksOverride ?? existingRoute?.fallbacks ?? []).slice(0, 12).map((fb, idx) => ({
+                  profileId: fb.profileId,
+                  effort: (fb.effort || 'default') as EffortLevel,
+                  order: idx,
+                }))
+              : [];
+            const res = await switchBotModelRoute(botId, {
+              profileId: nextProfileId,
+              ...(nextProfileId
+                ? {
+                    effort: existingRoute?.effort ?? 'default',
+                    fallbacks: preservedFallbacks,
+                  }
+                : {}),
+            });
             if (config) {
               const nextBotRoutes = { ...(config.botRoutes ?? {}) };
               if (!nextProfileId) delete nextBotRoutes[botId];
-              else nextBotRoutes[botId] = { profileId: nextProfileId, effort: nextBotRoutes[botId]?.effort ?? 'default', fallbacks: [] };
+              else {
+                nextBotRoutes[botId] = {
+                  profileId: nextProfileId,
+                  effort: existingRoute?.effort ?? nextBotRoutes[botId]?.effort ?? 'default',
+                  fallbacks: preservedFallbacks,
+                };
+              }
               setConfig({ ...config, botRoutes: nextBotRoutes });
             }
             pushToast(
-              res.applied === 'next_turn'
-                ? bi('已应用，下一轮对话生效', 'Applied for next turn', lang)
-                : bi('已更新 Bot 模型', 'Bot model updated', lang),
+              nextFallbacksOverride !== undefined
+                ? bi('次选回退模型已更新', 'Fallback models updated', lang)
+                : res.applied === 'next_turn'
+                  ? bi('已应用，下一轮对话生效', 'Applied for next turn', lang)
+                  : bi('已更新 Bot 模型', 'Bot model updated', lang),
               'success',
             );
           } catch (err) {
@@ -2540,73 +2572,191 @@ export const ModelsSettingsPanel: React.FC = () => {
               <div className="rok-accordion-inner">
                 <div className="px-3 pb-3 pt-2 border-t border-[var(--rok-border-subtle)] space-y-2">
                   {configurableBots.map((bot) => {
-                    const curPid = botRoutesMap[bot.id]?.profileId ?? '';
+                    const curRoute = botRoutesMap[bot.id];
+                    const curPid = curRoute?.profileId ?? '';
+                    const curFallbacks: RouteFallback[] = Array.isArray(curRoute?.fallbacks)
+                      ? curRoute.fallbacks
+                      : [];
                     const isCustom = Boolean(curPid);
                     const ext = bot as { avatarStyle?: string; avatarShape?: string; avatarColor?: string };
                     return (
                       <div
                         key={bot.id}
-                        className="px-2.5 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center gap-2.5"
+                        className="px-2.5 py-2 rounded-[12px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2"
                       >
-                        <RokBotLivingAvatar
-                          id={bot.id}
-                          name={bot.name}
-                          avatarStyle={ext.avatarStyle}
-                          avatarShape={ext.avatarShape}
-                          avatarColor={ext.avatarColor}
-                          avatarUrl={bot.avatarUrl}
-                          avatarDataUrl={bot.avatarDataUrl}
-                          size={28}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
-                              {bot.name || bot.id}
-                            </span>
-                            <span
-                              className={`text-[9.5px] px-1.5 py-0 rounded-full font-semibold shrink-0 ${
-                                isCustom
-                                  ? 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
-                                  : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                              }`}
-                            >
-                              {isCustom ? bi('专属', 'Custom', lang) : bi('默认', 'Default', lang)}
-                            </span>
+                        <div className="flex items-center gap-2">
+                          <RokBotLivingAvatar
+                            id={bot.id}
+                            name={bot.name}
+                            avatarStyle={ext.avatarStyle}
+                            avatarShape={ext.avatarShape}
+                            avatarColor={ext.avatarColor}
+                            avatarUrl={bot.avatarUrl}
+                            avatarDataUrl={bot.avatarDataUrl}
+                            size={28}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                                {bot.name || bot.id}
+                              </span>
+                              <span
+                                className={`text-[9.5px] px-1.5 py-0 rounded-full font-semibold shrink-0 ${
+                                  isCustom
+                                    ? 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
+                                    : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
+                                }`}
+                              >
+                                {isCustom ? bi('专属', 'Custom', lang) : bi('默认', 'Default', lang)}
+                              </span>
+                              {curFallbacks.length > 0 && (
+                                <span className="text-[9.5px] px-1.5 py-0 rounded-full font-semibold bg-[#4F46E5]/10 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#C7D2FE] shrink-0">
+                                  {bi(`${curFallbacks.length} 次选`, `${curFallbacks.length} FB`, lang)}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                        <HostModelPicker
-                          profiles={summaryProfiles}
-                          providers={config?.providers}
-                          value={curPid}
-                          defaultProfileId={effectiveDefaultRoute?.profileId ?? null}
-                          allowInherit
-                          inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
-                          catalogModelsByProvider={catalogByProvider}
-                          size="pill"
-                          testId={`models-bot-route-select-${bot.id}`}
-                          title={bi(`选择 ${bot.name || bot.id} 模型`, `Model for ${bot.name || bot.id}`, lang)}
-                          disabled={savingBotId === bot.id}
-                          lang={lang}
-                          onChange={(val) => void handleSwitchBot(bot.id, val || null)}
-                          onEnableModel={
-                            canEditDefault && config
-                              ? async (pvId, mdId, disp, ctx) => {
-                                  const pid = await handleEnableModel(pvId, mdId, disp, ctx);
-                                  if (pid) void handleSwitchBot(bot.id, pid);
-                                }
-                              : undefined
-                          }
-                          className="max-w-[185px] rounded-lg"
-                        />
-                        {isCustom && (
-                          <button
-                            type="button"
+                          <HostModelPicker
+                            profiles={summaryProfiles}
+                            providers={config?.providers}
+                            value={curPid}
+                            defaultProfileId={effectiveDefaultRoute?.profileId ?? null}
+                            allowInherit
+                            inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
+                            catalogModelsByProvider={catalogByProvider}
+                            size="pill"
+                            testId={`models-bot-route-select-${bot.id}`}
+                            title={bi(`选择 ${bot.name || bot.id} 模型`, `Model for ${bot.name || bot.id}`, lang)}
                             disabled={savingBotId === bot.id}
-                            onClick={() => void handleSwitchBot(bot.id, null)}
-                            className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] shrink-0 cursor-pointer disabled:opacity-50"
-                          >
-                            {bi('重置', 'Reset', lang)}
-                          </button>
+                            lang={lang}
+                            onChange={(val) => void handleSwitchBot(bot.id, val || null)}
+                            onEnableModel={
+                              canEditDefault && config
+                                ? async (pvId, mdId, disp, ctx) => {
+                                    const pid = await handleEnableModel(pvId, mdId, disp, ctx);
+                                    if (pid) void handleSwitchBot(bot.id, pid);
+                                  }
+                                : undefined
+                            }
+                            className="max-w-[175px] rounded-lg"
+                          />
+                          {curFallbacks.length < 12 && summaryProfiles.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={savingBotId === bot.id}
+                              onClick={() => {
+                                const basePrimary = curPid || effectiveDefaultRoute?.profileId || summaryProfiles[0]?.id || '';
+                                if (!basePrimary) return;
+                                const used = new Set([basePrimary, ...curFallbacks.map((f) => f.profileId)]);
+                                const cand =
+                                  summaryProfiles.find((p) => !used.has(p.id)) ??
+                                  summaryProfiles[1] ??
+                                  summaryProfiles[0];
+                                if (!cand) return;
+                                void handleSwitchBot(bot.id, basePrimary, [
+                                  ...curFallbacks,
+                                  { profileId: cand.id, effort: 'default', order: curFallbacks.length },
+                                ]);
+                              }}
+                              className="h-7 px-1.5 rounded-lg bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] shrink-0 cursor-pointer disabled:opacity-40 inline-flex items-center gap-0.5"
+                              title={bi('添加次选回退模型', 'Add fallback model', lang)}
+                            >
+                              <Plus className="w-3 h-3" />
+                              {bi('次选', 'FB', lang)}
+                            </button>
+                          )}
+                          {isCustom && (
+                            <button
+                              type="button"
+                              disabled={savingBotId === bot.id}
+                              onClick={() => void handleSwitchBot(bot.id, null)}
+                              className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              {bi('重置', 'Reset', lang)}
+                            </button>
+                          )}
+                        </div>
+                        {isCustom && curFallbacks.length > 0 && (
+                          <div className="ml-8 pl-2.5 border-l-2 border-[var(--rok-border-subtle)] space-y-1.5">
+                            {curFallbacks.map((fb, idx) => (
+                              <div key={`${fb.profileId}-${idx}`} className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-semibold text-[var(--rok-text-muted)] w-8 shrink-0">
+                                  {bi(`次${idx + 1}`, `FB${idx + 1}`, lang)}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <HostModelPicker
+                                    profiles={summaryProfiles}
+                                    providers={config?.providers}
+                                    value={fb.profileId}
+                                    allowInherit={false}
+                                    catalogModelsByProvider={catalogByProvider}
+                                    size="pill"
+                                    disabled={savingBotId === bot.id}
+                                    lang={lang}
+                                    onChange={(val) => {
+                                      if (!val) return;
+                                      const next = curFallbacks.map((item, i) =>
+                                        i === idx ? { ...item, profileId: val } : item,
+                                      );
+                                      void handleSwitchBot(bot.id, curPid, next);
+                                    }}
+                                    className="w-full rounded-lg"
+                                  />
+                                </div>
+                                <select
+                                  value={fb.effort || 'default'}
+                                  disabled={savingBotId === bot.id}
+                                  onChange={(e) => {
+                                    const next = curFallbacks.map((item, i) =>
+                                      i === idx ? { ...item, effort: e.target.value as EffortLevel } : item,
+                                    );
+                                    void handleSwitchBot(bot.id, curPid, next);
+                                  }}
+                                  className="h-6 px-1.5 rounded-md bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[10.5px] text-[var(--rok-text-secondary)] shrink-0"
+                                >
+                                  <option value="default">{bi('默认', 'Def', lang)}</option>
+                                  <option value="low">{bi('低', 'Low', lang)}</option>
+                                  <option value="medium">{bi('中', 'Med', lang)}</option>
+                                  <option value="high">{bi('高', 'High', lang)}</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={savingBotId === bot.id || idx === 0}
+                                  onClick={() => {
+                                    const next = [...curFallbacks];
+                                    [next[idx - 1], next[idx]] = [next[idx]!, next[idx - 1]!];
+                                    void handleSwitchBot(bot.id, curPid, next);
+                                  }}
+                                  className="w-5 h-5 rounded flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer disabled:opacity-30"
+                                >
+                                  <ChevronUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBotId === bot.id || idx >= curFallbacks.length - 1}
+                                  onClick={() => {
+                                    const next = [...curFallbacks];
+                                    [next[idx + 1], next[idx]] = [next[idx]!, next[idx + 1]!];
+                                    void handleSwitchBot(bot.id, curPid, next);
+                                  }}
+                                  className="w-5 h-5 rounded flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer disabled:opacity-30"
+                                >
+                                  <ChevronDown className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBotId === bot.id}
+                                  onClick={() => {
+                                    const next = curFallbacks.filter((_, i) => i !== idx);
+                                    void handleSwitchBot(bot.id, curPid, next);
+                                  }}
+                                  className="w-5 h-5 rounded flex items-center justify-center text-[var(--rok-text-muted)] hover:text-red-500 cursor-pointer disabled:opacity-30"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
                     );

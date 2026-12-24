@@ -754,6 +754,13 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<div class="field-group"><label class="field-label">' + t('noVNC Desktop URL', 'noVNC Desktop URL') + '</label><input class="input mono" id="boxRemoteDesktopVncUrl" value="' + esc(draft.remoteDesktopVncUrl || '') + '" placeholder="http://box-native:6080" /></div>' +
         '</div>' +
         '<div class="field-group" style="margin-bottom:0"><label class="field-label">' + t('boxd Token（留空保持不变）', 'boxd Token (leave blank to keep)') + '</label><input class="input mono" type="password" id="boxRemoteToken" value="' + esc(draft.remoteToken || '') + '" placeholder="' + (draft.hasRemoteToken ? '••••••••' : 'BOXD_TOKEN') + '" /></div>' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle);gap:8px;flex-wrap:wrap">' +
+        '<div style="min-width:0">' +
+        '<div style="font-size:12.5px;font-weight:600">' + t('Box 镜像更新', 'Box Image Updates') + ((state.updatesOverview && state.updatesOverview.box && state.updatesOverview.box.updateAvailable) ? ' <span class="badge badge-info">' + t('可更新', 'Update available') + '</span>' : '') + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted)">' + esc((state.updatesOverview && state.updatesOverview.box && (state.updatesOverview.box.currentImage || state.updatesOverview.box.configuredImage)) || t('点击检查上游镜像变更', 'Click to check upstream image')) + '</div>' +
+        '</div>' +
+        '<button type="button" class="btn btn-secondary btn-xs" id="execOpenBoxUpdateBtn">' + t('检查 / 更新 Box 镜像', 'Check / Update Box') + '</button>' +
+        '</div>' +
         '</div>';
     } else {
       configFormHtml =
@@ -1029,6 +1036,8 @@ export const ADMIN_UI_PAGES_OPS_JS = `
 
     var goConn = document.getElementById('execGoConnectorsBtn');
     if (goConn) goConn.onclick = function () { navigate('connectors'); };
+    var execBoxUpdBtn = document.getElementById('execOpenBoxUpdateBtn');
+    if (execBoxUpdBtn) execBoxUpdBtn.onclick = function () { void openSystemUpdateModal(true); };
 
     async function runDoctorAction() {
       var btn = document.getElementById('runBoxDoctorBtn');
@@ -1677,7 +1686,15 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   async function loadUpdates() {
     opsEnsureState();
     try {
-      state.updatesData = await api('/updates/config');
+      var res = await Promise.all([
+        api('/updates/config'),
+        api('/updates/overview').catch(function () { return null; })
+      ]);
+      state.updatesData = res[0];
+      if (res[1]) {
+        state.updatesOverview = res[1];
+        if (typeof syncTopLeftUpdateBadgeDom === 'function') syncTopLeftUpdateBadgeDom();
+      }
     } catch (e) {
       state.updatesData = { unavailable: true, error: e.message || 'updates service unavailable' };
     }
@@ -1758,6 +1775,41 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       );
     }).join('');
 
+    var ovAll = state.updatesOverview || {};
+    var hostOv = ovAll.host || {};
+    var boxOv = ovAll.box || {};
+    var heroCardsHtml =
+      '<div class="upd-hero-grid">' +
+      '<div class="card" style="padding:16px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">' +
+      '<div class="row" style="gap:8px;align-items:center"><strong style="font-size:14.5px">' + t('Host 服务端', 'Host Server') + '</strong>' +
+      (hostOv.updateAvailable ? '<span class="badge badge-info">' + t('可升级', 'Update') + '</span>' : '<span class="badge badge-success">' + t('已是最新', 'Latest') + '</span>') +
+      '</div>' +
+      '<span class="mono" style="font-weight:700">v' + esc(hostOv.currentVersion || ((state.status && state.status.hostVersion) || '').replace(/-native$/i, '') || '-') + '</span>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px">' +
+      (hostOv.updateAvailable ? esc(t('云端最新 v' + (hostOv.latestVersion || '') + '，支持查看更新日志并无感自动重启', 'Cloud latest v' + (hostOv.latestVersion || '') + ' with changelog & seamless restart')) : esc(t('当前已是最新云端版本，点击可查看更新日志', 'Running latest cloud release. Click to inspect changelog.'))) +
+      '</div>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-sm' + (hostOv.updateAvailable ? '' : ' btn-secondary') + '" id="updPageHostModalBtn">' + (hostOv.updateAvailable ? t('查看日志并升级', 'Changelog & Upgrade') : t('查看更新日志', 'View Changelog')) + '</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="card" style="padding:16px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">' +
+      '<div class="row" style="gap:8px;align-items:center"><strong style="font-size:14.5px">' + t('Box 云电脑镜像', 'Box Runtime Image') + '</strong>' +
+      (boxOv.updateAvailable ? '<span class="badge badge-info">' + t('可更新', 'Update') + '</span>' : '<span class="badge badge-success">' + t('已同步', 'Synced') + '</span>') +
+      '</div>' +
+      '<span class="mono" style="font-size:12px;color:var(--text-secondary)">' + esc(boxOv.containerName || '-') + '</span>' +
+      '</div>' +
+      '<div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+      esc(boxOv.currentImage || boxOv.configuredImage || t('点击检查上游镜像变更', 'Click to check upstream image')) +
+      '</div>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="updPageBoxModalBtn">' + (boxOv.updateAvailable ? t('更新 Box 镜像', 'Update Box Image') : t('检查 Box 镜像', 'Check Box Image')) + '</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>';
+
     return (
       '<section data-page="updates">' +
       '<div class="page-header">' +
@@ -1767,6 +1819,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<button type="button" class="btn btn-sm" id="saveUpdatesConfigBtn">' + t('保存配置', 'Save Config') + '</button>' +
       '</div>' +
       '</div>' +
+      heroCardsHtml +
 
       '<div class="card" style="margin-bottom:16px">' +
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px">' +
@@ -1819,6 +1872,10 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   }
 
   function bindUpdatesEvents() {
+    var hostModalBtn = document.getElementById('updPageHostModalBtn');
+    if (hostModalBtn) hostModalBtn.onclick = function () { void openSystemUpdateModal(false); };
+    var boxModalBtn = document.getElementById('updPageBoxModalBtn');
+    if (boxModalBtn) boxModalBtn.onclick = function () { void openSystemUpdateModal(true); };
     var saveBtn = document.getElementById('saveUpdatesConfigBtn');
     if (saveBtn) saveBtn.onclick = async function () {
       var payload = {

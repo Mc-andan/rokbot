@@ -220,6 +220,23 @@ async function runMigrateLegacyCli(argv: string[]) {
   }
 }
 
+async function waitForHandoffPid(): Promise<void> {
+  const raw = process.env.ROKBOT_HANDOFF_WAIT_PID;
+  const oldPid = raw ? Number.parseInt(raw, 10) : 0;
+  if (!Number.isFinite(oldPid) || oldPid <= 0 || oldPid === process.pid) return;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(oldPid, 0);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ESRCH') return;
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (cmd === 'migrate-legacy') {
@@ -238,6 +255,7 @@ async function main() {
     await runDoctorCli(process.argv.slice(3));
     return;
   }
+  await waitForHandoffPid();
   const opts = parseArgs(process.argv.slice(2));
   let serverRef: ReturnType<typeof createHostServer> | null = null;
   let restartingForUpdate = false;
@@ -266,7 +284,11 @@ async function main() {
         const supervised = Boolean(process.env.INVOCATION_ID || process.env.ROKBOT_SUPERVISED === '1' || process.pid === 1);
         if (!supervised) {
           try {
-            const child = spawn(process.execPath, process.argv.slice(1), {
+            const nextEntry =
+              info.activeScriptPath && fs.existsSync(info.activeScriptPath)
+                ? [info.activeScriptPath, ...process.argv.slice(2)]
+                : process.argv.slice(1);
+            const child = spawn(process.execPath, nextEntry, {
               detached: true,
               stdio: 'inherit',
               cwd: process.cwd(),

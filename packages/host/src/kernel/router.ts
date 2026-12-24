@@ -803,7 +803,7 @@ export class ModelRouter {
 
     const validateRoute = (r: ModelRoute): ModelRoute => {
       if (!profileIds.has(r.profileId)) throw new HttpError(400, `unknown profileId: ${r.profileId}`);
-      const fallbacks = Array.isArray(r.fallbacks) ? r.fallbacks.slice(0, 8) : [];
+      const fallbacks = Array.isArray(r.fallbacks) ? r.fallbacks.slice(0, 12) : [];
       for (const fb of fallbacks) {
         if (!profileIds.has(fb.profileId)) throw new HttpError(400, `unknown fallback profileId: ${fb.profileId}`);
       }

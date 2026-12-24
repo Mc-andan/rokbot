@@ -82,8 +82,9 @@ import {
   pullFromLegacyHost,
   type LegacyConflictStrategy,
 } from './legacy-migrate.js';
-import { HOST_VERSION } from './rpc.js';
+import { HOST_BOOT_ID, HOST_VERSION } from './rpc.js';
 import type { HostUpdatesService } from './updates.js';
+import type { BoxUpdaterService } from '../box/updater.js';
 
 export interface AdminDeps {
   db: HostDatabase;
@@ -101,6 +102,8 @@ export interface AdminDeps {
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
   updates?: HostUpdatesService;
+  boxUpdater?: BoxUpdaterService;
+  bootId?: string;
   attachments?: AttachmentService;
   origin?: string;
   webDistDir?: string;
@@ -1090,6 +1093,7 @@ export async function handleAdminApi(
       isLocalRequest,
       setupTokenRequired: !initialized && !isLocalRequest,
       hostVersion: HOST_VERSION,
+      bootId: deps.bootId ?? HOST_BOOT_ID,
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
     });
     return true;
@@ -1721,6 +1725,7 @@ export async function handleAdminApi(
       ok: true,
       initialized: deps.auth.isInitialized(),
       hostVersion: HOST_VERSION,
+      bootId: deps.bootId ?? HOST_BOOT_ID,
       demoLlm: deps.router.isDemoForced() || !deps.router.hasRealConfiguredKey(),
       activeBotsCount: agents.filter((a) => a.isRunning).length,
       totalBotsCount: agents.length,
@@ -5802,6 +5807,131 @@ export async function handleAdminApi(
     const platform = typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'all';
     const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force: body.force !== false });
     sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
+    return true;
+  }
+
+  if (sub === '/updates/overview' && method === 'GET') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    if (refresh) {
+      await deps.updates.syncNow({ notify: false }).catch(() => null);
+      if (deps.boxUpdater) {
+        await deps.boxUpdater.checkForUpdates({ refresh: true }).catch(() => null);
+      }
+    }
+    const overview = deps.updates.getAdminOverview({
+      hostVersion: HOST_VERSION,
+      computers: [],
+    });
+    const box = deps.boxUpdater ? await deps.boxUpdater.getStatus({ refresh: false }).catch(() => null) : null;
+    sendJson(res, 200, {
+      ok: true,
+      bootId: deps.bootId ?? HOST_BOOT_ID,
+      ...overview,
+      box,
+    });
+    return true;
+  }
+
+  if (sub === '/updates/apply-host' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const result = await deps.updates.applyHostUpdate({
+      refresh: body.refresh !== false,
+      track: typeof body.track === 'string' ? body.track : undefined,
+      skipNpmInstall: body.skipNpmInstall === true,
+    });
+    deps.db.recordSecurityAudit({
+      eventType: 'host_self_update',
+      actorUserId: auth.user.id,
+      targetId: result.version,
+      remoteIp: req.socket.remoteAddress ?? '127.0.0.1',
+      outcome: 'allowed',
+      detail: {
+        previousVersion: result.previousVersion,
+        version: result.version,
+        webUpdated: result.webUpdated,
+        restarting: result.restarting,
+      },
+    });
+    sendJson(res, 200, { ...result, bootId: deps.bootId ?? HOST_BOOT_ID });
+    return true;
+  }
+
+  if (sub === '/updates/apply-web' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const result = await deps.updates.applyWebUpdate({
+      refresh: body.refresh !== false,
+      track: typeof body.track === 'string' ? body.track : undefined,
+    });
+    deps.db.recordSecurityAudit({
+      eventType: 'web_self_update',
+      actorUserId: auth.user.id,
+      targetId: result.version,
+      remoteIp: req.socket.remoteAddress ?? '127.0.0.1',
+      outcome: 'allowed',
+      detail: { previousVersion: result.previousVersion, version: result.version },
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (sub === '/updates/box/status' && method === 'GET') {
+    if (!deps.boxUpdater) throw new HttpError(503, 'box updater unavailable');
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const box = await deps.boxUpdater.getStatus({ refresh });
+    sendJson(res, 200, { ok: true, box, config: deps.boxUpdater.getConfig() });
+    return true;
+  }
+
+  if (sub === '/updates/box/config' && (method === 'PUT' || method === 'POST')) {
+    if (!deps.boxUpdater) throw new HttpError(503, 'box updater unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const config = deps.boxUpdater.updateConfig({
+      upstreamImage: typeof body.upstreamImage === 'string' ? body.upstreamImage : undefined,
+      containerName: typeof body.containerName === 'string' ? body.containerName : undefined,
+      autoCheck: typeof body.autoCheck === 'boolean' ? body.autoCheck : undefined,
+    });
+    const box = await deps.boxUpdater.checkForUpdates({ refresh: true });
+    sendJson(res, 200, { ok: true, config, box });
+    return true;
+  }
+
+  if (sub === '/updates/box/check' && method === 'POST') {
+    if (!deps.boxUpdater) throw new HttpError(503, 'box updater unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const box = await deps.boxUpdater.checkForUpdates({
+      refresh: true,
+      image: typeof body.image === 'string' && body.image.trim() ? body.image.trim() : undefined,
+    });
+    sendJson(res, 200, { ok: true, box, config: deps.boxUpdater.getConfig() });
+    return true;
+  }
+
+  if (sub === '/updates/apply-box' && method === 'POST') {
+    if (!deps.boxUpdater) throw new HttpError(503, 'box updater unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const result = await deps.boxUpdater.applyBoxUpdate({
+      image: typeof body.image === 'string' && body.image.trim() ? body.image.trim() : undefined,
+      force: body.force === true,
+      pull: body.pull !== false,
+    });
+    deps.db.recordSecurityAudit({
+      eventType: 'box_image_update',
+      actorUserId: auth.user.id,
+      targetId: result.containerName,
+      remoteIp: req.socket.remoteAddress ?? '127.0.0.1',
+      outcome: 'allowed',
+      detail: {
+        targetImage: result.targetImage,
+        previousImageId: result.previousImageId,
+        newImageId: result.newImageId,
+        newDigest: result.newDigest,
+        pulled: result.pulled,
+      },
+    });
+    sendJson(res, 200, result);
     return true;
   }
 

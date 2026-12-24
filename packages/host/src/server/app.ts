@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { AuthService, WEB_COOKIE_NAME } from '../auth/service.js';
 import { BoxManager, type BoxMode } from '../box/client.js';
+import { BoxUpdaterService } from '../box/updater.js';
 import { ConnectorsManager } from '../connectors/manager.js';
 import { OAuthPkceManager } from '../connectors/oauth.js';
 import { EventBus } from '../events/bus.js';
@@ -67,7 +68,7 @@ import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { LocalExecBridge } from './local-exec.js';
 import { handleLocalRoute } from './local-routes.js';
 import { handlePublicMigrationInbox } from './migrate.js';
-import { HOST_VERSION, RpcRouter } from './rpc.js';
+import { HOST_BOOT_ID, HOST_VERSION, RpcRouter } from './rpc.js';
 import { HostUpdatesService } from './updates.js';
 import { VncProxy } from './vnc.js';
 import { VoiceGateway } from './voice.js';
@@ -144,7 +145,13 @@ export interface HostServerOptions {
   hostBoxVncUrl?: string;
   linkPreviewLookupFn?: DnsLookupFn;
   allowPrivateUpdateUpstream?: boolean;
-  onHostUpdatedRestart?: (info: { version: string; previousVersion: string | null; installDir: string }) => void;
+  dockerSocketPath?: string;
+  onHostUpdatedRestart?: (info: {
+    version: string;
+    previousVersion: string | null;
+    installDir: string;
+    activeScriptPath?: string;
+  }) => void;
 }
 
 export type HotReloadScope = 'all' | 'models' | 'api' | 'media';
@@ -187,6 +194,7 @@ export class HostServer {
   readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
   readonly updates: HostUpdatesService;
+  readonly boxUpdater: BoxUpdaterService;
   readonly agyRuntime: AgyRuntimeContext;
   private readonly agyBridge: AgyRemoteEventBridge;
   readonly rpc: RpcRouter;
@@ -326,6 +334,10 @@ export class HostServer {
       lookupFn: opts.linkPreviewLookupFn,
       allowPrivateUpstream: opts.allowPrivateUpdateUpstream,
       onHostUpdatedRestart: opts.onHostUpdatedRestart,
+    });
+    this.boxUpdater = new BoxUpdaterService(this.db, this.bus, this.boxManager, this.updates, {
+      fetchImpl: opts.fetchImpl,
+      dockerSocketPath: opts.dockerSocketPath,
     });
     this.agyRuntime = createAgyRuntimeContext({
       tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
@@ -580,6 +592,9 @@ export class HostServer {
         sendJson(res, 200, {
           ok: true,
           initialized: this.auth.isInitialized(),
+          version: HOST_VERSION.replace(/-native$/i, ''),
+          fullVersion: HOST_VERSION,
+          bootId: HOST_BOOT_ID,
         });
         return;
       }
@@ -636,6 +651,8 @@ export class HostServer {
           connectors: this.connectors,
           cuaRelay: this.cuaRelay,
           updates: this.updates,
+          boxUpdater: this.boxUpdater,
+          bootId: HOST_BOOT_ID,
           attachments: this.attachments,
           origin: publicOrigin,
           webDistDir: this.resolveWebDistDir(),

@@ -259,7 +259,7 @@ func healthHandler(d Deps) httpx.Handler {
 				"active":   active,
 			}
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"protocol":    ProtocolVersion,
 			"ready":       true,
 			"version":     d.Meta.Version,
@@ -275,7 +275,14 @@ func healthHandler(d Deps) httpx.Handler {
 				"maxChunkBytes":  filesvc.MaxChunkBytes,
 			},
 			"fsRoots": d.Guard.Roots(),
-		})
+		}
+		if iv := strings.TrimSpace(os.Getenv("BOXD_IMAGE_VERSION")); iv != "" {
+			resp["imageVersion"] = iv
+		}
+		if idg := strings.TrimSpace(os.Getenv("BOXD_IMAGE_DIGEST")); idg != "" {
+			resp["imageDigest"] = idg
+		}
+		httpx.WriteJSON(w, http.StatusOK, resp)
 		return nil
 	}
 }

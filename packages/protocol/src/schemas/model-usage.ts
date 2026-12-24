@@ -113,7 +113,7 @@ export type RouteFallback = z.infer<typeof RouteFallbackSchema>;
 export const ModelRouteSchema = z.object({
   profileId: z.string().min(1),
   effort: EffortLevelSchema.default('default'),
-  fallbacks: z.array(RouteFallbackSchema).max(8).default([]),
+  fallbacks: z.array(RouteFallbackSchema).max(12).default([]),
 });
 export type ModelRoute = z.infer<typeof ModelRouteSchema>;
 

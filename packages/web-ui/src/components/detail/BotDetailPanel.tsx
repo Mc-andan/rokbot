@@ -4,8 +4,10 @@ import {
   Brain,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
   Cpu,
@@ -31,6 +33,7 @@ import type {
   AgentSummary,
   EffortLevel,
   ModelSummaryProfile,
+  RouteFallback,
   UsageReportResponse,
   WorkflowSummary,
 } from '@rokbot/protocol';
@@ -292,7 +295,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     profiles: ModelSummaryProfile[];
     defaultProfileId: string;
     defaultEffort: EffortLevel;
-    botRoutes: Record<string, { profileId: string; effort?: EffortLevel }>;
+    botRoutes: Record<string, { profileId: string; effort?: EffortLevel; fallbacks?: RouteFallback[] }>;
   } | null>(null);
   const [modelUpdating, setModelUpdating] = useState(false);
   const [memberAddOpen, setMemberAddOpen] = useState(false);
@@ -869,13 +872,20 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     modelSummary?.botRoutes?.[agent.id] ?? fallbackSummary?.botRoutes?.[agent.id] ?? null;
   const botProfileId = currentBotRoute?.profileId ?? '';
   const botEffort: EffortLevel = (currentBotRoute?.effort ?? summaryDefaultEffort) as EffortLevel;
+  const botFallbacks: RouteFallback[] = Array.isArray(currentBotRoute?.fallbacks)
+    ? currentBotRoute.fallbacks
+    : [];
 
   const activeProfile =
     summaryProfiles.find((p) => p.id === botProfileId) ??
     summaryProfiles.find((p) => p.id === summaryDefaultProfileId) ??
     null;
 
-  const handleRouteChange = async (profileId: string, effortOverride?: EffortLevel) => {
+  const handleRouteChange = async (
+    profileId: string,
+    effortOverride?: EffortLevel,
+    fallbacksOverride?: RouteFallback[],
+  ) => {
     if (modelUpdating) return;
     setModelUpdating(true);
     try {
@@ -887,9 +897,16 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
         targetProf?.efforts && targetProf.efforts.length > 0 && !targetProf.efforts.includes(nextEffort)
           ? 'default'
           : nextEffort;
+      const nextFallbacks = profileId
+        ? (fallbacksOverride ?? botFallbacks).slice(0, 12).map((fb, idx) => ({
+            profileId: fb.profileId,
+            effort: (fb.effort || 'default') as EffortLevel,
+            order: idx,
+          }))
+        : undefined;
       const res = await switchBotModelRoute(agent.id, {
         profileId: profileId || null,
-        ...(profileId ? { effort: compatibleEffort } : {}),
+        ...(profileId ? { effort: compatibleEffort, fallbacks: nextFallbacks ?? [] } : {}),
       });
       if (fallbackSummary && !modelSummary) {
         setFallbackSummary((prev) => {
@@ -900,16 +917,22 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
           } else if (!profileId) {
             delete nextBotRoutes[agent.id];
           } else {
-            nextBotRoutes[agent.id] = { profileId, effort: compatibleEffort };
+            nextBotRoutes[agent.id] = {
+              profileId,
+              effort: compatibleEffort,
+              fallbacks: nextFallbacks ?? [],
+            };
           }
           return { ...prev, botRoutes: nextBotRoutes };
         });
       }
       const label = targetProf?.model || targetProf?.name || bi('默认路由', 'Default route', lang);
       pushToast(
-        res.applied === 'next_turn'
-          ? bi('模型路由已保存，下一轮生效', 'Model route saved — applied for next turn', lang)
-          : bi(`模型已切换至 ${label}`, `Switched to ${label}`, lang),
+        fallbacksOverride !== undefined
+          ? bi('次选回退模型已更新', 'Fallback models updated', lang)
+          : res.applied === 'next_turn'
+            ? bi('模型路由已保存，下一轮生效', 'Model route saved — applied for next turn', lang)
+            : bi(`模型已切换至 ${label}`, `Switched to ${label}`, lang),
         'success',
       );
     } catch (err) {
@@ -1583,6 +1606,149 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {(botProfileId || summaryDefaultProfileId) && (
+                <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+                        {bi('次选回退模型', 'Fallback Models', lang)}
+                      </span>
+                      <span className="px-1.5 py-[1px] rounded-full text-[10px] font-semibold bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                        {botFallbacks.length}/12
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="detail-bot-fb-add"
+                      disabled={modelUpdating || botFallbacks.length >= 12 || summaryProfiles.length === 0}
+                      onClick={() => {
+                        const basePrimary = botProfileId || summaryDefaultProfileId || summaryProfiles[0]?.id || '';
+                        if (!basePrimary) return;
+                        const used = new Set([basePrimary, ...botFallbacks.map((f) => f.profileId)]);
+                        const candidate =
+                          summaryProfiles.find((p) => !used.has(p.id)) ??
+                          summaryProfiles[1] ??
+                          summaryProfiles[0];
+                        if (!candidate) return;
+                        const nextFbs: RouteFallback[] = [
+                          ...botFallbacks,
+                          { profileId: candidate.id, effort: 'default', order: botFallbacks.length },
+                        ];
+                        void handleRouteChange(basePrimary, botEffort, nextFbs);
+                      }}
+                      className="inline-flex items-center gap-1 h-6 px-2 rounded-[8px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)]/45 text-[11px] font-medium text-[var(--rok-text-primary)] cursor-pointer disabled:opacity-40"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {bi('添加', 'Add', lang)}
+                    </button>
+                  </div>
+
+                  {botFallbacks.length === 0 ? (
+                    <p className="text-[11px] text-[var(--rok-text-muted)] leading-relaxed">
+                      {bi(
+                        '主模型失败或无输出时，按顺序自动降级尝试次选回退模型（最多 12 个）。',
+                        'When primary fails or outputs nothing, fallbacks run in order (up to 12).',
+                        lang,
+                      )}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {botFallbacks.map((fb, idx) => (
+                        <div
+                          key={`${fb.profileId}-${idx}`}
+                          data-testid={`detail-bot-fb-row-${idx}`}
+                          className="p-2 rounded-[11px] bg-[var(--rok-bg-surface-2)]/60 border border-[var(--rok-border-subtle)] space-y-1.5"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-5 h-5 rounded-[6px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[10.5px] font-semibold text-[var(--rok-text-secondary)] flex items-center justify-center shrink-0">
+                              {idx + 1}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <HostModelPicker
+                                profiles={summaryProfiles}
+                                value={fb.profileId}
+                                allowInherit={false}
+                                size="pill"
+                                disabled={modelUpdating}
+                                lang={lang}
+                                title={bi(`次选模型 ${idx + 1}`, `Fallback ${idx + 1}`, lang)}
+                                onChange={(val) => {
+                                  if (!val) return;
+                                  const nextFbs = botFallbacks.map((item, i) =>
+                                    i === idx ? { ...item, profileId: val } : item,
+                                  );
+                                  void handleRouteChange(botProfileId || summaryDefaultProfileId, botEffort, nextFbs);
+                                }}
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 pl-6">
+                            <select
+                              aria-label={bi(`次选 ${idx + 1} 推理强度`, `Fallback ${idx + 1} effort`, lang)}
+                              value={fb.effort || 'default'}
+                              disabled={modelUpdating}
+                              onChange={(e) => {
+                                const nextFbs = botFallbacks.map((item, i) =>
+                                  i === idx ? { ...item, effort: e.target.value as EffortLevel } : item,
+                                );
+                                void handleRouteChange(botProfileId || summaryDefaultProfileId, botEffort, nextFbs);
+                              }}
+                              className="h-6 px-2 rounded-[7px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[11px] text-[var(--rok-text-secondary)]"
+                            >
+                              <option value="default">{bi('默认强度', 'Default', lang)}</option>
+                              <option value="low">{bi('低', 'Low', lang)}</option>
+                              <option value="medium">{bi('中', 'Med', lang)}</option>
+                              <option value="high">{bi('高', 'High', lang)}</option>
+                            </select>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={modelUpdating || idx === 0}
+                                title={bi('上移', 'Move up', lang)}
+                                onClick={() => {
+                                  const nextFbs = [...botFallbacks];
+                                  [nextFbs[idx - 1], nextFbs[idx]] = [nextFbs[idx]!, nextFbs[idx - 1]!];
+                                  void handleRouteChange(botProfileId || summaryDefaultProfileId, botEffort, nextFbs);
+                                }}
+                                className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-card)] cursor-pointer disabled:opacity-30"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={modelUpdating || idx >= botFallbacks.length - 1}
+                                title={bi('下移', 'Move down', lang)}
+                                onClick={() => {
+                                  const nextFbs = [...botFallbacks];
+                                  [nextFbs[idx + 1], nextFbs[idx]] = [nextFbs[idx]!, nextFbs[idx + 1]!];
+                                  void handleRouteChange(botProfileId || summaryDefaultProfileId, botEffort, nextFbs);
+                                }}
+                                className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-card)] cursor-pointer disabled:opacity-30"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={modelUpdating}
+                                title={bi('移除', 'Remove', lang)}
+                                onClick={() => {
+                                  const nextFbs = botFallbacks.filter((_, i) => i !== idx);
+                                  void handleRouteChange(botProfileId || summaryDefaultProfileId, botEffort, nextFbs);
+                                }}
+                                className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer disabled:opacity-30"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -3254,8 +3254,8 @@ export async function handleLocalRoute(
 
       let fallbacks: RouteFallback[] = [];
       if (body.fallbacks !== undefined) {
-        if (!Array.isArray(body.fallbacks) || body.fallbacks.length > 8) {
-          throw badRequest('fallbacks must be an array of at most 8 items');
+        if (!Array.isArray(body.fallbacks) || body.fallbacks.length > 12) {
+          throw badRequest('fallbacks must be an array of at most 12 items');
         }
         fallbacks = body.fallbacks.map((fb) => {
           const parsedFb = RouteFallbackSchema.safeParse(fb);

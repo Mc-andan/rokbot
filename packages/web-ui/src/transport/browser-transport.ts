@@ -192,9 +192,18 @@ export class BrowserTransport implements RokBotTransport {
       );
     }
     const gatewayUrl = stripTrailingSlash(rawGateway || this.getBaseUrl());
-    // Generate a fresh unique per-account clientDeviceId (web-acct-<24hex>) so multiple accounts
-    // on the same Host never collide or overwrite each other's device record.
-    const clientDeviceId = generateAccountClientDeviceId();
+    // Reuse existing clientDeviceId for the same Host + username so re-logging in from the same
+    // browser does not pile up duplicate device rows; different accounts still get distinct IDs.
+    const desiredUser = (params.username ?? '').trim().toLowerCase();
+    const reusableAccount = !params.pairingKey?.trim()
+      ? this.accounts.find(
+          (a) =>
+            stripTrailingSlash(a.gatewayUrl) === gatewayUrl &&
+            Boolean(a.clientDeviceId) &&
+            (!desiredUser || (a.user?.username ?? '').trim().toLowerCase() === desiredUser),
+        )
+      : undefined;
+    const clientDeviceId = reusableAccount?.clientDeviceId || generateAccountClientDeviceId();
     const deviceName =
       params.deviceName?.trim() ||
       (typeof navigator !== 'undefined' ? `RokBot Web (${navigator.platform || 'Browser'})` : 'RokBot Web');

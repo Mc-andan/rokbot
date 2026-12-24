@@ -61,18 +61,31 @@ export function organicColorFor(name: string): string {
 }
 
 function readHostPackageVersion(): string {
-  try {
-    const raw = fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8');
-    const parsed = JSON.parse(raw) as { version?: string };
-    if (typeof parsed.version === 'string' && parsed.version.trim()) {
-      return parsed.version.trim();
+  const candidates: (string | URL)[] = [
+    new URL('../package.json', import.meta.url),
+    new URL('../../package.json', import.meta.url),
+    path.resolve(process.cwd(), 'package.json'),
+    path.resolve(process.cwd(), 'packages/host/package.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = JSON.parse(raw) as { name?: string; version?: string };
+      if (
+        typeof parsed.version === 'string' &&
+        parsed.version.trim() &&
+        (!parsed.name || parsed.name === '@rokbot/host' || parsed.name === '@rokbot/host-native')
+      ) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // try next candidate
     }
-  } catch {
-    // ignore and fall back
   }
-  return '0.1.8';
+  return '0.1.13';
 }
 
+export const HOST_BOOT_ID = uuid();
 export const HOST_VERSION = `${readHostPackageVersion()}-native`;
 export const HOST_CAPABILITIES = [
   'orderedReplicasV1',
@@ -2626,8 +2639,8 @@ export class RpcRouter {
         }
         let fallbacks: RouteFallback[] = [];
         if (args.fallbacks !== undefined) {
-          if (!Array.isArray(args.fallbacks) || args.fallbacks.length > 8) {
-            throw badRequest(`${method}: fallbacks must be an array of at most 8 items`);
+          if (!Array.isArray(args.fallbacks) || args.fallbacks.length > 12) {
+            throw badRequest(`${method}: fallbacks must be an array of at most 12 items`);
           }
           fallbacks = args.fallbacks.map((fb) => {
             const parsedFb = RouteFallbackSchema.safeParse(fb);

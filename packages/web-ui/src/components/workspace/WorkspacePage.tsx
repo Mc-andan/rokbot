@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, X } from 'lucide-react';
+import { isNewerSemver, WEB_UI_VERSION } from '@/lib/app-version';
 import { bi, formatBytes } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
@@ -285,38 +286,24 @@ export const WorkspacePage: React.FC = () => {
                 : manifest && typeof manifest.versionName === 'string'
                   ? manifest.versionName.trim()
                   : '';
-            if (!ver || /^v?1\./i.test(ver)) return;
-            const parse = (v: string) =>
-              v
-                .replace(/^v/i, '')
-                .split('-')[0]!
-                .split('.')
-                .map((n) => Number.parseInt(n, 10) || 0);
-            const cur = parse('0.1.9');
-            const next = parse(ver);
-            const newer =
-              next[0]! > cur[0]! ||
-              (next[0] === cur[0] && next[1]! > cur[1]!) ||
-              (next[0] === cur[0] && next[1] === cur[1] && next[2]! > cur[2]!);
-            if (newer) {
-              setAppUpdateNotice({
-                platform: 'web',
-                versionName: ver,
-                releaseNotes:
-                  typeof manifest?.releaseNotes === 'string'
-                    ? manifest.releaseNotes
-                    : typeof manifest?.notes === 'string'
-                      ? manifest.notes
-                      : undefined,
-                downloadUrl:
-                  typeof manifest?.downloadUrl === 'string'
-                    ? manifest.downloadUrl
-                    : typeof manifest?.url === 'string'
-                      ? manifest.url
-                      : undefined,
-                source: 'auto-check',
-              });
-            }
+            if (!ver || !isNewerSemver(ver, WEB_UI_VERSION)) return;
+            setAppUpdateNotice({
+              platform: 'web',
+              versionName: ver,
+              releaseNotes:
+                typeof manifest?.releaseNotes === 'string'
+                  ? manifest.releaseNotes
+                  : typeof manifest?.notes === 'string'
+                    ? manifest.notes
+                    : undefined,
+              downloadUrl:
+                typeof manifest?.downloadUrl === 'string'
+                  ? manifest.downloadUrl
+                  : typeof manifest?.url === 'string'
+                    ? manifest.url
+                    : undefined,
+              source: 'auto-check',
+            });
           })
           .catch(() => undefined);
       }

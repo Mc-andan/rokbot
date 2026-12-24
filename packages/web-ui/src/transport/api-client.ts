@@ -3251,16 +3251,43 @@ export class RokBotApi {
     await this.transport.request({ method: 'DELETE', path: `/local/migrate/tokens/${encodeURIComponent(id)}` });
   }
 
-  async getUpdatesManifest(platform = 'web'): Promise<Record<string, unknown> | null> {
+  async getUpdatesManifest(
+    platform = 'web',
+    opts: { refresh?: boolean } = {},
+  ): Promise<Record<string, unknown> | null> {
     try {
+      const qs = opts.refresh ? '?refresh=1' : '';
       const r = await this.transport.request<Record<string, unknown>>({
         method: 'GET',
-        path: `/local/updates/${encodeURIComponent(platform)}.json`,
+        path: `/local/updates/${encodeURIComponent(platform)}.json${qs}`,
       });
       return r.data;
     } catch {
       return null;
     }
+  }
+
+  async applyWebUpdate(): Promise<{
+    ok: boolean;
+    version: string;
+    previousVersion?: string | null;
+    appliedAt?: string;
+    downloadUrl?: string;
+    sha256?: string;
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      version: string;
+      previousVersion?: string | null;
+      appliedAt?: string;
+      downloadUrl?: string;
+      sha256?: string;
+    }>({
+      method: 'POST',
+      path: '/local/updates/apply-web',
+      timeoutMs: 120_000,
+    });
+    return r.data;
   }
 
   async getUpdatesConfig(): Promise<HostUpdatesConfigResponse> {

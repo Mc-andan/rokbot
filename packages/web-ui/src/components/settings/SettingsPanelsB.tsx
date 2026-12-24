@@ -26,7 +26,9 @@ import type {
   QuickPhrase,
   SuggestionsSettings,
 } from '@rokbot/protocol';
+import { isNewerSemver, WEB_UI_VERSION } from '@/lib/app-version';
 import { bi } from '@/lib/i18n';
+import { isMemberAccount } from '@/lib/permissions';
 import { useSessionStore } from '@/stores/session-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -50,6 +52,8 @@ import { ChangelogList } from './ChangelogModal';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
+  const isMember = isMemberAccount(activeAccount);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -101,6 +105,8 @@ export const AutoReviewSettingsPanel: React.FC = () => {
 
   return (
     <div data-testid="settings-panel-autoreview" className="space-y-4">
+      {!isMember && (
+      <>
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -174,6 +180,8 @@ export const AutoReviewSettingsPanel: React.FC = () => {
           </button>
         </div>
       </div>
+      </>
+      )}
 
       {/* Local Standing Grants (Desktop Bridge) */}
       {(bridge?.exec?.listStandingGrants || bridge?.listStandingGrants || standingGrants.length > 0) && (
@@ -1067,6 +1075,8 @@ export const ProactiveSettingsPanel: React.FC = () => {
 
 export const ComputersSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
+  const isMember = isMemberAccount(activeAccount);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const openSettings = useUiStore((s) => s.openSettings);
@@ -2095,8 +2105,11 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const hostVersion = useSessionStore((s) => s.hostVersion);
   const activeAccount = useSessionStore((s) => s.activeAccount);
+  const isMember = isMemberAccount(activeAccount);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
+  const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);
+  const setAppUpdateNotice = useUiStore((s) => s.setAppUpdateNotice);
   const updatesRevision = useUiStore((s) => s.updatesRevision);
   const pushToast = useUiStore((s) => s.pushToast);
   const bridge = getDesktopBridge();
@@ -2111,10 +2124,26 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     autoUpdateWhenIdle: bridge?.bootSnapshot?.preferences?.update?.autoUpdateWhenIdle ?? true,
   }));
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
-  const [webUpdateAvailable, setWebUpdateAvailable] = useState<{ version: string; notes?: string } | null>(null);
+  const [webUpdateAvailable, setWebUpdateAvailable] = useState<{
+    version: string;
+    notes?: string;
+    downloadUrl?: string;
+  } | null>(() =>
+    !bridge &&
+    appUpdateNotice?.platform === 'web' &&
+    isNewerSemver(appUpdateNotice.versionName, WEB_UI_VERSION)
+      ? {
+          version: appUpdateNotice.versionName,
+          notes: appUpdateNotice.releaseNotes,
+          downloadUrl: appUpdateNotice.downloadUrl,
+        }
+      : null,
+  );
+  const [webUpdating, setWebUpdating] = useState(false);
+  const [webUpdateError, setWebUpdateError] = useState<string | null>(null);
 
-  // Host update backend config state
-  const [hostCfgLoading, setHostCfgLoading] = useState(true);
+  // Host update backend config state (admin-only)
+  const [hostCfgLoading, setHostCfgLoading] = useState(!isMember);
   const [hostCfgSaving, setHostCfgSaving] = useState(false);
   const [hostCfgSyncing, setHostCfgSyncing] = useState(false);
   const [hostCfgNotifying, setHostCfgNotifying] = useState(false);
@@ -2126,6 +2155,13 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const [intervalMin, setIntervalMin] = useState('30');
 
   const loadHostUpdatesConfig = async () => {
+    if (isMember) {
+      setHostCfg(null);
+      setHostStatus(null);
+      setCanEditHostCfg(false);
+      setHostCfgLoading(false);
+      return;
+    }
     setHostCfgLoading(true);
     try {
       const res = await api.getUpdatesConfig();
@@ -2144,7 +2180,18 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
 
   useEffect(() => {
     void loadHostUpdatesConfig();
-  }, [updatesRevision]);
+  }, [updatesRevision, isMember]);
+
+  useEffect(() => {
+    if (bridge) return;
+    if (appUpdateNotice?.platform === 'web' && isNewerSemver(appUpdateNotice.versionName, WEB_UI_VERSION)) {
+      setWebUpdateAvailable({
+        version: appUpdateNotice.versionName,
+        notes: appUpdateNotice.releaseNotes,
+        downloadUrl: appUpdateNotice.downloadUrl,
+      });
+    }
+  }, [bridge, appUpdateNotice]);
 
   const saveHostUpdatesConfig = async () => {
     if (!hostCfg) return;
@@ -2233,6 +2280,103 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
     return () => unsub?.();
   }, [bridge]);
 
+  const checkWebManifest = async (opts: { refresh?: boolean; silent?: boolean } = {}) => {
+    const manifest = await api.getUpdatesManifest('web', { refresh: opts.refresh });
+    const remoteVerRaw =
+      manifest && typeof manifest.versionName === 'string'
+        ? manifest.versionName.trim()
+        : manifest && typeof manifest.version === 'string'
+          ? manifest.version.trim()
+          : '';
+    if (remoteVerRaw && isNewerSemver(remoteVerRaw, WEB_UI_VERSION)) {
+      const notes =
+        typeof manifest?.releaseNotes === 'string'
+          ? manifest.releaseNotes
+          : typeof manifest?.notes === 'string'
+            ? manifest.notes
+            : undefined;
+      const downloadUrl =
+        typeof manifest?.downloadUrl === 'string'
+          ? manifest.downloadUrl
+          : typeof manifest?.url === 'string'
+            ? manifest.url
+            : undefined;
+      setWebUpdateAvailable({ version: remoteVerRaw, notes, downloadUrl });
+      setAppUpdateNotice({
+        platform: 'web',
+        versionName: remoteVerRaw,
+        releaseNotes: notes,
+        downloadUrl,
+        source: 'auto-check',
+      });
+      if (!opts.silent) {
+        setUpdateInfo(bi(`发现新版本 v${remoteVerRaw}`, `Update available: v${remoteVerRaw}`, lang));
+      }
+      return;
+    }
+    setWebUpdateAvailable(null);
+    if (appUpdateNotice?.platform === 'web') {
+      setAppUpdateNotice(null);
+    }
+    if (!opts.silent) {
+      setUpdateInfo(
+        bi(
+          `当前为最新 Web 版本 (${WEB_UI_VERSION})`,
+          `Web UI is up to date (${WEB_UI_VERSION})`,
+          lang,
+        ),
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (bridge) return;
+    void checkWebManifest({ silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge]);
+
+  const applyWebUpdate = async () => {
+    if (bridge || webUpdating) return;
+    if (isMember) {
+      window.location.reload();
+      return;
+    }
+    setWebUpdating(true);
+    setWebUpdateError(null);
+    try {
+      const res = await api.applyWebUpdate();
+      setAppUpdateNotice(null);
+      setWebUpdateAvailable(null);
+      try {
+        if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch {
+        // ignore cache storage errors
+      }
+      pushToast(
+        bi(`Web UI 已更新至 v${res.version}，正在重新加载…`, `Web UI updated to v${res.version}, reloading…`, lang),
+        'success',
+      );
+      window.location.reload();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isLegacy404 = /\b404\b|not found|unknown/i.test(msg);
+      setWebUpdateError(
+        isLegacy404
+          ? bi(
+              '当前连接的 Host 暂不支持自动热更新 Web UI，请升级 Host 或手动刷新页面。',
+              'This Host does not support in-app Web UI hot updates yet. Upgrade Host or reload manually.',
+              lang,
+            )
+          : bi(`Web UI 更新失败：${msg}`, `Web UI update failed: ${msg}`, lang),
+      );
+    } finally {
+      setWebUpdating(false);
+    }
+  };
+
   const checkUpdates = async () => {
     if (bridge) {
       const res = bridge.updater
@@ -2246,41 +2390,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       );
       return;
     }
-    const manifest = await api.getUpdatesManifest('web');
-    const remoteVerRaw =
-      manifest && typeof manifest.versionName === 'string'
-        ? manifest.versionName.trim()
-        : manifest && typeof manifest.version === 'string'
-          ? manifest.version.trim()
-          : '';
-    const isLegacyUpstream = /^v?1\./i.test(remoteVerRaw);
-    if (remoteVerRaw && !isLegacyUpstream) {
-      const parse = (v: string) =>
-        v
-          .replace(/^v/i, '')
-          .split('-')[0]!
-          .split('.')
-          .map((n) => Number.parseInt(n, 10) || 0);
-      const cur = parse('0.1.9');
-      const next = parse(remoteVerRaw);
-      const newer =
-        next[0]! > cur[0]! ||
-        (next[0] === cur[0] && next[1]! > cur[1]!) ||
-        (next[0] === cur[0] && next[1] === cur[1] && next[2]! > cur[2]!);
-      if (newer) {
-        const notes =
-          typeof manifest?.releaseNotes === 'string'
-            ? manifest.releaseNotes
-            : typeof manifest?.notes === 'string'
-              ? manifest.notes
-              : undefined;
-        setWebUpdateAvailable({ version: remoteVerRaw, notes });
-        setUpdateInfo(bi(`发现新版本 v${remoteVerRaw}`, `Update available: v${remoteVerRaw}`, lang));
-        return;
-      }
-    }
-    setWebUpdateAvailable(null);
-    setUpdateInfo(bi('当前为最新 Web 版本 (0.1.9)', 'Web UI is up to date (0.1.9)', lang));
+    await checkWebManifest({ refresh: true, silent: false });
   };
 
   const downloadUpdate = async () => {
@@ -2358,8 +2468,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
                 {statusPillText}
               </span>
             </div>
-            <div className="text-[12px] text-[var(--rok-text-muted)] font-mono tabular-nums">
-              Web UI 0.1.9{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
+            <div data-testid="settings-version-line" className="text-[12px] text-[var(--rok-text-muted)] font-mono tabular-nums">
+              Web UI {WEB_UI_VERSION}{desktopVersion ? ` · Desktop ${desktopVersion}` : ''}
               {hostVersion ? ` · Host ${hostVersion}` : ''}
             </div>
             <div className="text-[11.5px] text-[var(--rok-text-muted)]">
@@ -2386,10 +2496,18 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               <button
                 type="button"
                 data-testid="settings-reload-web-update-btn"
-                onClick={() => window.location.reload()}
-                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium cursor-pointer hover:opacity-90 transition"
+                disabled={webUpdating}
+                onClick={() => void applyWebUpdate()}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed transition"
               >
-                {bi('刷新更新', 'Reload to Update', lang)}
+                {webUpdating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isMember
+                    ? bi('刷新页面', 'Reload Page', lang)
+                    : webUpdating
+                      ? bi('正在更新…', 'Updating…', lang)
+                      : bi('立即更新', 'Update Now', lang)}
+                </span>
               </button>
             )}
 
@@ -2484,6 +2602,44 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           </div>
         )}
 
+        {!bridge && webUpdateAvailable && isMember && (
+          <div className="text-xs text-[var(--rok-text-secondary)]">
+            {bi(
+              `发现新版本 v${webUpdateAvailable.version}，请联系管理员更新 Host 后刷新页面。`,
+              `Update v${webUpdateAvailable.version} is available. Ask an admin to update the Host, then reload.`,
+              lang,
+            )}
+          </div>
+        )}
+
+        {!bridge && webUpdateError && (
+          <div
+            data-testid="settings-web-update-error"
+            className="text-xs text-[var(--rok-danger)] flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>{webUpdateError}</span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="underline underline-offset-2 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] cursor-pointer"
+              >
+                {bi('仅刷新页面', 'Reload only', lang)}
+              </button>
+              {webUpdateAvailable?.downloadUrl && (
+                <a
+                  href={webUpdateAvailable.downloadUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]"
+                >
+                  {bi('下载更新包', 'Download bundle', lang)}
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
         {updateInfo && (
           <div className="text-xs text-[var(--rok-text-secondary)] flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-text-secondary)] shrink-0" />
@@ -2541,6 +2697,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
             <span>{bi('重新查看新手引导', 'Replay Onboarding Tour', lang)}</span>
           </button>
 
+          {!isMember && (
           <button
             type="button"
             data-testid="updates-open-host-admin-btn"
@@ -2549,6 +2706,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           >
             {bi('Host Admin (/admin/)', 'Host Admin (/admin/)', lang)}
           </button>
+          )}
         </div>
       </div>
 
@@ -2562,12 +2720,24 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
         <ChangelogList
           maxInitial={2}
           compact
-          latestRemoteVersion={hasNewerDesktopUpdate ? updateState?.latestVersion : null}
-          latestRemoteNotes={hasNewerDesktopUpdate ? updateState?.notes : null}
+          latestRemoteVersion={
+            hasNewerDesktopUpdate
+              ? updateState?.latestVersion
+              : !bridge && webUpdateAvailable
+                ? webUpdateAvailable.version
+                : null
+          }
+          latestRemoteNotes={
+            hasNewerDesktopUpdate
+              ? updateState?.notes
+              : !bridge && webUpdateAvailable
+                ? webUpdateAvailable.notes
+                : null
+          }
         />
       </div>
 
-      {!hostCfgLoading && hostCfg && (
+      {!isMember && !hostCfgLoading && hostCfg && (
       <div
         data-testid="host-updates-config-card"
         className="p-5 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-4 text-xs"

@@ -48,6 +48,7 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotRadius
+import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +102,7 @@ internal data class UsageReportState(
     val prevCostUsd: Double? = null,
     val prevRequests: Long? = null,
     val scopeUsed: String = "self",
+    val canViewAllUsers: Boolean = false,
     val usedLegacyFallback: Boolean = false,
     val models: List<UsageSeries> = emptyList(),
     val kinds: List<UsageSeries> = emptyList(),
@@ -138,6 +140,10 @@ fun UsageScreen(
     val isZh = LocalIsChinese.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
+    val accountRole = remember(context) {
+        Storage.getAccountRole(context).orEmpty()
+    }
+    val isMember = accountRole.equals("member", ignoreCase = true)
 
     var range by remember { mutableStateOf("7d") }
     var scopeMode by remember { mutableStateOf("self") }
@@ -152,7 +158,8 @@ fun UsageScreen(
         val tz = java.util.TimeZone.getDefault().id
         val sb = StringBuilder("/local/usage/report?range=").append(URLEncoder.encode(range, "UTF-8"))
         sb.append("&timeZone=").append(URLEncoder.encode(tz, "UTF-8"))
-        sb.append("&scope=").append(URLEncoder.encode(scopeMode, "UTF-8"))
+        val effectiveScope = if (isMember) "self" else scopeMode
+        sb.append("&scope=").append(URLEncoder.encode(effectiveScope, "UTF-8"))
         if (!initialAgentId.isNullOrBlank()) {
             sb.append("&agent=").append(URLEncoder.encode(initialAgentId, "UTF-8"))
         }
@@ -274,61 +281,73 @@ fun UsageScreen(
                 )
             }
 
+            // Pinned period tabs directly beneath top bar while scrolling
+            val ranges = listOf(
+                "today" to tr("今天", "Today"),
+                "7d" to tr("7天", "7d"),
+                "30d" to tr("30天", "30d"),
+                "all" to tr("全部", "All")
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+            ) {
+                RokBotSegmentedTabs(
+                    items = ranges,
+                    selectedIndex = ranges.indexOfFirst { it.first == range }.coerceAtLeast(0),
+                    onSelect = { idx ->
+                        haptics.tick()
+                        range = ranges[idx].first
+                    },
+                    labelProvider = { it.second }
+                )
+            }
+            HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    val ranges = listOf(
-                        "today" to tr("今天", "Today"),
-                        "7d" to tr("7天", "7d"),
-                        "30d" to tr("30天", "30d"),
-                        "all" to tr("全部", "All")
-                    )
-                    RokBotSegmentedTabs(
-                        items = ranges,
-                        selectedIndex = ranges.indexOfFirst { it.first == range }.coerceAtLeast(0),
-                        onSelect = { idx ->
-                            haptics.tick()
-                            range = ranges[idx].first
-                        },
-                        labelProvider = { it.second }
-                    )
-                }
-
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val scopes = listOf(
-                            "self" to tr("我的", "Mine"),
-                            "all" to tr("全部用户", "All users")
-                        )
-                        scopes.forEach { (key, label) ->
-                            val selected = scopeMode == key
-                            Surface(
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = if (selected) colors.textPrimary else colors.bgPaper,
-                                border = BorderStroke(1.dp, if (selected) colors.textPrimary else colors.border),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(RokBotRadius.pill))
-                                    .clickable {
-                                        if (scopeMode != key) {
-                                            haptics.tick()
-                                            scopeMode = key
+                val canSwitchScope = !isMember && (report?.canViewAllUsers == true || accountRole.equals("admin", ignoreCase = true))
+                if (canSwitchScope) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val scopes = listOf(
+                                "self" to tr("我的", "Mine"),
+                                "all" to tr("全部用户", "All users")
+                            )
+                            scopes.forEach { (key, label) ->
+                                val selected = scopeMode == key
+                                Surface(
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = if (selected) colors.textPrimary else colors.bgPaper,
+                                    border = BorderStroke(1.dp, if (selected) colors.textPrimary else colors.border),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(RokBotRadius.pill))
+                                        .clickable {
+                                            if (scopeMode != key) {
+                                                haptics.tick()
+                                                scopeMode = key
+                                            }
                                         }
-                                    }
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) colors.bgPaper else colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) colors.bgPaper else colors.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -382,7 +401,7 @@ fun UsageScreen(
                         ) {
                             UsageKpiCard(
                                 label = tr("Tokens", "Tokens"),
-                                value = formatCompactCount(data.tokens),
+                                value = formatCompactCount(data.tokens, isZh),
                                 deltaPct = computePctDelta(data.tokens.toDouble(), data.prevTokens?.toDouble()),
                                 modifier = Modifier.weight(1f)
                             )
@@ -394,7 +413,7 @@ fun UsageScreen(
                             )
                             UsageKpiCard(
                                 label = tr("请求数", "Requests"),
-                                value = formatCompactCount(data.requests),
+                                value = formatCompactCount(data.requests, isZh),
                                 deltaPct = computePctDelta(data.requests.toDouble(), data.prevRequests?.toDouble()),
                                 modifier = Modifier.weight(1f)
                             )
@@ -480,7 +499,7 @@ fun UsageScreen(
                                             )
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                text = "${formatCompactCount(row.totalTokens)} tok · ${formatUsd(row.totalCostUsd)}",
+                                                text = "${formatCompactCount(row.totalTokens, isZh)} tok · ${formatUsd(row.totalCostUsd)}",
                                                 color = colors.textSecondary,
                                                 fontSize = 12.sp
                                             )
@@ -530,14 +549,14 @@ fun UsageScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${formatCompactCount(bot.requests)} ${if (isZh) "次请求" else "requests"}",
+                                                text = "${formatCompactCount(bot.requests, isZh)} ${if (isZh) "次请求" else "requests"}",
                                                 color = colors.textMuted,
                                                 fontSize = 12.sp
                                             )
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             Text(
-                                                text = formatCompactCount(bot.tokens),
+                                                text = formatCompactCount(bot.tokens, isZh),
                                                 color = colors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -615,6 +634,7 @@ private fun InteractiveUsageChartCard(
     onSelectIndex: (Int?) -> Unit
 ) {
     val colors = RokBotPalette
+    val isZh = LocalIsChinese.current
     val palette = if (colors.isDark) UsageChartDarkColors else UsageChartLightColors
     val buckets = data.buckets
     val seriesList = if (mode == "kind") data.kinds else data.models
@@ -672,7 +692,7 @@ private fun InteractiveUsageChartCard(
                                 text = if (mode == "requests") {
                                     "${activeBucket.totalRequests} ${tr("次请求", "requests")}"
                                 } else {
-                                    "${formatCompactCount(activeBucket.totalTokens)} tokens · ${formatUsd(activeBucket.totalCostUsd)}"
+                                    "${formatCompactCount(activeBucket.totalTokens, isZh)} tokens · ${formatUsd(activeBucket.totalCostUsd)}"
                                 },
                                 color = colors.textSecondary,
                                 fontSize = 12.sp
@@ -881,6 +901,7 @@ internal fun parseUsageReportJson(
         prevCostUsd = prevObj?.doubleOf("costUsd", "totalCostUsd", "cost"),
         prevRequests = prevObj?.longOf("requests", "requestCount", "count"),
         scopeUsed = root["scope"]?.asStringOrNull() ?: requestedScope,
+        canViewAllUsers = (root["canViewAllUsers"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false,
         usedLegacyFallback = usedLegacyFallback,
         models = models,
         kinds = kinds,
@@ -1002,10 +1023,40 @@ private fun computePctDelta(current: Double, prev: Double?): Double? {
     return pct
 }
 
-private fun formatCompactCount(v: Long): String = when {
-    v >= 1_000_000L -> String.format(Locale.US, "%.1fM", v / 1_000_000.0)
-    v >= 1_000L -> String.format(Locale.US, "%.1fK", v / 1_000.0)
-    else -> v.toString()
+private fun formatCompactCount(v: Long, isZh: Boolean): String {
+    val absV = abs(v)
+    if (isZh) {
+        return when {
+            absV >= 100_000_000L -> {
+                val raw = String.format(Locale.US, "%.2f", v / 100_000_000.0).trimEnd('0').trimEnd('.')
+                "${raw}亿"
+            }
+            absV >= 10_000L -> {
+                val raw = if (absV >= 1_000_000L) {
+                    String.format(Locale.US, "%.0f", v / 10_000.0)
+                } else {
+                    String.format(Locale.US, "%.1f", v / 10_000.0).removeSuffix(".0")
+                }
+                "${raw}万"
+            }
+            else -> v.toString()
+        }
+    }
+    return when {
+        absV >= 1_000_000_000L -> {
+            val raw = String.format(Locale.US, "%.2f", v / 1_000_000_000.0).trimEnd('0').trimEnd('.')
+            "${raw}B"
+        }
+        absV >= 1_000_000L -> {
+            val raw = String.format(Locale.US, "%.1f", v / 1_000_000.0).removeSuffix(".0")
+            "${raw}M"
+        }
+        absV >= 1_000L -> {
+            val raw = String.format(Locale.US, "%.1f", v / 1_000.0).removeSuffix(".0")
+            "${raw}K"
+        }
+        else -> v.toString()
+    }
 }
 
 private fun formatUsd(v: Double): String = when {

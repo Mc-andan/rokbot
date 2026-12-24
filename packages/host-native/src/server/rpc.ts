@@ -60,7 +60,20 @@ export function organicColorFor(name: string): string {
   return ORGANIC_COLORS[(nameHash(`color:${name}`) >>> 3) % ORGANIC_COLORS.length]!;
 }
 
-export const HOST_VERSION = '0.1.0-native';
+function readHostPackageVersion(): string {
+  try {
+    const raw = fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // ignore and fall back
+  }
+  return '0.1.8';
+}
+
+export const HOST_VERSION = `${readHostPackageVersion()}-native`;
 export const HOST_CAPABILITIES = [
   'orderedReplicasV1',
   'sendAcceptanceV1',

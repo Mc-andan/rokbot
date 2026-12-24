@@ -52,6 +52,7 @@ import {
 import { isSimplifiedChinese } from '@rokbot/protocol';
 import { LanguageSelect } from '@/components/common/LanguageSelect';
 import { bi } from '@/lib/i18n';
+import { isAdminAccount, isMemberAccount } from '@/lib/permissions';
 import { playNotificationSound, SOUND_OPTIONS, triggerHaptic } from '@/lib/sounds';
 import type { AppearanceMode, LocaleMode } from '@/lib/theme';
 import { useRosterStore } from '@/stores/roster-store';
@@ -853,10 +854,13 @@ export const AccountSettingsPanel: React.FC = () => {
       </section>
 
       {/* Desktop Runtime & Host Admin */}
+      {(bridge || !isMemberAccount(activeAccount)) && (
       <section data-testid="settings-desktop-runtime-section" className="space-y-2">
         <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
           {bridge
-            ? bi('桌面运行时与主机控制台', 'Desktop Runtime & Host Admin', lang)
+            ? !isMemberAccount(activeAccount)
+              ? bi('桌面运行时与主机控制台', 'Desktop Runtime & Host Admin', lang)
+              : bi('桌面运行时', 'Desktop Runtime', lang)
             : bi('主机控制台', 'Host Admin', lang)}
         </div>
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3">
@@ -916,6 +920,7 @@ export const AccountSettingsPanel: React.FC = () => {
             </>
           )}
 
+          {!isMemberAccount(activeAccount) && (
           <div className={`${bridge ? 'pt-2.5 border-t border-[var(--rok-border-subtle)]' : ''} flex items-center justify-between gap-3`}>
             <div>
               <div className="text-[13.5px] font-medium">
@@ -935,8 +940,10 @@ export const AccountSettingsPanel: React.FC = () => {
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </div>
+          )}
         </div>
       </section>
+      )}
 
       {/* Account & Security Modal */}
       <Modal
@@ -2429,7 +2436,7 @@ export const UsageSettingsPanel: React.FC = () => {
   const usageFilterAgentId = useUiStore((s) => s.usageFilterAgentId);
   const setUsageFilterAgentId = useUiStore((s) => s.setUsageFilterAgentId);
 
-  const isAdmin = activeAccount?.user?.role === 'admin' || activeAccount?.adminTrusted === true;
+  const isAdmin = isAdminAccount(activeAccount);
   const [range, setRange] = useState<'today' | '7d' | '30d' | 'all' | 'custom'>('today');
   const [customFrom, setCustomFrom] = useState(() => {
     const d = new Date();
@@ -2437,7 +2444,7 @@ export const UsageSettingsPanel: React.FC = () => {
     return d.toISOString().slice(0, 10);
   });
   const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
-  const [scope, setScope] = useState<'self' | 'all'>('all');
+  const [scope, setScope] = useState<'self' | 'all'>(() => (isAdmin ? 'all' : 'self'));
   const [filters, setFilters] = useState<{
     model?: string;
     provider?: string;
@@ -2447,6 +2454,16 @@ export const UsageSettingsPanel: React.FC = () => {
     status?: string;
   }>({});
   const [breakdownDim, setBreakdownDim] = useState<'model' | 'provider' | 'profile' | 'kind' | 'agent' | 'user'>('model');
+
+  useEffect(() => {
+    if (!isAdmin && scope !== 'self') {
+      setScope('self');
+    }
+    if (!isAdmin || scope === 'self') {
+      setFilters((prev) => (prev.user ? { ...prev, user: undefined } : prev));
+      setBreakdownDim((prev) => (prev === 'user' ? 'model' : prev));
+    }
+  }, [isAdmin, scope]);
   const [sortBy, setSortBy] = useState<'total' | 'requests' | 'cacheHitRate' | 'avgDurationMs' | 'outputTokensPerSec' | 'failureRate' | 'cost'>('total');
   const [offset, setOffset] = useState(0);
   const pageSize = 20;
@@ -2616,13 +2633,15 @@ export const UsageSettingsPanel: React.FC = () => {
     }
   });
 
+  const canViewAllUsers = isAdmin && (report as { canViewAllUsers?: boolean } | null)?.canViewAllUsers !== false;
+  const showUserDimension = canViewAllUsers && scope === 'all';
   const dimTabs: Array<{ id: typeof breakdownDim; zh: string; en: string }> = [
     { id: 'model', zh: '模型', en: 'Model' },
     { id: 'provider', zh: '提供商', en: 'Provider' },
     { id: 'profile', zh: '配置', en: 'Profile' },
     { id: 'kind', zh: '场景', en: 'Kind' },
     { id: 'agent', zh: 'Bot', en: 'Bot' },
-    { id: 'user', zh: '用户', en: 'User' },
+    ...(showUserDimension ? [{ id: 'user' as const, zh: '用户', en: 'User' }] : []),
   ];
 
   const donutItems = activeDimRows.slice(0, 6).map((row, idx) => ({
@@ -2666,7 +2685,7 @@ export const UsageSettingsPanel: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {isAdmin && (
+          {canViewAllUsers && (
             <div className="inline-flex p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)]">
               {(['self', 'all'] as const).map((sc) => (
                 <button
@@ -2748,7 +2767,7 @@ export const UsageSettingsPanel: React.FC = () => {
             { key: 'provider', zh: '提供商', en: 'Provider' },
             { key: 'profile', zh: '配置', en: 'Profile' },
             { key: 'kind', zh: '场景', en: 'Kind' },
-            { key: 'user', zh: '用户', en: 'User' },
+            ...(showUserDimension ? [{ key: 'user' as const, zh: '用户', en: 'User' }] : []),
             { key: 'status', zh: '状态', en: 'Status' },
           ] as const
         ).map((f) => {
@@ -2810,7 +2829,13 @@ export const UsageSettingsPanel: React.FC = () => {
               </span>
             )}
           </div>
-          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">{totalTok.toLocaleString()}</div>
+          <div
+            data-testid="usage-total-tokens"
+            title={totalTok.toLocaleString()}
+            className="text-[18px] font-bold font-mono tabular-nums mt-0.5 truncate"
+          >
+            {formatCompactCount(totalTok, lang)}
+          </div>
           <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
             {bi(`入 ${formatCompactCount(totals.input ?? 0, lang)} / 出 ${formatCompactCount(totals.output ?? 0, lang)}`, `In ${formatCompactCount(totals.input ?? 0, lang)} / Out ${formatCompactCount(totals.output ?? 0, lang)}`, lang)}
           </div>
@@ -2825,7 +2850,12 @@ export const UsageSettingsPanel: React.FC = () => {
               </span>
             )}
           </div>
-          <div className="text-[18px] font-bold font-mono tabular-nums mt-0.5">{(totals.requests ?? 0).toLocaleString()}</div>
+          <div
+            title={(totals.requests ?? 0).toLocaleString()}
+            className="text-[18px] font-bold font-mono tabular-nums mt-0.5 truncate"
+          >
+            {formatCompactCount(totals.requests ?? 0, lang)}
+          </div>
           <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
             {(totals.failed ?? 0) > 0
               ? bi(`失败 ${totals.failed} · 取消 ${totals.cancelled ?? 0}`, `${totals.failed} failed · ${totals.cancelled ?? 0} canceled`, lang)

@@ -11,6 +11,7 @@ import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { LoginPage } from '@/components/login/LoginPage';
 import { SettingsModal } from '@/components/settings/SettingsModal';
+import { ModelsSettingsPanel } from '@/components/settings/SettingsPanelsA';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -363,7 +364,11 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     );
     useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
 
-    const { unmount } = render(<SettingsModal />);
+    const { unmount: unmountModal } = render(<SettingsModal />);
+    expect(screen.queryByTestId('settings-nav-models')).not.toBeInTheDocument();
+    unmountModal();
+
+    const { unmount } = render(<ModelsSettingsPanel />);
     await waitFor(() =>
       expect(screen.getByTestId('models-member-readonly-notice')).toBeInTheDocument(),
     );
@@ -394,6 +399,7 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
       revision: '5',
     });
 
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
     render(<SettingsModal />);
     const select = await screen.findByTestId('models-default-route-select');
     expect(select).not.toBeDisabled();

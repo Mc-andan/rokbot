@@ -2021,10 +2021,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   data-testid="sidebar-account-update-row"
                   onClick={() => {
                     setAccountMenuOpen(false);
-                    if (!getDesktopBridge() && appUpdateNotice.platform === 'web') {
-                      window.location.reload();
-                      return;
-                    }
                     openSettings('updates');
                   }}
                   className="mx-1.5 my-1 px-2.5 py-2 w-[calc(100%-12px)] rounded-[10px] bg-[#E8F3FF] dark:bg-[#1084FE]/20 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-95 transition"
@@ -2034,7 +2030,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   </span>
                   <span className="h-6 px-2.5 rounded-full bg-[#1084FE] text-white text-[11px] font-semibold inline-flex items-center shrink-0">
                     {!getDesktopBridge() && appUpdateNotice.platform === 'web'
-                      ? bi('刷新', 'Reload', lang)
+                      ? bi('更新', 'Update', lang)
                       : bi('安装', 'Install', lang)}
                   </span>
                 </button>

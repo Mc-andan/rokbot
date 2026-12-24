@@ -1,15 +1,22 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webPkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+  version?: string;
+};
 
 export default defineConfig({
   // Relative base works both when the Host serves dist/ at /web/ (and /web/login)
   // and when Electron loads dist/index.html over rokbot-app:// or file://.
   base: './',
+  define: {
+    __ROKBOT_WEB_VERSION__: JSON.stringify(webPkg.version ?? '0.0.0'),
+  },
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

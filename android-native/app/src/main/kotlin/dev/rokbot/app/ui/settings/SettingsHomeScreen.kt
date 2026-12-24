@@ -316,28 +316,30 @@ fun SettingsHomeScreen(
             }
 
             // 2. Connect apps, Plugins Marketplace & Coding Workbench
-            SectionLabel(tr("应用与插件", "Integrations"))
+            SectionLabel(if (isMember) tr("工具与权限", "Tools & Access") else tr("应用与插件", "Integrations"))
             InsetGroup(highlighted = highlightedSection == "plugins" || highlightedSection == "connectors") {
-                InsetNavRow(
-                    title = tr("连接应用", "Connect apps"),
-                    subtitle = tr("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
-                    leadingIcon = Icons.Rounded.Hub,
-                    onClick = onOpenConnectors
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("插件市场与扩展", "Plugin Marketplace"),
-                    subtitle = tr("UI 扩展、主题、斜杠命令与自定义清单", "UI extensions, themes, slash commands & manifests"),
-                    leadingIcon = Icons.Rounded.Extension,
-                    onClick = { showPluginMarketplace = true }
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("编程工作台", "Coding workbench"),
-                    leadingIcon = Icons.Rounded.Code,
-                    onClick = { NativeActivityLauncher.launchPluginWorkbench(context) }
-                )
-                InsetDivider()
+                if (!isMember) {
+                    InsetNavRow(
+                        title = tr("连接应用", "Connect apps"),
+                        subtitle = tr("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
+                        leadingIcon = Icons.Rounded.Hub,
+                        onClick = onOpenConnectors
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("插件市场与扩展", "Plugin Marketplace"),
+                        subtitle = tr("UI 扩展、主题、斜杠命令与自定义清单", "UI extensions, themes, slash commands & manifests"),
+                        leadingIcon = Icons.Rounded.Extension,
+                        onClick = { showPluginMarketplace = true }
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("编程工作台", "Coding workbench"),
+                        leadingIcon = Icons.Rounded.Code,
+                        onClick = { NativeActivityLauncher.launchPluginWorkbench(context) }
+                    )
+                    InsetDivider()
+                }
                 InsetNavRow(
                     title = tr("密钥保险库", "Vault Secrets"),
                     subtitle = tr("加密环境变量与全局 / Bot 密钥", "Encrypted env vars & global/Bot secrets"),
@@ -394,12 +396,14 @@ fun SettingsHomeScreen(
                     leadingIcon = Icons.Rounded.Computer,
                     onClick = onOpenComputers
                 )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("导入记忆", "Import memory"),
-                    leadingIcon = Icons.Rounded.MoveToInbox,
-                    onClick = { NativeActivityLauncher.launchMigrate(context) }
-                )
+                if (!isMember) {
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("导入记忆", "Import memory"),
+                        leadingIcon = Icons.Rounded.MoveToInbox,
+                        onClick = { NativeActivityLauncher.launchMigrate(context) }
+                    )
+                }
             }
 
             // 4. AI
@@ -412,15 +416,16 @@ fun SettingsHomeScreen(
                 }
             }
             InsetGroup(highlighted = highlightedSection == "model") {
-                InsetNavRow(
-                    title = tr("模型", "Model"),
-                    subtitle = activeDefaultModelLabel ?: tr("默认模型路由与档案切换", "Default model route & profiles"),
-                    leadingIcon = Icons.Rounded.AutoAwesome,
-                    trailingText = if (isMember) tr("只读", "Read-only") else null,
-                    trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    onClick = { onOpenSubpage(SettingsSubpageRoute.MODELS) }
-                )
-                InsetDivider()
+                if (!isMember) {
+                    InsetNavRow(
+                        title = tr("模型", "Model"),
+                        subtitle = activeDefaultModelLabel ?: tr("默认模型路由与档案切换", "Default model route & profiles"),
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        onClick = { onOpenSubpage(SettingsSubpageRoute.MODELS) }
+                    )
+                    InsetDivider()
+                }
                 InsetNavRow(
                     title = tr("输入建议", "Input suggestions"),
                     leadingIcon = Icons.Rounded.TipsAndUpdates,
@@ -439,35 +444,37 @@ fun SettingsHomeScreen(
                     leadingIcon = Icons.Rounded.Checklist,
                     onClick = { NativeActivityLauncher.launchTaskProgress(context) }
                 )
-                InsetDivider()
-                InsetToggleRow(
-                    title = tr("自动审查", "Auto review"),
-                    checked = state.hostSettings.autoReviewInstructions.isEnabled,
-                    leadingIcon = Icons.Rounded.VerifiedUser,
-                    enabled = !savingAutoReview && !isMember,
-                    onCheckedChange = { enabled ->
-                        savingAutoReview = true
-                        scope.launch {
-                            runCatching {
-                                repository.updateHostSettingsPatch(
-                                    buildAutoReviewSettingsPatch(enabled, state.hostSettings.autoReviewInstructions)
-                                )
-                            }.onSuccess {
-                                haptics.confirm()
-                            }.onFailure { err ->
-                                toastMutationError("更新自动审查失败", "Failed to update auto review", err)
+                if (!isMember) {
+                    InsetDivider()
+                    InsetToggleRow(
+                        title = tr("自动审查", "Auto review"),
+                        checked = state.hostSettings.autoReviewInstructions.isEnabled,
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        enabled = !savingAutoReview,
+                        onCheckedChange = { enabled ->
+                            savingAutoReview = true
+                            scope.launch {
+                                runCatching {
+                                    repository.updateHostSettingsPatch(
+                                        buildAutoReviewSettingsPatch(enabled, state.hostSettings.autoReviewInstructions)
+                                    )
+                                }.onSuccess {
+                                    haptics.confirm()
+                                }.onFailure { err ->
+                                    toastMutationError("更新自动审查失败", "Failed to update auto review", err)
+                                }
+                                savingAutoReview = false
                             }
-                            savingAutoReview = false
                         }
-                    }
-                )
-                InsetDivider()
-                InsetNavRow(
-                    title = tr("自动审查规则与权限", "Auto-review rules & permissions"),
-                    trailingText = state.hostSettings.localToolPermission,
-                    leadingIcon = Icons.AutoMirrored.Rounded.Rule,
-                    onClick = { onOpenSubpage(SettingsSubpageRoute.AUTO_REVIEW) }
-                )
+                    )
+                    InsetDivider()
+                    InsetNavRow(
+                        title = tr("自动审查规则与权限", "Auto-review rules & permissions"),
+                        trailingText = state.hostSettings.localToolPermission,
+                        leadingIcon = Icons.AutoMirrored.Rounded.Rule,
+                        onClick = { onOpenSubpage(SettingsSubpageRoute.AUTO_REVIEW) }
+                    )
+                }
             }
 
             // 5. Notifications

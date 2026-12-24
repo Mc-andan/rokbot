@@ -90,8 +90,12 @@ export const TokenCompositionBar: React.FC<TokenCompositionBarProps> = ({
         <span className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
           {bi('Token 构成', 'Token Composition', lang)}
         </span>
-        <span className="text-[11px] font-mono tabular-nums text-[var(--rok-text-muted)]">
-          {rawTotal.toLocaleString()} tokens
+        <span
+          data-testid="usage-composition-total"
+          title={`${rawTotal.toLocaleString()} tokens`}
+          className="text-[11px] font-mono tabular-nums text-[var(--rok-text-muted)]"
+        >
+          {formatCompactCount(rawTotal, lang)} tokens
         </span>
       </div>
 

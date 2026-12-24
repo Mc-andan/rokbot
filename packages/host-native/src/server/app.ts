@@ -279,6 +279,7 @@ export class HostServer {
       lookupFn: opts.linkPreviewLookupFn,
     });
     this.updates = new HostUpdatesService(this.db, this.bus, {
+      dataDir: opts.dataDir,
       push: this.push,
       fetchImpl: opts.fetchImpl,
       lookupFn: opts.linkPreviewLookupFn,
@@ -567,8 +568,9 @@ export class HostServer {
           connectors: this.connectors,
           cuaRelay: this.cuaRelay,
           updates: this.updates,
+          attachments: this.attachments,
           origin: publicOrigin,
-          webDistDir: this.webDistDir,
+          webDistDir: this.resolveWebDistDir(),
         });
         if (!handled) throw notFound('unknown admin endpoint');
         return;
@@ -1591,6 +1593,10 @@ export class HostServer {
     }
   }
 
+  private resolveWebDistDir(): string {
+    return this.updates.getActiveWebDistDir() ?? this.webDistDir;
+  }
+
   private serveWebUi(req: IncomingMessage, res: ServerResponse, pathname: string): void {
     const rel = pathname === '/web' || pathname === '/web/' ? 'index.html' : pathname.slice('/web/'.length);
     const cleaned = rel.split('?')[0]!.replace(/^\/+/, '');
@@ -1628,8 +1634,9 @@ export class HostServer {
       res.end(req.method === 'HEAD' ? undefined : buf);
     };
 
-    if (fs.existsSync(this.webDistDir)) {
-      const rootDir = path.resolve(this.webDistDir);
+    const activeWebDistDir = this.resolveWebDistDir();
+    if (fs.existsSync(activeWebDistDir)) {
+      const rootDir = path.resolve(activeWebDistDir);
       const isSafeWebFile = (absPath: string): boolean =>
         (absPath === rootDir || absPath.startsWith(rootDir + path.sep)) &&
         fs.existsSync(absPath) &&

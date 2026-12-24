@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { isMemberAccount } from '@/lib/permissions';
 import { getDesktopBridge } from '@/transport';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
@@ -197,12 +198,43 @@ function resolveNavItem(active: SettingsAnchor): NavGroupItem {
   return NAV_GROUPS[0]!.items[0]!;
 }
 
+const MEMBER_HIDDEN_ALWAYS = new Set<SettingsAnchor>(['models', 'autoreview', 'migrate', 'diagnostics']);
+const MEMBER_HIDDEN_WEB_ONLY = new Set<SettingsAnchor>(['connectors', 'coding-workbench', 'computers']);
+
+function getVisibleNavGroups(isMember: boolean, isDesktop: boolean): NavGroup[] {
+  if (!isMember) return NAV_GROUPS;
+  return NAV_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter(
+      (it) =>
+        !MEMBER_HIDDEN_ALWAYS.has(it.id) &&
+        (isDesktop || !MEMBER_HIDDEN_WEB_ONLY.has(it.id)),
+    ),
+  })).filter((g) => g.items.length > 0);
+}
+
 export const SettingsModal: React.FC = () => {
   const open = useUiStore((s) => s.settingsOpen);
   const active = useUiStore((s) => s.settingsSection);
   const openSettings = useUiStore((s) => s.openSettings);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const lang = useSessionStore((s) => s.lang);
+  const activeAccount = useSessionStore((s) => s.activeAccount);
+  const isDesktop = Boolean(getDesktopBridge());
+  const isMember = isMemberAccount(activeAccount);
+  const visibleGroups = React.useMemo(
+    () => getVisibleNavGroups(isMember, isDesktop),
+    [isMember, isDesktop],
+  );
+  const isActiveVisible = React.useMemo(() => {
+    const normalized: SettingsAnchor = active === 'about' ? 'updates' : active;
+    return visibleGroups.some((g) => g.items.some((it) => it.id === normalized));
+  }, [active, visibleGroups]);
+
+  React.useEffect(() => {
+    if (!open || isActiveVisible) return;
+    openSettings('account');
+  }, [open, isActiveVisible, openSettings]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -218,8 +250,8 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const isDesktop = Boolean(getDesktopBridge());
-  const currentItem = resolveNavItem(active);
+  const effectiveActive: SettingsAnchor = isActiveVisible ? active : 'account';
+  const currentItem = resolveNavItem(effectiveActive);
   const activeTitle = bi(currentItem.zh, currentItem.en, lang);
   const activeSubtitle =
     currentItem.id === 'appearance' && isDesktop
@@ -244,7 +276,7 @@ export const SettingsModal: React.FC = () => {
           aria-label={bi('设置导航', 'Settings navigation', lang)}
           className="w-full sm:w-[232px] bg-[var(--rok-bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--rok-border-subtle)] px-3 py-3 sm:py-4 flex sm:flex-col gap-3 sm:gap-4 overflow-x-auto sm:overflow-y-auto shrink-0"
         >
-          {NAV_GROUPS.map((group) => (
+          {visibleGroups.map((group) => (
             <div
               key={group.key}
               data-testid={`settings-group-${group.key}`}
@@ -257,7 +289,7 @@ export const SettingsModal: React.FC = () => {
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const isSelected =
-                  active === item.id || (item.id === 'updates' && active === 'about');
+                  effectiveActive === item.id || (item.id === 'updates' && effectiveActive === 'about');
                 return (
                   <button
                     key={item.id}
@@ -312,20 +344,20 @@ export const SettingsModal: React.FC = () => {
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5">
-            <div key={active} className="rok-settings-pane-in">
-              {active === 'account' && <AccountSettingsPanel />}
-              {active === 'models' && <ModelsSettingsPanel />}
-              {active === 'usage' && <UsageSettingsPanel />}
-              {active === 'appearance' && <AppearanceSettingsPanel />}
-              {active === 'autoreview' && <AutoReviewSettingsPanel />}
-              {active === 'connectors' && <ConnectorsSettingsPanel />}
-              {active === 'coding-workbench' && <CodingWorkbenchView />}
-              {active === 'suggestions' && <SuggestionsSettingsPanel />}
-              {active === 'proactive' && <ProactiveSettingsPanel />}
-              {active === 'computers' && <ComputersSettingsPanel />}
-              {active === 'migrate' && <MigrateSettingsPanel />}
-              {active === 'diagnostics' && <DiagnosticsSettingsPanel />}
-              {(active === 'updates' || active === 'about') && <UpdatesAboutSettingsPanel />}
+            <div key={effectiveActive} className="rok-settings-pane-in">
+              {effectiveActive === 'account' && <AccountSettingsPanel />}
+              {effectiveActive === 'models' && <ModelsSettingsPanel />}
+              {effectiveActive === 'usage' && <UsageSettingsPanel />}
+              {effectiveActive === 'appearance' && <AppearanceSettingsPanel />}
+              {effectiveActive === 'autoreview' && <AutoReviewSettingsPanel />}
+              {effectiveActive === 'connectors' && <ConnectorsSettingsPanel />}
+              {effectiveActive === 'coding-workbench' && <CodingWorkbenchView />}
+              {effectiveActive === 'suggestions' && <SuggestionsSettingsPanel />}
+              {effectiveActive === 'proactive' && <ProactiveSettingsPanel />}
+              {effectiveActive === 'computers' && <ComputersSettingsPanel />}
+              {effectiveActive === 'migrate' && <MigrateSettingsPanel />}
+              {effectiveActive === 'diagnostics' && <DiagnosticsSettingsPanel />}
+              {(effectiveActive === 'updates' || effectiveActive === 'about') && <UpdatesAboutSettingsPanel />}
             </div>
           </div>
         </div>

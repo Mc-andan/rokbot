@@ -16,16 +16,32 @@ func formatContextWindowLabel(usedTokens: Int, contextWindowTokens: Int) -> Stri
 }
 
 private func formatCompactTokenCount(_ tokens: Int) -> String {
-    if tokens < 1_000 {
+    let absVal = abs(tokens)
+    if L10n.isChinese {
+        if absVal >= 100_000_000 {
+            let s = String(format: "%.2f", Double(tokens) / 100_000_000.0).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+            return "\(s)亿"
+        }
+        if absVal >= 10_000 {
+            let s = absVal >= 1_000_000 ? String(format: "%.0f", Double(tokens) / 10_000.0) : String(format: "%.1f", Double(tokens) / 10_000.0).replacingOccurrences(of: ".0", with: "")
+            return "\(s)万"
+        }
         return "\(tokens)"
     }
-    if tokens < 1_000_000 {
-        if tokens % 1_000 == 0 || tokens >= 10_000 {
+    if absVal < 1_000 {
+        return "\(tokens)"
+    }
+    if absVal < 1_000_000 {
+        if absVal % 1_000 == 0 || absVal >= 10_000 {
             return "\(tokens / 1_000)K"
         }
         return String(format: "%.1fK", Double(tokens) / 1_000.0)
     }
-    if tokens % 1_000_000 == 0 {
+    if absVal >= 1_000_000_000 {
+        let s = String(format: "%.2f", Double(tokens) / 1_000_000_000.0).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        return "\(s)B"
+    }
+    if absVal % 1_000_000 == 0 {
         return "\(tokens / 1_000_000)M"
     }
     return String(format: "%.1fM", Double(tokens) / 1_000_000.0)
@@ -2254,47 +2270,56 @@ private struct BotUsageSheet: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Picker("", selection: $period) {
-                        Text(L10n.t("今天", "Today")).tag("today")
-                        Text(L10n.t("7 天", "7 days")).tag("7d")
-                        Text(L10n.t("30 天", "30 days")).tag("30d")
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: period) { _, next in
-                        Task { await load(next) }
-                    }
-
-                    let total = usage?["total"]?.double ?? 0
-                    let input = usage?["input"]?.double ?? 0
-                    let output = usage?["output"]?.double ?? 0
-                    let reqs = usage?["requests"]?.int ?? 0
-
-                    RokBotCardGroup {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L10n.t("总 Tokens", "Total tokens"))
-                                .font(.caption)
-                                .foregroundStyle(p.textSecondary)
-                            Text(formatCompactTokenCount(Int(total)))
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(p.textPrimary)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    HStack(spacing: 10) {
-                        metricCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
-                        metricCard(title: L10n.t("输入", "Input"), value: formatCompactTokenCount(Int(input)), palette: p)
-                        metricCard(title: L10n.t("输出", "Output"), value: formatCompactTokenCount(Int(output)), palette: p)
-                    }
+            VStack(spacing: 0) {
+                Picker("", selection: $period) {
+                    Text(L10n.t("今天", "Today")).tag("today")
+                    Text(L10n.t("7 天", "7 days")).tag("7d")
+                    Text(L10n.t("30 天", "30 days")).tag("30d")
                 }
-                .padding(16)
+                .pickerStyle(.segmented)
+                .onChange(of: period) { _, next in
+                    Task { await load(next) }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(p.bgPaper)
+
+                RokBotDivider()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        let total = usage?["total"]?.double ?? 0
+                        let input = usage?["input"]?.double ?? 0
+                        let output = usage?["output"]?.double ?? 0
+                        let reqs = usage?["requests"]?.int ?? 0
+
+                        RokBotCardGroup {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L10n.t("总 Tokens", "Total tokens"))
+                                    .font(.caption)
+                                    .foregroundStyle(p.textSecondary)
+                                Text(formatCompactTokenCount(Int(total)))
+                                    .font(.system(size: 28, weight: .bold))
+                                    .foregroundStyle(p.textPrimary)
+                            }
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        HStack(spacing: 10) {
+                            metricCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
+                            metricCard(title: L10n.t("输入", "Input"), value: formatCompactTokenCount(Int(input)), palette: p)
+                            metricCard(title: L10n.t("输出", "Output"), value: formatCompactTokenCount(Int(output)), palette: p)
+                        }
+                    }
+                    .padding(16)
+                }
             }
             .background(p.bgPaper.ignoresSafeArea())
             .navigationTitle(L10n.t("用量", "Usage"))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(p.bgPaper, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
             }

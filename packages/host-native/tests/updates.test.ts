@@ -1,7 +1,9 @@
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HostServer } from '../src/server/app.js';
 import { DEFAULT_UPDATES_UPSTREAM_URL } from '../src/server/updates.js';
@@ -180,6 +182,34 @@ async function setupEnv(allowPrivate = true): Promise<TestEnv> {
     memberToken: memberLogin.token,
     androidVersion,
   };
+}
+
+function buildTarGz(entries: Array<{ name: string; content: Buffer | string }>): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const data = typeof entry.content === 'string' ? Buffer.from(entry.content, 'utf8') : entry.content;
+    const hdr = Buffer.alloc(512, 0);
+    Buffer.from(entry.name, 'utf8').copy(hdr, 0, 0, 100);
+    Buffer.from('0000644\0', 'ascii').copy(hdr, 100);
+    Buffer.from('0000000\0', 'ascii').copy(hdr, 108);
+    Buffer.from('0000000\0', 'ascii').copy(hdr, 116);
+    Buffer.from(data.length.toString(8).padStart(11, '0') + '\0', 'ascii').copy(hdr, 124);
+    Buffer.from('00000000000\0', 'ascii').copy(hdr, 136);
+    hdr.fill(0x20, 148, 156);
+    hdr[156] = '0'.charCodeAt(0);
+    Buffer.from('ustar\0', 'ascii').copy(hdr, 257);
+    Buffer.from('00', 'ascii').copy(hdr, 263);
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += hdr[i]!;
+    Buffer.from(sum.toString(8).padStart(6, '0') + '\0 ', 'ascii').copy(hdr, 148);
+    blocks.push(hdr);
+    if (data.length > 0) {
+      const padLen = (512 - (data.length % 512)) % 512;
+      blocks.push(data, Buffer.alloc(padLen, 0));
+    }
+  }
+  blocks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(blocks));
 }
 
 describe('HostUpdatesService', () => {
@@ -397,5 +427,106 @@ describe('HostUpdatesService', () => {
     });
     const syncAgainJson = (await syncAgain.json()) as { notified: boolean };
     expect(syncAgainJson.notified).toBe(false);
+  });
+
+  it('applies Web UI .tar.gz hot update for admin, enforces member 403, verifies sha256, and blocks traversal', async () => {
+    const env = await setupEnv(true);
+    let activeArchive = buildTarGz([
+      { name: 'dist/index.html', content: '<!doctype html><html><body>ROKBOT-WEB-V0.9.9</body></html>' },
+      { name: 'dist/assets/app-abc12345.js', content: 'console.log("updated");' },
+    ]);
+    let activeSha = createHash('sha256').update(activeArchive).digest('hex');
+    let activeVersion = '0.9.9';
+
+    const webUpstream = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/web.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            version: activeVersion,
+            versionName: activeVersion,
+            sha256: activeSha,
+            url: `${webUpstreamUrl}/web.tar.gz`,
+            downloadUrl: `${webUpstreamUrl}/web.tar.gz`,
+          }),
+        );
+        return;
+      }
+      if (url.pathname === '/web.tar.gz') {
+        res.writeHead(200, {
+          'Content-Type': 'application/gzip',
+          'Content-Length': String(activeArchive.length),
+        });
+        res.end(activeArchive);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => webUpstream.listen(0, '127.0.0.1', () => resolve()));
+    const webAddr = webUpstream.address() as { port: number };
+    const webUpstreamUrl = `http://127.0.0.1:${webAddr.port}`;
+    cleanups.push(async () => {
+      await new Promise<void>((resolve) => webUpstream.close(() => resolve()));
+    });
+
+    await fetch(`${env.server.url}/local/updates/config`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${env.adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upstreamBaseUrl: webUpstreamUrl }),
+    });
+
+    // Member is rejected with 403
+    const denied = await fetch(`${env.server.url}/local/updates/apply-web`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.memberToken}` },
+    });
+    expect(denied.status).toBe(403);
+
+    // SHA-256 mismatch is rejected with 400
+    activeSha = 'f'.repeat(64);
+    const badShaRes = await fetch(`${env.server.url}/local/updates/apply-web`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.adminToken}` },
+    });
+    expect(badShaRes.status).toBe(400);
+
+    // Path traversal archive is rejected with 400
+    activeArchive = buildTarGz([
+      { name: '../evil.txt', content: 'nope' },
+      { name: 'index.html', content: 'bad' },
+    ]);
+    activeSha = createHash('sha256').update(activeArchive).digest('hex');
+    const traversalRes = await fetch(`${env.server.url}/local/updates/apply-web`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.adminToken}` },
+    });
+    expect(traversalRes.status).toBe(400);
+
+    // Valid bundle applies cleanly and is served immediately from /web/
+    activeArchive = buildTarGz([
+      { name: 'dist/index.html', content: '<!doctype html><html><body>ROKBOT-WEB-V0.9.9</body></html>' },
+      { name: 'dist/assets/app-abc12345.js', content: 'console.log("updated");' },
+    ]);
+    activeSha = createHash('sha256').update(activeArchive).digest('hex');
+    const okRes = await fetch(`${env.server.url}/local/updates/apply-web`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.adminToken}` },
+    });
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as { ok: boolean; version: string };
+    expect(okJson.ok).toBe(true);
+    expect(okJson.version).toBe('0.9.9');
+
+    const served = await fetch(`${env.server.url}/web/`);
+    expect(served.status).toBe(200);
+    expect(served.headers.get('cache-control')).toBe('no-cache, must-revalidate');
+    expect(await served.text()).toContain('ROKBOT-WEB-V0.9.9');
+
+    const asset = await fetch(`${env.server.url}/web/assets/app-abc12345.js`);
+    expect(asset.status).toBe(200);
+    expect(await asset.text()).toContain('console.log("updated")');
   });
 });

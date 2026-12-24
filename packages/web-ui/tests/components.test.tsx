@@ -26,6 +26,7 @@ import {
 } from '@/components/plugins/PluginSlotRenderer';
 import { PluginStudioModal } from '@/components/plugins/PluginStudioModal';
 import { SettingsModal } from '@/components/settings/SettingsModal';
+import { ModelsSettingsPanel } from '@/components/settings/SettingsPanelsA';
 import { ConnectorsModal } from '@/components/workspace/ConnectorsModal';
 import { NewGroupDialog } from '@/components/workspace/NewGroupDialog';
 import { Sidebar } from '@/components/workspace/Sidebar';
@@ -962,7 +963,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('models-test-result')).toHaveTextContent('42ms');
     unmount();
 
-    // Member account sees explanatory text instead of admin portal link
+    // Member account hides admin-only nav items in SettingsModal and sees explanatory text inside ModelsSettingsPanel
     useSessionStore.setState({
       activeAccount: {
         id: 'acc-member',
@@ -973,8 +974,16 @@ describe('UI components', () => {
         pairedAt: 1000,
       },
     });
-    useUiStore.setState({ settingsOpen: true, settingsSection: 'models' });
-    render(<SettingsModal />);
+    useUiStore.setState({ settingsOpen: true, settingsSection: 'account' });
+    const { unmount: unmountMemberModal } = render(<SettingsModal />);
+    expect(screen.queryByTestId('settings-nav-models')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-autoreview')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-diagnostics')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-migrate')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-open-host-admin-btn')).not.toBeInTheDocument();
+    unmountMemberModal();
+
+    render(<ModelsSettingsPanel />);
     await waitFor(() => expect(screen.getByTestId('models-host-admin-note')).toBeInTheDocument());
     expect(screen.queryByTestId('models-host-admin-link')).not.toBeInTheDocument();
     expect(screen.getByTestId('models-host-admin-member-hint')).toBeInTheDocument();
@@ -1329,6 +1338,7 @@ describe('UI components', () => {
     expect(screen.queryByTestId('login-saved-account-acc-old')).not.toBeInTheDocument();
 
     // 2. SettingsModal omits global webhooks & free-model-presets-strip and renders redesigned 4-group IA
+    useSessionStore.setState({ activeAccount: newerAdmin });
     vi.spyOn(api, 'getModelConfig').mockResolvedValue({
       ok: true,
       config: GOLDEN_MODEL_ROUTING.config as ModelRoutingConfig,

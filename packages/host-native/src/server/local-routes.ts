@@ -2907,6 +2907,16 @@ export async function handleLocalRoute(
     return true;
   }
 
+  if (pathname === '/local/updates/apply-web' && method === 'POST') {
+    if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
+    if (auth.user.role !== 'admin') throw forbidden('admin role required to update Web UI');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const track = typeof body.track === 'string' && body.track.trim() ? body.track.trim() : undefined;
+    const result = await deps.updates.applyWebUpdate({ refresh: true, track });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   if (pathname.startsWith('/local/updates/')) {
     throw notFound('no update manifest published');
   }

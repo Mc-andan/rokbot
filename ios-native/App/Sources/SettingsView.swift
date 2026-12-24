@@ -205,30 +205,32 @@ struct SettingsView: View {
                                 .background(highlightBg("usage", palette: p))
                             }
 
-                            // 2. Integrations (1:1 r7-android-settings.png)
-                            sectionLabel(L10n.t("应用与插件", "Integrations"), palette: p)
-                            RokBotCardGroup {
-                                navSubtitleRow(
-                                    title: L10n.t("连接应用", "Connect apps"),
-                                    subtitle: L10n.t("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
-                                    icon: "point.3.connected.trianglepath.dotted",
-                                    palette: p
-                                ) {
-                                    path.append(.connectors)
-                                }
-                                .id("connectors")
+                            // 2. Integrations (1:1 r7-android-settings.png) — admin only
+                            if (!isMemberRole) {
+                                sectionLabel(L10n.t("应用与插件", "Integrations"), palette: p)
+                                RokBotCardGroup {
+                                    navSubtitleRow(
+                                        title: L10n.t("连接应用", "Connect apps"),
+                                        subtitle: L10n.t("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
+                                        icon: "point.3.connected.trianglepath.dotted",
+                                        palette: p
+                                    ) {
+                                        path.append(.connectors)
+                                    }
+                                    .id("connectors")
 
-                                RokBotDivider()
+                                    RokBotDivider()
 
-                                navSubtitleRow(
-                                    title: L10n.t("插件市场与扩展", "Plugins & Marketplace"),
-                                    subtitle: L10n.t("UI 主题、扩展槽位与自定义插件工坊", "UI themes, slot extensions & custom studio"),
-                                    icon: "puzzlepiece.extension.fill",
-                                    palette: p
-                                ) {
-                                    path.append(.plugins)
+                                    navSubtitleRow(
+                                        title: L10n.t("插件市场与扩展", "Plugins & Marketplace"),
+                                        subtitle: L10n.t("UI 主题、扩展槽位与自定义插件工坊", "UI themes, slot extensions & custom studio"),
+                                        icon: "puzzlepiece.extension.fill",
+                                        palette: p
+                                    ) {
+                                        path.append(.plugins)
+                                    }
+                                    .id("plugins")
                                 }
-                                .id("plugins")
                             }
 
                             // 3. Bot
@@ -308,28 +310,32 @@ struct SettingsView: View {
                                 }
                                 .id("context")
 
-                                RokBotDivider()
+                                if !isMemberRole {
+                                    RokBotDivider()
 
-                                navRow(title: L10n.t("导入记忆", "Import memory"), icon: "square.and.arrow.down", palette: p) {
-                                    path.append(.migrate)
+                                    navRow(title: L10n.t("导入记忆", "Import memory"), icon: "square.and.arrow.down", palette: p) {
+                                        path.append(.migrate)
+                                    }
+                                    .id("migrate")
                                 }
-                                .id("migrate")
                             }
 
                             // 4. AI
                             sectionLabel("AI", palette: p)
                             RokBotCardGroup {
-                                navRow(
-                                    title: L10n.t("模型", "Model"),
-                                    icon: "sparkles",
-                                    trailingIcon: nil,
-                                    palette: p
-                                ) {
-                                    path.append(.models)
-                                }
-                                .id("model")
+                                if !isMemberRole {
+                                    navRow(
+                                        title: L10n.t("模型", "Model"),
+                                        icon: "sparkles",
+                                        trailingIcon: nil,
+                                        palette: p
+                                    ) {
+                                        path.append(.models)
+                                    }
+                                    .id("model")
 
-                                RokBotDivider()
+                                    RokBotDivider()
+                                }
 
                                 navRow(title: L10n.t("输入建议", "Input suggestions"), icon: "lightbulb.min", palette: p) {
                                     path.append(.suggestions)
@@ -355,47 +361,49 @@ struct SettingsView: View {
                                 }
                                 .id("task-progress")
 
-                                RokBotDivider()
+                                if !isMemberRole {
+                                    RokBotDivider()
 
-                                HStack(spacing: 12) {
-                                    Image(systemName: "checkmark.shield")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(p.textPrimary)
-                                        .frame(width: 22)
-                                    Text(L10n.t("自动审查", "Auto review"))
-                                        .font(.system(size: RokBotType.navRowSize))
-                                        .foregroundStyle(isMemberRole ? p.textMuted : p.textPrimary)
-                                    Spacer()
-                                    Toggle("", isOn: Binding(
-                                        get: { autoReviewEnabled },
-                                        set: { next in Task { await mutateAutoReview(next) } }
-                                    ))
-                                    .labelsHidden()
-                                    .toggleStyle(RokBotMonochromeToggleStyle())
-                                    .disabled(savingAutoReview || isMemberRole)
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: RokBotSize.rowMin)
-
-                                RokBotDivider()
-
-                                HStack(spacing: 12) {
-                                    Image(systemName: "slider.horizontal.3")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(p.textPrimary)
-                                        .frame(width: 22)
-                                    Picker(L10n.t("本地工具权限", "Local tool permission"), selection: Binding(
-                                        get: { localToolPermission },
-                                        set: { next in Task { await mutateToolPermission(next) } }
-                                    )) {
-                                        Text(L10n.t("始终询问", "Ask")).tag("ask")
-                                        Text(L10n.t("始终允许", "Always")).tag("always")
-                                        Text(L10n.t("从不", "Never")).tag("never")
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "checkmark.shield")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(p.textPrimary)
+                                            .frame(width: 22)
+                                        Text(L10n.t("自动审查", "Auto review"))
+                                            .font(.system(size: RokBotType.navRowSize))
+                                            .foregroundStyle(p.textPrimary)
+                                        Spacer()
+                                        Toggle("", isOn: Binding(
+                                            get: { autoReviewEnabled },
+                                            set: { next in Task { await mutateAutoReview(next) } }
+                                        ))
+                                        .labelsHidden()
+                                        .toggleStyle(RokBotMonochromeToggleStyle())
+                                        .disabled(savingAutoReview)
                                     }
-                                    .disabled(savingToolPerm || isMemberRole)
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: RokBotSize.rowMin)
+
+                                    RokBotDivider()
+
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(p.textPrimary)
+                                            .frame(width: 22)
+                                        Picker(L10n.t("本地工具权限", "Local tool permission"), selection: Binding(
+                                            get: { localToolPermission },
+                                            set: { next in Task { await mutateToolPermission(next) } }
+                                        )) {
+                                            Text(L10n.t("始终询问", "Ask")).tag("ask")
+                                            Text(L10n.t("始终允许", "Always")).tag("always")
+                                            Text(L10n.t("从不", "Never")).tag("never")
+                                        }
+                                        .disabled(savingToolPerm)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: RokBotSize.rowMin)
                                 }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: RokBotSize.rowMin)
                             }
 
                             // 5. Notifications & Sounds
@@ -3225,109 +3233,120 @@ private struct UsageSettingsView: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Picker("", selection: $period) {
-                    Text(L10n.t("今天", "Today")).tag("today")
-                    Text(L10n.t("7 天", "7 days")).tag("7d")
-                    Text(L10n.t("30 天", "30 days")).tag("30d")
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: period) { _, next in
-                    selectedLabel = nil
-                    Task { await vm.loadUsage(period: next) }
-                }
+        VStack(spacing: 0) {
+            Picker("", selection: $period) {
+                Text(L10n.t("今天", "Today")).tag("today")
+                Text(L10n.t("7 天", "7 days")).tag("7d")
+                Text(L10n.t("30 天", "30 days")).tag("30d")
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: period) { _, next in
+                selectedLabel = nil
+                Task { await vm.loadUsage(period: next) }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(p.bgPaper)
 
-                let total = vm.usageSummary?["total"]?.double ?? 0
-                let input = vm.usageSummary?["input"]?.double ?? 0
-                let output = vm.usageSummary?["output"]?.double ?? 0
-                let reqs = vm.usageSummary?["requests"]?.int ?? 0
+            RokBotDivider()
 
-                RokBotCardGroup {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.t("总 Tokens", "Total tokens"))
-                            .font(.caption)
-                            .foregroundStyle(p.textSecondary)
-                        Text(formatTokens(total))
-                            .font(.system(size: 28, weight: .bold))
-                            .foregroundStyle(p.textPrimary)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    let total = vm.usageSummary?["total"]?.double ?? 0
+                    let input = vm.usageSummary?["input"]?.double ?? 0
+                    let output = vm.usageSummary?["output"]?.double ?? 0
+                    let reqs = vm.usageSummary?["requests"]?.int ?? 0
 
-                HStack(spacing: 12) {
-                    statCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
-                    statCard(title: L10n.t("输入", "Input"), value: formatTokens(input), palette: p)
-                    statCard(title: L10n.t("输出", "Output"), value: formatTokens(output), palette: p)
-                }
-
-                RokBotCardGroup {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(L10n.t("Token 分布", "Token usage"))
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(p.textPrimary)
-                            Spacer()
-                            if let pt = selectedPoint {
-                                HStack(spacing: 8) {
-                                    Text(pt.label)
-                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(p.textPrimary)
-                                    Text("In \(formatTokens(pt.inputTokens))")
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(p.textPrimary)
-                                    Text("Out \(formatTokens(pt.outputTokens))")
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(p.warning)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(p.bgSurface2)
-                                .clipShape(Capsule())
-                            } else if !vm.usagePoints.isEmpty {
-                                Text(L10n.t("滑动图表查看明细", "Scrub chart to inspect"))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(p.textMuted)
-                            }
-                        }
-
-                        if vm.usagePoints.isEmpty {
-                            Text(L10n.t("暂无明细数据", "No series data"))
+                    RokBotCardGroup {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.t("总 Tokens", "Total tokens"))
                                 .font(.caption)
                                 .foregroundStyle(p.textSecondary)
-                                .frame(height: 160)
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            Chart {
-                                ForEach(vm.usagePoints) { pt in
-                                    BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.inputTokens))
-                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.accent : p.accent.opacity(0.38))
-                                    BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.outputTokens))
-                                        .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.warning : p.warning.opacity(0.38))
-                                }
-                                if let selectedLabel {
-                                    RuleMark(x: .value("Selected", selectedLabel))
-                                        .foregroundStyle(p.textMuted.opacity(0.45))
-                                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                                }
-                            }
-                            .chartXSelection(value: $selectedLabel)
-                            .onChange(of: selectedLabel) { oldVal, newVal in
-                                if newVal != nil && newVal != oldVal {
-                                    RokBotHaptics.tick()
-                                }
-                            }
-                            .frame(height: 210)
+                            Text(formatTokens(total))
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundStyle(p.textPrimary)
                         }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(16)
+
+                    HStack(spacing: 12) {
+                        statCard(title: L10n.t("请求数", "Requests"), value: "\(reqs)", palette: p)
+                        statCard(title: L10n.t("输入", "Input"), value: formatTokens(input), palette: p)
+                        statCard(title: L10n.t("输出", "Output"), value: formatTokens(output), palette: p)
+                    }
+
+                    RokBotCardGroup {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(L10n.t("Token 分布", "Token usage"))
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(p.textPrimary)
+                                Spacer()
+                                if let pt = selectedPoint {
+                                    HStack(spacing: 8) {
+                                        Text(pt.label)
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(p.textPrimary)
+                                        Text("In \(formatTokens(pt.inputTokens))")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.textPrimary)
+                                        Text("Out \(formatTokens(pt.outputTokens))")
+                                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.warning)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(p.bgSurface2)
+                                    .clipShape(Capsule())
+                                } else if !vm.usagePoints.isEmpty {
+                                    Text(L10n.t("滑动图表查看明细", "Scrub chart to inspect"))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.textMuted)
+                                }
+                            }
+
+                            if vm.usagePoints.isEmpty {
+                                Text(L10n.t("暂无明细数据", "No series data"))
+                                    .font(.caption)
+                                    .foregroundStyle(p.textSecondary)
+                                    .frame(height: 160)
+                                    .frame(maxWidth: .infinity)
+                            } else {
+                                Chart {
+                                    ForEach(vm.usagePoints) { pt in
+                                        BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.inputTokens))
+                                            .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.accent : p.accent.opacity(0.38))
+                                        BarMark(x: .value("Time", pt.label), y: .value("Tokens", pt.outputTokens))
+                                            .foregroundStyle(selectedLabel == nil || selectedLabel == pt.label ? p.warning : p.warning.opacity(0.38))
+                                    }
+                                    if let selectedLabel {
+                                        RuleMark(x: .value("Selected", selectedLabel))
+                                            .foregroundStyle(p.textMuted.opacity(0.45))
+                                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                    }
+                                }
+                                .chartXSelection(value: $selectedLabel)
+                                .onChange(of: selectedLabel) { oldVal, newVal in
+                                    if newVal != nil && newVal != oldVal {
+                                        RokBotHaptics.tick()
+                                    }
+                                }
+                                .frame(height: 210)
+                            }
+                        }
+                        .padding(16)
+                    }
                 }
+                .padding(16)
             }
-            .padding(16)
         }
         .background(p.bgPaper.ignoresSafeArea())
+        .navigationBarHidden(false)
         .navigationTitle(L10n.t("用量", "Usage"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(p.bgPaper, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .task { await vm.loadUsage(period: period) }
     }
 
@@ -3343,9 +3362,31 @@ private struct UsageSettingsView: View {
     }
 
     private func formatTokens(_ val: Double) -> String {
-        if val >= 1_000_000 { return String(format: "%.1fM", val / 1_000_000) }
-        if val >= 1_000 { return String(format: "%.1fK", val / 1_000) }
-        return "\(Int(val))"
+        let absVal = abs(val)
+        if L10n.isChinese {
+            if absVal >= 100_000_000 {
+                let s = String(format: "%.2f", val / 100_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+                return "\(s)亿"
+            }
+            if absVal >= 10_000 {
+                let s = absVal >= 1_000_000 ? String(format: "%.0f", val / 10_000) : String(format: "%.1f", val / 10_000).replacingOccurrences(of: ".0", with: "")
+                return "\(s)万"
+            }
+            return "\(Int(val.rounded()))"
+        }
+        if absVal >= 1_000_000_000 {
+            let s = String(format: "%.2f", val / 1_000_000_000).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+            return "\(s)B"
+        }
+        if absVal >= 1_000_000 {
+            let s = String(format: "%.1f", val / 1_000_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
+            return "\(s)M"
+        }
+        if absVal >= 1_000 {
+            let s = String(format: "%.1f", val / 1_000).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
+            return "\(s)K"
+        }
+        return "\(Int(val.rounded()))"
     }
 }
 

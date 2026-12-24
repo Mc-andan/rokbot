@@ -965,7 +965,7 @@ const AttachmentImage: React.FC<{
     return (
       <div
         data-testid="attachment-image-error"
-        className="w-[220px] h-[120px] rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--rok-text-muted)]"
+        className="w-full max-w-[220px] min-w-0 h-[120px] rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)] flex flex-col items-center justify-center gap-2 text-xs text-[var(--rok-text-muted)]"
       >
         <span className="truncate max-w-[180px]">{bi('图片加载失败', 'Failed to load image', lang)}</span>
         <button
@@ -999,8 +999,16 @@ const AttachmentImage: React.FC<{
         data-testid="attachment-image-loading"
         aria-busy="true"
         aria-label={bi('图片加载中', 'Loading image', lang)}
-        style={placeholderBox ? { width: placeholderBox.width, height: placeholderBox.height } : undefined}
-        className={`${placeholderBox ? '' : 'w-[220px] h-[160px] '}rounded-[14px] rok-shimmer border border-[var(--rok-border-subtle)]`}
+        style={
+          placeholderBox
+            ? {
+                width: `min(100%, ${placeholderBox.width}px)`,
+                aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}`,
+                maxHeight: 380,
+              }
+            : undefined
+        }
+        className={`${placeholderBox ? '' : 'w-full max-w-[220px] h-[160px] '}min-w-0 rounded-[14px] rok-shimmer border border-[var(--rok-border-subtle)]`}
       />
     );
   }
@@ -1024,13 +1032,21 @@ const AttachmentImage: React.FC<{
             }
           : undefined
       }
-      className="group/img relative block rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)] max-w-[300px] max-h-[340px] sm:max-w-[360px] sm:max-h-[380px]"
+      className="group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]"
     >
       {!loaded && (
         <div
           aria-hidden="true"
-          style={placeholderBox ? { width: placeholderBox.width, height: placeholderBox.height } : undefined}
-          className={`${placeholderBox ? '' : 'w-[220px] h-[160px] '}rok-shimmer`}
+          style={
+            placeholderBox
+              ? {
+                  width: `min(100%, ${placeholderBox.width}px)`,
+                  aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}`,
+                  maxHeight: 380,
+                }
+              : undefined
+          }
+          className={`${placeholderBox ? '' : 'w-full max-w-[220px] h-[160px] '}min-w-0 rok-shimmer`}
         />
       )}
       <img
@@ -1062,7 +1078,7 @@ const AttachmentImage: React.FC<{
         }}
         onError={handleImageError}
         style={{ aspectRatio: 'auto' }}
-        className={`max-w-[300px] max-h-[340px] sm:max-w-[360px] sm:max-h-[380px] min-w-[80px] min-h-[80px] object-contain block transition-transform duration-200 group-hover/img:scale-[1.01] ${
+        className={`w-auto h-auto max-w-full max-h-[340px] sm:max-h-[380px] min-w-0 min-h-0 object-contain block transition-transform duration-200 group-hover/img:scale-[1.01] ${
           loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
         }`}
       />
@@ -2574,7 +2590,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         className={
           imageAtts.length >= 3
             ? spacingClass
-            : `grid gap-1.5 ${imageAtts.length === 1 ? 'grid-cols-1' : 'grid-cols-2'} ${spacingClass}`
+            : `grid gap-1.5 w-full max-w-full ${
+                imageAtts.length === 1
+                  ? isUser
+                    ? 'grid-cols-1 justify-items-end'
+                    : 'grid-cols-1 justify-items-start'
+                  : 'grid-cols-2 items-start'
+              } ${spacingClass}`
         }
       >
         {imageAtts.length >= 3 ? (

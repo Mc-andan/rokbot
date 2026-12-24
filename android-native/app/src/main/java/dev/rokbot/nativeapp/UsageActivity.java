@@ -3,8 +3,10 @@ package dev.rokbot.nativeapp;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,6 +16,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -164,20 +167,23 @@ public class UsageActivity extends Activity {
     // ------------------------------------------------------------------ layout
 
     private void buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        mScroll = scroll;
-        scroll.setBackgroundColor(mP.bgPaper);
-        scroll.setFillViewport(true);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(mP.bgPaper);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(18), dp(12), dp(18), dp(24));
-        scroll.addView(root);
+        // Pinned top header (title bar + period tabs stay visible while scrolling).
+        final LinearLayout pinnedHeader = new LinearLayout(this);
+        pinnedHeader.setOrientation(LinearLayout.VERTICAL);
+        pinnedHeader.setBackgroundColor(mP.bgPaper);
+        final int headerPadH = dp(18);
+        final int headerPadTop = dp(12);
+        final int headerPadBottom = dp(10);
+        pinnedHeader.setPadding(headerPadH, headerPadTop, headerPadH, headerPadBottom);
 
         // Refresh spins (and ignores taps) while a load runs; see load().
         mRefreshButton = UiChrome.makeVectorIconButton(this, "refresh", "refresh_usage_button", mP, v -> reload(false));
         mExportButton = UiChrome.makeVectorIconButton(this, "download", "export_usage_csv_button", mP, v -> exportCsv());
-        root.addView(UiChrome.makeHeaderBar(this, t("用量", "Usage"), mP, v -> finish(), mRefreshButton, mExportButton));
+        pinnedHeader.addView(UiChrome.makeHeaderBar(this, t("用量", "Usage"), mP, v -> finish(), mRefreshButton, mExportButton));
 
         mTabs = new LinearLayout(this);
         mTabs.setOrientation(LinearLayout.HORIZONTAL);
@@ -187,12 +193,28 @@ public class UsageActivity extends Activity {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(6);
         mTabs.setLayoutParams(tlp);
-        root.addView(mTabs);
+        pinnedHeader.addView(mTabs);
+        page.addView(pinnedHeader, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.addView(divider());
+
+        ScrollView scroll = new ScrollView(this);
+        mScroll = scroll;
+        scroll.setBackgroundColor(mP.bgPaper);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        final int rootPadH = dp(18);
+        final int rootPadTop = dp(8);
+        final int rootPadBottom = dp(24);
+        root.setPadding(rootPadH, rootPadTop, rootPadH, rootPadBottom);
+        scroll.addView(root);
 
         mScopeHolder = new LinearLayout(this);
         mScopeHolder.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams shlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        shlp.topMargin = dp(8);
+        shlp.topMargin = dp(4);
         root.addView(mScopeHolder, shlp);
 
         mRangeLine = text(mP.textMuted, 12, false);
@@ -211,8 +233,23 @@ public class UsageActivity extends Activity {
         mContent.setOrientation(LinearLayout.VERTICAL);
         root.addView(mContent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        setContentView(scroll);
-        UiChrome.applyRootInsets(this, scroll);
+        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(page);
+        UiChrome.applyRootInsets(this, page);
+        if (Build.VERSION.SDK_INT >= 30) {
+            page.setOnApplyWindowInsetsListener((v, insets) -> {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime()
+                );
+                pinnedHeader.setPadding(headerPadH + bars.left, headerPadTop + bars.top, headerPadH + bars.right, headerPadBottom);
+                root.setPadding(rootPadH + bars.left, rootPadTop, rootPadH + bars.right, rootPadBottom + bars.bottom);
+                return WindowInsets.CONSUMED;
+            });
+            page.requestApplyInsets();
+        }
         render();
     }
 

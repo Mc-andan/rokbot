@@ -5,6 +5,7 @@ import {
   type HostSseEnvelope,
   type NotificationItem,
 } from '@rokbot/protocol';
+import { WEB_UI_VERSION } from '@/lib/app-version';
 import { parseTolerantNotificationItem } from './tolerant-notification';
 import {
   computeHostId,
@@ -217,7 +218,7 @@ export class BrowserTransport implements RokBotTransport {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.9',
+      'x-rokbot-client': `rokbot-web/${WEB_UI_VERSION}`,
     };
 
     const primaryPath = isPairingKey ? '/connect/pair' : '/connect/login';
@@ -323,7 +324,7 @@ export class BrowserTransport implements RokBotTransport {
     const headers: Record<string, string> = {
       Accept: opts.responseType === 'text' ? 'text/plain' : 'application/json',
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.9',
+      'x-rokbot-client': `rokbot-web/${WEB_UI_VERSION}`,
       'x-sand-slim-avatars': '1',
       ...(opts.headers ?? {}),
     };
@@ -440,7 +441,7 @@ export class BrowserTransport implements RokBotTransport {
 
     const commonHeaders: Record<string, string> = {
       'x-rokbot-web': '1',
-      'x-rokbot-client': 'rokbot-web/0.1.9',
+      'x-rokbot-client': `rokbot-web/${WEB_UI_VERSION}`,
       'x-sand-slim-avatars': '1',
     };
 

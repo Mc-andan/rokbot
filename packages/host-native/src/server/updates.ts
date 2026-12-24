@@ -1,8 +1,12 @@
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import dns from 'node:dns';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import type { EventBus } from '../events/bus.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { PushDispatcher } from '../notifications/push.js';
@@ -17,8 +21,155 @@ const MANIFEST_CACHE_TTL_MS = 60_000;
 const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 const MAX_PROXY_BYTES = 512 * 1024 * 1024;
+const MAX_WEB_UPDATE_BYTES = 128 * 1024 * 1024;
+const MAX_WEB_EXTRACTED_BYTES = 256 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const INITIAL_POLL_DELAY_MS = 15_000;
+const WEB_DIST_ACTIVE_DIRNAME = 'web-dist-active';
+const WEB_DIST_VERSION_FILE = '.rokbot-web-version.json';
+
+function parseOctal(buf: Buffer): number {
+  const str = buf.toString('ascii').replace(/\0.*$/, '').trim();
+  if (!str) return 0;
+  return Number.parseInt(str, 8) || 0;
+}
+
+function parsePaxPath(buf: Buffer): string | null {
+  const text = buf.toString('utf8');
+  let pos = 0;
+  while (pos < text.length) {
+    const sp = text.indexOf(' ', pos);
+    if (sp < 0) break;
+    const len = Number.parseInt(text.slice(pos, sp), 10);
+    if (!Number.isFinite(len) || len <= 0) break;
+    const rec = text.slice(sp + 1, pos + len).replace(/\n$/, '');
+    if (rec.startsWith('path=')) {
+      return rec.slice(5);
+    }
+    pos += len;
+  }
+  return null;
+}
+
+function validateSafeTarRelPath(rawName: string): string {
+  const normalized = rawName.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized || normalized === '.') return '';
+  if (normalized.includes('\0')) throw badRequest('web update archive contains null byte in path');
+  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+    throw badRequest(`web update archive contains absolute path: ${rawName}`);
+  }
+  const parts = normalized.split('/').filter((p) => p.length > 0);
+  for (const part of parts) {
+    if (part === '..' || part === '.') {
+      throw badRequest(`web update archive contains invalid path segment: ${rawName}`);
+    }
+  }
+  return parts.join('/');
+}
+
+function extractSafeTarGz(tarGzBuf: Buffer, destDir: string): void {
+  let tar: Buffer;
+  try {
+    tar = zlib.gunzipSync(tarGzBuf, { maxOutputLength: MAX_WEB_EXTRACTED_BYTES });
+  } catch (err) {
+    throw badRequest(`invalid web update gzip archive: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  fs.mkdirSync(destDir, { recursive: true });
+  const resolvedDest = path.resolve(destDir);
+  let offset = 0;
+  let totalExtracted = 0;
+  let gnuLongName: string | null = null;
+  let paxPath: string | null = null;
+
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    offset += 512;
+    if (header.every((b) => b === 0)) break;
+
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const size = parseOctal(header.subarray(124, 136));
+    const typeFlag = header[156] === 0 ? '0' : String.fromCharCode(header[156]!);
+    const prefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const dataEnd = offset + size;
+    const paddedEnd = offset + Math.ceil(size / 512) * 512;
+    if (size < 0 || dataEnd > tar.length || paddedEnd > tar.length) {
+      throw badRequest('truncated web update tar archive');
+    }
+    const body = tar.subarray(offset, dataEnd);
+    offset = paddedEnd;
+
+    if (typeFlag === 'L') {
+      gnuLongName = body.toString('utf8').replace(/\0.*$/, '');
+      continue;
+    }
+    if (typeFlag === 'x') {
+      paxPath = parsePaxPath(body);
+      continue;
+    }
+    if (typeFlag === 'g' || typeFlag === 'X') {
+      continue;
+    }
+
+    const fullRaw = paxPath ?? gnuLongName ?? (prefix ? `${prefix}/${rawName}` : rawName);
+    paxPath = null;
+    gnuLongName = null;
+
+    if (typeFlag === '1' || typeFlag === '2' || typeFlag === '3' || typeFlag === '4' || typeFlag === '6') {
+      throw badRequest(`web update archive contains disallowed entry type: ${typeFlag}`);
+    }
+
+    const rel = validateSafeTarRelPath(fullRaw);
+    if (!rel) continue;
+    const targetPath = path.resolve(resolvedDest, rel);
+    if (targetPath !== resolvedDest && !targetPath.startsWith(resolvedDest + path.sep)) {
+      throw badRequest(`web update archive path escapes destination: ${fullRaw}`);
+    }
+
+    if (typeFlag === '5') {
+      fs.mkdirSync(targetPath, { recursive: true });
+      continue;
+    }
+    if (typeFlag !== '0') continue;
+
+    totalExtracted += body.length;
+    if (totalExtracted > MAX_WEB_EXTRACTED_BYTES) {
+      throw new HttpError(413, 'extracted web update exceeds size limit');
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, body);
+  }
+}
+
+function findExtractedWebRoot(stagingDir: string): string | null {
+  if (fs.existsSync(path.join(stagingDir, 'index.html'))) {
+    return stagingDir;
+  }
+  const entries = fs.readdirSync(stagingDir, { withFileTypes: true });
+  const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.'));
+  if (dirs.length === 1) {
+    const candidate = path.join(stagingDir, dirs[0]!.name);
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  for (const d of dirs) {
+    const candidate = path.join(stagingDir, d.name);
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export interface ApplyWebUpdateResult {
+  ok: true;
+  version: string;
+  previousVersion: string | null;
+  appliedAt: string;
+  downloadUrl: string;
+  sha256?: string;
+}
 
 export type UpdateTrack = 'stable' | 'beta';
 export type UpdatePlatformKey = 'android' | 'ios' | 'mac' | 'win' | 'linux' | 'web';
@@ -241,23 +392,27 @@ function isNewerThanPushed(
 
 export class HostUpdatesService {
   private readonly allowPrivateUpstream: boolean;
+  private readonly dataDir?: string;
   private readonly fetchImpl: FetchLike;
   private readonly lookupFn: DnsLookupFn;
   private readonly memCache = new Map<UpdatePlatformKey, PlatformManifestCacheEntry>();
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private syncInFlight: Promise<SyncPlatformResult[]> | null = null;
+  private webApplyInFlight: Promise<ApplyWebUpdateResult> | null = null;
 
   constructor(
     private readonly db: HostDatabase,
     private readonly bus: EventBus,
     private readonly opts: {
+      dataDir?: string;
       push?: PushDispatcher;
       fetchImpl?: FetchLike;
       lookupFn?: DnsLookupFn;
       allowPrivateUpstream?: boolean;
     } = {},
   ) {
+    this.dataDir = opts.dataDir;
     this.allowPrivateUpstream =
       opts.allowPrivateUpstream ?? process.env.ROKBOT_ALLOW_LOCAL_UPDATES === '1';
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as FetchLike);
@@ -915,5 +1070,153 @@ export class HostUpdatesService {
       if (!upRes.destroyed) upRes.destroy();
     });
     upRes.pipe(res);
+  }
+
+  getActiveWebDistDir(): string | null {
+    if (!this.dataDir) return null;
+    const activeDir = path.join(this.dataDir, WEB_DIST_ACTIVE_DIRNAME);
+    if (fs.existsSync(path.join(activeDir, 'index.html'))) {
+      return activeDir;
+    }
+    return null;
+  }
+
+  async applyWebUpdate(opts: { refresh?: boolean; track?: string } = {}): Promise<ApplyWebUpdateResult> {
+    if (!this.dataDir) {
+      throw new HttpError(503, 'Host data directory not configured for Web UI updates');
+    }
+    if (this.webApplyInFlight) {
+      return await this.webApplyInFlight;
+    }
+    const task = this.applyWebUpdateInternal(opts);
+    this.webApplyInFlight = task;
+    try {
+      return await task;
+    } finally {
+      this.webApplyInFlight = null;
+    }
+  }
+
+  private async downloadUpstreamBuffer(rawUrl: string, maxBytes: number): Promise<Buffer> {
+    const safeUrl = await this.ensureSafeTargetUrl(rawUrl, true);
+    const upRes = await this.openUpstreamStream(safeUrl, 'GET', {}, MAX_REDIRECTS);
+    const status = upRes.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      upRes.resume();
+      throw new HttpError(502, `failed to download web update bundle (HTTP ${status})`);
+    }
+    const contentLength = Number(upRes.headers['content-length'] ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      upRes.resume();
+      throw new HttpError(413, 'web update bundle exceeds 128MB limit');
+    }
+    return await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      upRes.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          upRes.destroy(new HttpError(413, 'web update bundle exceeds 128MB limit'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      upRes.on('end', () => resolve(Buffer.concat(chunks)));
+      upRes.on('error', reject);
+    });
+  }
+
+  private async applyWebUpdateInternal(opts: { refresh?: boolean; track?: string }): Promise<ApplyWebUpdateResult> {
+    const dataDir = this.dataDir!;
+    const fetched = await this.getManifest('web', {
+      refresh: opts.refresh ?? true,
+      track: opts.track,
+    });
+    if (fetched.disabled) {
+      throw badRequest('Host updates service is disabled');
+    }
+    const manifest = fetched.manifest;
+    const summary = extractManifestSummary(manifest);
+    const version = summary.versionName?.trim();
+    const downloadUrl = summary.downloadUrl?.trim();
+    if (!version) {
+      throw new HttpError(502, 'web update manifest is missing version');
+    }
+    if (!downloadUrl) {
+      throw new HttpError(502, 'web update manifest is missing download URL');
+    }
+
+    const expectedShaRaw =
+      typeof manifest.sha256 === 'string'
+        ? manifest.sha256.trim().toLowerCase()
+        : manifest.latest &&
+            typeof manifest.latest === 'object' &&
+            typeof (manifest.latest as Record<string, unknown>).sha256 === 'string'
+          ? String((manifest.latest as Record<string, unknown>).sha256).trim().toLowerCase()
+          : '';
+    const hasExpectedSha = /^[a-f0-9]{64}$/.test(expectedShaRaw);
+
+    const archiveBuf = await this.downloadUpstreamBuffer(downloadUrl, MAX_WEB_UPDATE_BYTES);
+    const actualSha = createHash('sha256').update(archiveBuf).digest('hex');
+    if (hasExpectedSha && actualSha !== expectedShaRaw) {
+      throw badRequest('web update sha256 checksum mismatch');
+    }
+
+    const stagingDir = path.join(dataDir, `web-dist-staging-${uuid().slice(0, 8)}`);
+    const activeDir = path.join(dataDir, WEB_DIST_ACTIVE_DIRNAME);
+    const prevDir = path.join(dataDir, `web-dist-prev-${Date.now()}`);
+    let previousVersion: string | null = null;
+    const prevMetaPath = path.join(activeDir, WEB_DIST_VERSION_FILE);
+    if (fs.existsSync(prevMetaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(prevMetaPath, 'utf8')) as { version?: string };
+        if (typeof meta.version === 'string' && meta.version.trim()) {
+          previousVersion = meta.version.trim();
+        }
+      } catch {
+        // ignore corrupt metadata file
+      }
+    }
+
+    let movedOld = false;
+    try {
+      fs.mkdirSync(stagingDir, { recursive: true });
+      extractSafeTarGz(archiveBuf, stagingDir);
+      const webRoot = findExtractedWebRoot(stagingDir);
+      if (!webRoot) {
+        throw badRequest('web update archive does not contain index.html');
+      }
+      const appliedAt = new Date().toISOString();
+      fs.writeFileSync(
+        path.join(webRoot, WEB_DIST_VERSION_FILE),
+        JSON.stringify({ version, appliedAt, sha256: actualSha, downloadUrl }, null, 2),
+        'utf8',
+      );
+      if (fs.existsSync(activeDir)) {
+        fs.renameSync(activeDir, prevDir);
+        movedOld = true;
+      }
+      fs.renameSync(webRoot, activeDir);
+      return {
+        ok: true,
+        version,
+        previousVersion,
+        appliedAt,
+        downloadUrl,
+        sha256: actualSha,
+      };
+    } catch (err) {
+      if (movedOld && !fs.existsSync(activeDir) && fs.existsSync(prevDir)) {
+        try {
+          fs.renameSync(prevDir, activeDir);
+        } catch {
+          // best effort rollback
+        }
+      }
+      throw err;
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      fs.rmSync(prevDir, { recursive: true, force: true });
+    }
   }
 }

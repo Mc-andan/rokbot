@@ -22,6 +22,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type StageItem } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { MarkdownContent, renderMermaidSvgMarkup } from '@/components/chat/MarkdownContent';
+import { buildSandboxedHtmlSrcDoc as buildInteractiveCanvasSrcDoc } from '@/components/chat/AttachmentPreview';
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.includes(',') ? base64.split(',').pop() || '' : base64;
@@ -631,7 +632,7 @@ export const StageViewerPane: React.FC<{
                   src={themedSrc}
                   srcDoc={
                     resolvedCanvasHtml !== null
-                      ? buildSandboxedHtmlSrcDoc(resolvedCanvasHtml, stageTheme)
+                      ? buildInteractiveCanvasSrcDoc(resolvedCanvasHtml, stageTheme)
                       : undefined
                   }
                   className="w-full h-[420px] border-0"

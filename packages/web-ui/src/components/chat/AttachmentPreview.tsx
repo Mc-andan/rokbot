@@ -169,16 +169,29 @@ export const STRICT_HTML_SANDBOX_CSP =
 
 const WEBRTC_WIPE_SCRIPT = `<script>(function(){try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,configurable:false});Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,configurable:false});Object.defineProperty(window,'mozRTCPeerConnection',{value:undefined,configurable:false});if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=undefined;}}catch(e){}})();</script>`;
 
-/** Wraps raw HTML with a strict CSP prelude and WebRTC API wipe for safe sandbox="allow-scripts" iframes. */
-export function buildSandboxedHtmlSrcDoc(rawHtml: string): string {
+/** Wraps raw HTML with a strict CSP prelude, WebRTC API wipe, and optional theme sync for safe sandbox="allow-scripts" iframes. */
+export function buildSandboxedHtmlSrcDoc(rawHtml: string, theme?: 'light' | 'dark'): string {
   const prelude = `<meta http-equiv="Content-Security-Policy" content="${STRICT_HTML_SANDBOX_CSP}">${WEBRTC_WIPE_SCRIPT}`;
-  if (/<head[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${prelude}`);
+  const themeScript =
+    theme === 'light' || theme === 'dark'
+      ? `<script>(function(){try{document.documentElement.dataset.theme='${theme}';document.documentElement.style.colorScheme='${theme}';}catch(e){}})();</script>`
+      : '';
+  let out = rawHtml;
+  if (/<head[^>]*>/i.test(out)) {
+    out = out.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>${prelude}`);
+    if (themeScript) {
+      if (/<\/head>/i.test(out)) {
+        out = out.replace(/<\/head>/i, () => `${themeScript}</head>`);
+      } else {
+        out = `${out}${themeScript}`;
+      }
+    }
+    return out;
   }
-  if (/<html[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${prelude}</head>`);
+  if (/<html[^>]*>/i.test(out)) {
+    return out.replace(/<html([^>]*)>/i, (_m, attrs: string) => `<html${attrs}><head>${prelude}${themeScript}</head>`);
   }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">${prelude}</head><body>${rawHtml}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${prelude}${themeScript}</head><body>${out}</body></html>`;
 }
 
 /** Folded-page file icon badge for staged composer tiles and cards. */

@@ -163,4 +163,62 @@ describe('Legacy Host voice call receipt support', () => {
     expect(merged).toHaveLength(1);
     expect(merged[0]?.id).toBe('voice-call-abc-123');
   });
+
+  it('animates card, body, feedback chrome, and close button smoothly and handles rapid toggle', async () => {
+    vi.useFakeTimers();
+    try {
+      const entry = {
+        kind: 'voice-call',
+        id: 'voice-call-anim-1',
+        timestampMs: 1_735_000_057_000,
+        call: {
+          callId: 'anim-1',
+          durationMs: 57_000,
+          endedAtMs: 1_735_000_057_000,
+          ending: 'hung-up',
+          turns: [{ id: 't1', speaker: 'user', text: '喂喂喂？', atMs: 1_735_000_005_000 }],
+        },
+      } as unknown as TolerantTranscriptEntry;
+
+      render(<VoiceCallReceiptCard agentId="agent-1" entry={entry} />);
+
+      const receiptEl = screen.getByTestId('voice-call-receipt-voice-call-anim-1');
+      const cardEl = receiptEl.querySelector('.rok-voice-receipt-card') as HTMLElement;
+      const toggle = screen.getByTestId('voice-call-toggle-voice-call-anim-1');
+
+      expect(cardEl.getAttribute('data-open')).toBe('false');
+      expect(receiptEl.querySelector('.rok-voice-receipt-body')).toBeNull();
+
+      // Expand -> all morph elements immediately open
+      fireEvent.click(toggle);
+      expect(cardEl.getAttribute('data-open')).toBe('true');
+      expect(receiptEl.querySelector('.rok-voice-receipt-body')?.getAttribute('data-open')).toBe('true');
+      expect(receiptEl.querySelector('.rok-voice-receipt-chrome')?.getAttribute('data-open')).toBe('true');
+      expect(receiptEl.querySelector('.rok-voice-receipt-close')?.getAttribute('data-open')).toBe('true');
+
+      // Collapse -> card, body, chrome, close all transition to closed immediately while staying mounted during fade
+      fireEvent.click(screen.getByTestId('voice-call-close-voice-call-anim-1'));
+      expect(cardEl.getAttribute('data-open')).toBe('false');
+      expect(receiptEl.querySelector('.rok-voice-receipt-body')?.getAttribute('data-open')).toBe('false');
+      expect(receiptEl.querySelector('.rok-voice-receipt-chrome')?.getAttribute('data-open')).toBe('false');
+      expect(receiptEl.querySelector('.rok-voice-receipt-close')?.getAttribute('data-open')).toBe('false');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+      // After settle timer completes, body unmounts cleanly
+      vi.advanceTimersByTime(320);
+      await Promise.resolve();
+      // Rapid re-expand before/after settle must stay open and cancel any pending collapse
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByTestId('voice-call-close-voice-call-anim-1'));
+      vi.advanceTimersByTime(100);
+      fireEvent.click(toggle);
+      vi.advanceTimersByTime(500);
+
+      expect(cardEl.getAttribute('data-open')).toBe('true');
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTestId('voice-call-turns-voice-call-anim-1')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

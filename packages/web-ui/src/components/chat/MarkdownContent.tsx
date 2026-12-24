@@ -1085,7 +1085,9 @@ export function routeInAppDeepLink(rawHref: string, label?: string): boolean {
     /^#?(cnv-[A-Za-z0-9_-]{2,64})$/i.exec(trimmed);
   if (canvasMatch?.[1] && typeof window !== 'undefined') {
     window.dispatchEvent(
-      new CustomEvent('rokbot:open-canvas', { detail: { canvasId: canvasMatch[1] } }),
+      new CustomEvent('rokbot:open-canvas', {
+        detail: { canvasId: canvasMatch[1], ...(label ? { title: label } : {}) },
+      }),
     );
     return true;
   }

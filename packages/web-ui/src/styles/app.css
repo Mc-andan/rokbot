@@ -1145,6 +1145,96 @@ body,
   overflow: hidden;
 }
 
+.rok-voice-receipt-card {
+  overflow: hidden;
+  transition:
+    width 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-radius 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 220ms cubic-bezier(0.32, 0.72, 0, 1),
+    box-shadow 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.rok-voice-receipt-card[data-open="true"] {
+  transition:
+    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rok-voice-receipt-header {
+  transition:
+    padding 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    border-color 180ms ease;
+}
+
+.rok-voice-receipt-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 130ms ease;
+}
+
+.rok-voice-receipt-body[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
+}
+
+.rok-voice-receipt-body-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+
+.rok-voice-receipt-chrome {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  transition:
+    max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease,
+    margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rok-voice-receipt-chrome[data-open="true"] {
+  max-width: 64px;
+  opacity: 1;
+  margin-left: 2px;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.rok-voice-receipt-close {
+  opacity: 0;
+  transform: translateY(-50%) scale(0.85);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.rok-voice-receipt-close[data-open="true"] {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+  pointer-events: auto;
+}
+
 @keyframes rok-modal-backdrop-in {
   from {
     opacity: 0;
@@ -1253,7 +1343,12 @@ body,
   .rok-vnc-hold-shimmer {
     animation: none !important;
   }
-  .rok-accordion {
+  .rok-accordion,
+  .rok-voice-receipt-card,
+  .rok-voice-receipt-header,
+  .rok-voice-receipt-body,
+  .rok-voice-receipt-chrome,
+  .rok-voice-receipt-close {
     transition: none !important;
   }
   .rok-reaction-btn:hover,

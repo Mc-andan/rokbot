@@ -65,6 +65,35 @@ export function isAllowedSenderFrame(
   return false;
 }
 
+/**
+ * Validates subframe navigations allowed inside the main app window (e.g. `<iframe srcDoc>`
+ * navigating to `about:srcdoc`, sandboxed canvases, and local PDF blobs).
+ * NOTE: Never broaden `isAllowedSenderFrame` — subframes remain strictly barred from IPC.
+ */
+export function isAllowedSubframeNavigation(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0) {
+    return false;
+  }
+  if (
+    rawUrl === 'about:blank' ||
+    rawUrl === 'about:srcdoc' ||
+    rawUrl.startsWith('rokbot-canvas://') ||
+    rawUrl.startsWith('rokbot-app://') ||
+    rawUrl.startsWith('rokbot-host://') ||
+    rawUrl.startsWith('blob:rokbot-app://') ||
+    rawUrl.startsWith('blob:http://127.0.0.1') ||
+    rawUrl.startsWith('blob:http://localhost')
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function assertAllowedSender(
   event: { senderFrame?: SenderFrameLike | null },
   options: SenderValidationOptions = {},

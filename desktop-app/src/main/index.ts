@@ -57,7 +57,12 @@ import { DesktopAgyRemoteService } from './agy-remote.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
 import { serveAttachmentViaRpcChunks } from './legacy-media-stream.js';
 import { fetchDesktopLinkPreview } from './link-preview.js';
-import { createSecureIpcRegistrar, IPC_ARG_SCHEMAS, type SenderValidationOptions } from './ipc-security.js';
+import {
+  createSecureIpcRegistrar,
+  IPC_ARG_SCHEMAS,
+  isAllowedSubframeNavigation,
+  type SenderValidationOptions,
+} from './ipc-security.js';
 import { executeLocalCommand } from './local-exec.js';
 import { LocalPermissionStore } from './local-permissions.js';
 import {
@@ -1494,13 +1499,7 @@ async function main(): Promise<void> {
         }
         return;
       }
-      const allowedSubframe =
-        details.url === 'about:blank' ||
-        details.url.startsWith('rokbot-canvas://') ||
-        details.url.startsWith('rokbot-app://') ||
-        details.url.startsWith('rokbot-host://') ||
-        isAllowedExternalUrl(details.url);
-      if (!allowedSubframe) {
+      if (!isAllowedSubframeNavigation(details.url)) {
         details.preventDefault();
       }
     });

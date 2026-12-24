@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { resolveEffectiveTheme } from '@/lib/theme';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
@@ -66,6 +67,8 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
   onUpdated,
 }) => {
   const lang = useSessionStore((s) => s.lang);
+  const appearance = useSessionStore((s) => s.appearance);
+  const effectiveTheme = resolveEffectiveTheme(appearance);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const pushToast = useUiStore((s) => s.pushToast);
   const taskProgressRevision = useUiStore((s) => s.taskProgressRevision);
@@ -179,8 +182,8 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
   }, [shareOpen]);
 
   const srcDoc = useMemo(
-    () => (meta.html ? buildSandboxedHtmlSrcDoc(meta.html) : undefined),
-    [meta.html],
+    () => (meta.html ? buildSandboxedHtmlSrcDoc(meta.html, effectiveTheme) : undefined),
+    [meta.html, effectiveTheme],
   );
   const resolvedFrameUrl = meta.appUrl ? api.transport.assetUrl(meta.appUrl) : undefined;
   const fullShareUrl = meta.publicUrl ? resolveFullUrl(meta.publicUrl, activeAccount?.gatewayUrl) : null;
@@ -480,6 +483,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
             </div>
           ) : srcDoc ? (
             <iframe
+              key={`canvas-modal-srcdoc-${meta.id}-${effectiveTheme}`}
               data-testid="canvas-preview-iframe"
               title={meta.title}
               sandbox="allow-scripts"
@@ -488,12 +492,28 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
             />
           ) : resolvedFrameUrl && !canManageCanvas ? (
             <iframe
+              key={`canvas-modal-url-${meta.id}`}
               data-testid="canvas-preview-iframe"
               title={meta.title}
               sandbox="allow-scripts"
               src={resolvedFrameUrl}
               className="w-full h-full border-0 bg-white"
             />
+          ) : !loading ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)] p-6 text-center">
+              <div className="text-sm font-medium">
+                {bi('画布内容暂不可用', 'Canvas content unavailable', lang)}
+              </div>
+              {canManageCanvas && (
+                <button
+                  type="button"
+                  onClick={() => void loadCanvas()}
+                  className="h-8 px-4 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-xs font-semibold cursor-pointer"
+                >
+                  {bi('重试', 'Retry', lang)}
+                </button>
+              )}
+            </div>
           ) : null}
         </div>
       </div>
@@ -506,15 +526,27 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
   return modalNode;
 };
 
-/** Global listener so clicking any `canvas://cnv-...` Markdown link opens the official viewer directly. */
+/** Global listener so clicking any `canvas://cnv-...` Markdown link or CanvasPreviewCard opens the single viewer instance. */
 export const GlobalCanvasViewerHost: React.FC = () => {
-  const [target, setTarget] = useState<{ canvasId: string; title?: string } | null>(null);
+  const [target, setTarget] = useState<{
+    canvasId: string;
+    title?: string;
+    html?: string;
+    url?: string;
+  } | null>(null);
 
   useEffect(() => {
     const onOpen = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ canvasId?: string; title?: string }>).detail;
+      const detail = (
+        ev as CustomEvent<{ canvasId?: string; title?: string; html?: string; url?: string }>
+      ).detail;
       if (detail?.canvasId) {
-        setTarget({ canvasId: detail.canvasId, title: detail.title });
+        setTarget({
+          canvasId: detail.canvasId,
+          ...(detail.title ? { title: detail.title } : {}),
+          ...(detail.html ? { html: detail.html } : {}),
+          ...(detail.url ? { url: detail.url } : {}),
+        });
       }
     };
     window.addEventListener('rokbot:open-canvas', onOpen);
@@ -527,6 +559,8 @@ export const GlobalCanvasViewerHost: React.FC = () => {
       open
       canvasId={target.canvasId}
       initialTitle={target.title}
+      initialHtml={target.html}
+      initialUrl={target.url}
       onClose={() => setTarget(null)}
     />
   );

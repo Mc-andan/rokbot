@@ -18,6 +18,30 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.18',
+    date: '2026-12-24',
+    highlightsZh: [
+      '修复桌面端与 Web 端交互式画布（Canvas）在旧版 Host 下的白屏渲染问题，自动同步深浅主题，并消除点击卡片或链接弹出双层弹窗的问题。',
+      '优化语音通话回执卡片展开与收起过渡动效，消除收起时的宽度跳变与文字回流。',
+    ],
+    highlightsEn: [
+      'Fixed blank interactive Canvas rendering on Desktop and Web UI against Legacy Host, synced light/dark themes, and eliminated duplicate modal popups when clicking cards or links.',
+      'Smoothed Voice Call receipt card expand/collapse transitions to eliminate width jumps and text reflow on collapse.',
+    ],
+    items: [
+      {
+        zh: '修复桌面端与 Web 端交互式画布（Canvas）在旧版 Host 下的白屏渲染问题，自动同步深浅主题，并消除点击卡片或链接弹出双层弹窗的问题。',
+        en: 'Fixed blank interactive Canvas rendering on Desktop and Web UI against Legacy Host, synced light/dark themes, and eliminated duplicate modal popups when clicking cards or links.',
+        platforms: ['all'],
+      },
+      {
+        zh: '优化语音通话回执卡片展开与收起过渡动效，消除收起时的宽度跳变与文字回流。',
+        en: 'Smoothed Voice Call receipt card expand/collapse transitions to eliminate width jumps and text reflow on collapse.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.17',
     date: '2026-12-24',
     highlightsZh: [

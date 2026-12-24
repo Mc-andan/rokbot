@@ -43,6 +43,7 @@ import {
 } from '@rokbot/protocol';
 import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { bi, formatExactClock } from '@/lib/i18n';
+import { resolveEffectiveTheme } from '@/lib/theme';
 import {
   getCachedMediaDims,
   readCachedMediaBlobUrl,
@@ -60,7 +61,6 @@ import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RichDomainCard } from './cards/RichDomainCard';
-import { CanvasViewerModal } from '@/components/canvas/CanvasViewerModal';
 import { Modal } from '@/components/common/Modal';
 import { ApprovalCard, ApprovalStackCard } from './ApprovalCard';
 import {
@@ -324,11 +324,29 @@ export function extractCanvasTargets(
   return targets;
 }
 
+const CANVAS_PREVIEW_CACHE_MAX = 64;
+const canvasPreviewCache = new Map<string, { title?: string; html: string; version?: number }>();
+
+function setCanvasPreviewCache(
+  id: string,
+  entry: { title?: string; html: string; version?: number },
+): void {
+  if (canvasPreviewCache.has(id)) {
+    canvasPreviewCache.delete(id);
+  } else if (canvasPreviewCache.size >= CANVAS_PREVIEW_CACHE_MAX) {
+    const oldest = canvasPreviewCache.keys().next().value;
+    if (oldest !== undefined) canvasPreviewCache.delete(oldest);
+  }
+  canvasPreviewCache.set(id, entry);
+}
+
 const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }) => {
   const lang = useSessionStore((s) => s.lang);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [fetchedTitle, setFetchedTitle] = useState<string | null>(null);
-  const [fetchedHtml, setFetchedHtml] = useState<string | null>(null);
+  const appearance = useSessionStore((s) => s.appearance);
+  const effectiveTheme = resolveEffectiveTheme(appearance);
+  const cachedInit = canvasPreviewCache.get(target.id);
+  const [fetchedTitle, setFetchedTitle] = useState<string | null>(() => cachedInit?.title ?? null);
+  const [fetchedHtml, setFetchedHtml] = useState<string | null>(() => cachedInit?.html ?? null);
 
   useEffect(() => {
     if (target.html) return;
@@ -336,11 +354,34 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
     let cancelled = false;
     void api
       .getCanvas(target.id)
-      .then((res) => {
+      .then(async (res) => {
         if (cancelled) return;
-        const row = (res as { canvas?: { title?: string; html?: string }; title?: string; html?: string }).canvas ?? res;
-        if (row.title) setFetchedTitle(String(row.title));
-        if (row.html) setFetchedHtml(String(row.html));
+        const row = (
+          (res as { canvas?: Record<string, unknown> }).canvas ?? res
+        ) as Record<string, unknown>;
+        const rowTitle = typeof row.title === 'string' && row.title ? row.title : undefined;
+        const rowVersion =
+          typeof row.version === 'number'
+            ? row.version
+            : row.version != null
+              ? Number(row.version) || undefined
+              : undefined;
+        if (rowTitle) setFetchedTitle(rowTitle);
+
+        let html = typeof row.html === 'string' && row.html ? row.html : '';
+        if (!html) {
+          const cached = canvasPreviewCache.get(target.id);
+          if (cached && cached.html && rowVersion !== undefined && cached.version === rowVersion) {
+            html = cached.html;
+          } else if (typeof api.getCanvasFrameHtml === 'function') {
+            html = await api.getCanvasFrameHtml(target.id).catch(() => '');
+          }
+        }
+        if (cancelled) return;
+        if (html) {
+          setFetchedHtml(html);
+          setCanvasPreviewCache(target.id, { title: rowTitle, html, version: rowVersion });
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -348,84 +389,77 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
     };
   }, [target.id, target.html]);
 
-  useEffect(() => {
-    const onOpenCanvas = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ canvasId?: string }>).detail;
-      if (detail?.canvasId && detail.canvasId.toLowerCase() === target.id.toLowerCase()) {
-        setModalOpen(true);
-      }
-    };
-    window.addEventListener('rokbot:open-canvas', onOpenCanvas);
-    return () => window.removeEventListener('rokbot:open-canvas', onOpenCanvas);
-  }, [target.id]);
-
   const effectiveTitle = fetchedTitle || target.title;
   const effectiveHtml = target.html || fetchedHtml || undefined;
   const srcDoc = useMemo(
-    () => (effectiveHtml ? buildSandboxedHtmlSrcDoc(effectiveHtml) : undefined),
-    [effectiveHtml],
+    () => (effectiveHtml ? buildSandboxedHtmlSrcDoc(effectiveHtml, effectiveTheme) : undefined),
+    [effectiveHtml, effectiveTheme],
   );
   const resolvedUrl = target.url ? api.transport.assetUrl(target.url) : undefined;
 
   const canFetchCanvasHtml = /^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(target.id);
 
-  return (
-    <>
-      <button
-        type="button"
-        data-testid="canvas-preview-card"
-        onClick={() => setModalOpen(true)}
-        className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-text-primary)]/35 transition cursor-pointer group/canvas"
-      >
-        <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
-          {srcDoc ? (
-            <iframe
-              key={`canvas-srcdoc-${target.id}`}
-              title={effectiveTitle}
-              sandbox="allow-scripts"
-              srcDoc={srcDoc}
-              className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
-            />
-          ) : resolvedUrl && !canFetchCanvasHtml ? (
-            <iframe
-              key={`canvas-url-${target.id}`}
-              title={effectiveTitle}
-              sandbox="allow-scripts"
-              src={resolvedUrl}
-              className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] text-xs">
-              Canvas
-            </div>
-          )}
-          <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--rok-bg-card)] via-[var(--rok-bg-card)]/70 to-transparent pointer-events-none" />
-        </div>
-        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]">
-          <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
-              {effectiveTitle}
-            </div>
-            <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-              {bi('交互式画布 · 点击打开', 'Interactive Canvas · Tap to open', lang)}
-            </div>
-          </div>
-          <span className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] group-hover/canvas:bg-[var(--rok-accent)] group-hover/canvas:text-[var(--rok-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 transition">
-            <Maximize2 className="w-3 h-3" />
-            <span>{bi('打开', 'Open', lang)}</span>
-          </span>
-        </div>
-      </button>
+  const handleOpenCanvas = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('rokbot:open-canvas', {
+          detail: {
+            canvasId: target.id,
+            title: effectiveTitle,
+            html: effectiveHtml,
+            url: target.url,
+          },
+        }),
+      );
+    }
+  };
 
-      <CanvasViewerModal
-        open={modalOpen}
-        canvasId={target.id}
-        initialTitle={effectiveTitle}
-        initialHtml={effectiveHtml}
-        initialUrl={target.url}
-        onClose={() => setModalOpen(false)}
-      />
-    </>
+  return (
+    <button
+      type="button"
+      data-testid="canvas-preview-card"
+      onClick={handleOpenCanvas}
+      className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-text-primary)]/35 transition cursor-pointer group/canvas"
+    >
+      <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
+        {srcDoc ? (
+          <iframe
+            key={`canvas-srcdoc-${target.id}-${effectiveTheme}`}
+            title={effectiveTitle}
+            sandbox="allow-scripts"
+            srcDoc={srcDoc}
+            className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
+          />
+        ) : resolvedUrl && !canFetchCanvasHtml ? (
+          <iframe
+            key={`canvas-url-${target.id}`}
+            title={effectiveTitle}
+            sandbox="allow-scripts"
+            src={resolvedUrl}
+            className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] text-xs">
+            Canvas
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--rok-bg-card)] via-[var(--rok-bg-card)]/70 to-transparent pointer-events-none" />
+      </div>
+      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+            {effectiveTitle}
+          </div>
+          <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+            {bi('交互式画布 · 点击打开', 'Interactive Canvas · Tap to open', lang)}
+          </div>
+        </div>
+        <span className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] group-hover/canvas:bg-[var(--rok-accent)] group-hover/canvas:text-[var(--rok-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 transition">
+          <Maximize2 className="w-3 h-3" />
+          <span>{bi('打开', 'Open', lang)}</span>
+        </span>
+      </div>
+    </button>
   );
 };
 

@@ -233,24 +233,46 @@ export const VoiceCallReceiptCard: React.FC<{
   const [fetchedOnce, setFetchedOnce] = useState(() => voiceCallDetailCache.has(cacheKey));
   const mountedRef = useRef(true);
   const [expanded, setExpanded] = useState(false);
-  const [animOpen, setAnimOpen] = useState(false);
+  const [visualOpen, setVisualOpen] = useState(false);
   const [bodyMounted, setBodyMounted] = useState(false);
+  const [cardWidthPx, setCardWidthPx] = useState<number | null>(null);
+  const [lockedBodyWidth, setLockedBodyWidth] = useState<number | null>(null);
   const [showTopFade, setShowTopFade] = useState(false);
   const [showBottomFade, setShowBottomFade] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLButtonElement | null>(null);
   const turnsScrollRef = useRef<HTMLDivElement | null>(null);
   const [turnStates, setTurnStates] = useState<Record<string, TurnState>>({});
   const [feedbackRating, setFeedbackRating] = useState<'good' | 'bad' | null>(null);
   const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const fullCallSeqRef = useRef<{ active: boolean; idx: number }>({ active: false, idx: -1 });
   const errorTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
+
+  const clearPendingAnimation = () => {
+    if (raf1Ref.current !== null) {
+      cancelAnimationFrame(raf1Ref.current);
+      raf1Ref.current = null;
+    }
+    if (raf2Ref.current !== null) {
+      cancelAnimationFrame(raf2Ref.current);
+      raf2Ref.current = null;
+    }
+    if (settleTimerRef.current !== null) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       fullCallSeqRef.current = { active: false, idx: -1 };
-      if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
+      clearPendingAnimation();
       for (const t of Object.values(errorTimersRef.current)) {
         clearTimeout(t);
       }
@@ -387,28 +409,70 @@ export const VoiceCallReceiptCard: React.FC<{
   };
 
   const handleExpand = () => {
-    if (collapseTimerRef.current) {
-      clearTimeout(collapseTimerRef.current);
-      collapseTimerRef.current = null;
-    }
+    clearPendingAnimation();
+    const startW = cardRef.current ? Math.ceil(cardRef.current.getBoundingClientRect().width) : 0;
+    const targetW = wrapperRef.current?.clientWidth
+      ? Math.min(680, Math.floor(wrapperRef.current.clientWidth))
+      : 0;
     setBodyMounted(true);
     setExpanded(true);
     void fetchFullCallIfNeeded();
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => setAnimOpen(true));
-    });
+    if (targetW > 0 && startW > 0 && targetW > startW) {
+      setCardWidthPx(startW);
+      setLockedBodyWidth(Math.max(targetW - 2, 240));
+      raf1Ref.current = requestAnimationFrame(() => {
+        raf1Ref.current = null;
+        raf2Ref.current = requestAnimationFrame(() => {
+          raf2Ref.current = null;
+          setCardWidthPx(targetW);
+          setVisualOpen(true);
+        });
+      });
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null;
+        setCardWidthPx(null);
+        setLockedBodyWidth(null);
+      }, 320);
+    } else {
+      setCardWidthPx(null);
+      setLockedBodyWidth(null);
+      setVisualOpen(true);
+    }
   };
 
   const handleCollapse = () => {
+    clearPendingAnimation();
     fullCallSeqRef.current = { active: false, idx: -1 };
     stopActiveVoiceReplay();
-    setAnimOpen(false);
+    const startW = cardRef.current ? Math.ceil(cardRef.current.getBoundingClientRect().width) : 0;
+    const pillW = pillRef.current ? Math.ceil(pillRef.current.getBoundingClientRect().width) + 2 : 0;
     setExpanded(false);
-    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
-    collapseTimerRef.current = setTimeout(() => {
-      setBodyMounted(false);
-      collapseTimerRef.current = null;
-    }, 360);
+    if (startW > 0 && pillW > 0 && startW > pillW) {
+      setCardWidthPx(startW);
+      setLockedBodyWidth(Math.max(startW - 2, 240));
+      raf1Ref.current = requestAnimationFrame(() => {
+        raf1Ref.current = null;
+        raf2Ref.current = requestAnimationFrame(() => {
+          raf2Ref.current = null;
+          setCardWidthPx(pillW);
+          setVisualOpen(false);
+        });
+      });
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null;
+        setBodyMounted(false);
+        setCardWidthPx(null);
+        setLockedBodyWidth(null);
+      }, 290);
+    } else {
+      setVisualOpen(false);
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null;
+        setBodyMounted(false);
+        setCardWidthPx(null);
+        setLockedBodyWidth(null);
+      }, 280);
+    }
   };
 
   const handleFeedback = async (rating: 'good' | 'bad') => {
@@ -436,55 +500,65 @@ export const VoiceCallReceiptCard: React.FC<{
   };
 
   useEffect(() => {
-    if (!bodyMounted || !animOpen) {
+    if (!bodyMounted || !visualOpen) {
       setShowTopFade(false);
       setShowBottomFade(false);
       return;
     }
     const raf = requestAnimationFrame(() => updateFadeEdges());
     return () => cancelAnimationFrame(raf);
-  }, [bodyMounted, animOpen, effectiveTurns.length]);
+  }, [bodyMounted, visualOpen, effectiveTurns.length]);
 
   const durationText = formatDurationMMSS(effectiveDurationMs);
   const pillLabel =
     effectiveDurationMs > 0
       ? bi('语音通话', 'Voice call', lang)
       : bi('语音通话未接通', 'Voice call failed', lang);
-  const cardOpen = expanded || animOpen || bodyMounted;
   const showBody = expanded || bodyMounted;
 
   return (
     <div
+      ref={wrapperRef}
       data-voice-call-receipt={receipt.callId}
       data-testid={`voice-call-receipt-${receipt.id}`}
       className="my-2 flex flex-col items-center w-full"
     >
       <div
+        ref={cardRef}
+        data-open={visualOpen ? 'true' : 'false'}
         data-testid={expanded ? `voice-call-inline-card-${receipt.id}` : undefined}
-        className={`transition-[max-width,border-radius,background-color,border-color,box-shadow] duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden ${
-          cardOpen
-            ? 'w-full max-w-[680px] rounded-[18px] bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.08]'
-            : 'w-fit max-w-full rounded-[12px] bg-transparent border border-transparent'
+        style={cardWidthPx !== null ? { width: `${cardWidthPx}px` } : undefined}
+        className={`rok-voice-receipt-card ${
+          cardWidthPx === null
+            ? visualOpen
+              ? 'w-full max-w-[680px]'
+              : 'w-fit max-w-full'
+            : 'max-w-full'
+        } ${
+          visualOpen
+            ? 'rounded-[18px] bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.08]'
+            : 'rounded-[12px] bg-transparent border border-transparent'
         } ${isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''}`}
       >
         {/* Persistent morphing header pill <-> expanded card header */}
         <div
-          className={`flex items-center justify-center relative transition-[padding,border-color] duration-300 ${
-            cardOpen
-              ? 'px-4 py-3 border-b border-black/[0.05] dark:border-white/[0.06]'
+          className={`rok-voice-receipt-header flex items-center justify-center relative ${
+            visualOpen
+              ? 'px-4 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06]'
               : 'px-0 py-0 border-b border-transparent'
           }`}
         >
-          <div className="flex items-center gap-1.5 text-[13px]">
+          <div className="flex items-center text-[13px] min-w-0">
             <button
+              ref={pillRef}
               type="button"
               data-testid={`voice-call-toggle-${receipt.id}`}
               onClick={() => (expanded ? handleCollapse() : handleExpand())}
               aria-expanded={expanded}
-              className={`inline-flex items-center gap-1.5 cursor-pointer transition ${
-                cardOpen
-                  ? 'text-[#787880] dark:text-[#A1A1AA] hover:text-[var(--rok-text-primary)] font-medium'
-                  : 'px-2.5 py-1 rounded-[12px] hover:bg-[var(--rok-bg-surface-2)]/75 active:opacity-70 text-[var(--rok-text-secondary)]'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[12px] whitespace-nowrap font-medium cursor-pointer transition-colors duration-150 ${
+                visualOpen
+                  ? 'text-[#787880] dark:text-[#A1A1AA] hover:text-[var(--rok-text-primary)]'
+                  : 'hover:bg-[var(--rok-bg-surface-2)]/75 active:opacity-70 text-[var(--rok-text-secondary)]'
               }`}
             >
               <AudioLines className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
@@ -497,11 +571,16 @@ export const VoiceCallReceiptCard: React.FC<{
               )}
             </button>
 
-            {expanded && effectiveDurationMs > 0 && (
-              <div className="inline-flex items-center gap-1 ml-0.5 transition-opacity duration-200">
+            {showBody && effectiveDurationMs > 0 && (
+              <div
+                data-open={visualOpen ? 'true' : 'false'}
+                aria-hidden={!expanded}
+                className="rok-voice-receipt-chrome gap-1 shrink-0"
+              >
                 <button
                   type="button"
-                  data-testid={`voice-feedback-good-${receipt.id}`}
+                  tabIndex={expanded ? 0 : -1}
+                  data-testid={expanded ? `voice-feedback-good-${receipt.id}` : undefined}
                   onClick={() => void handleFeedback('good')}
                   aria-label={bi('有帮助', 'Good call', lang)}
                   aria-pressed={feedbackRating === 'good'}
@@ -515,7 +594,8 @@ export const VoiceCallReceiptCard: React.FC<{
                 </button>
                 <button
                   type="button"
-                  data-testid={`voice-feedback-bad-${receipt.id}`}
+                  tabIndex={expanded ? 0 : -1}
+                  data-testid={expanded ? `voice-feedback-bad-${receipt.id}` : undefined}
                   onClick={() => void handleFeedback('bad')}
                   aria-label={bi('需改进', 'Bad call', lang)}
                   aria-pressed={feedbackRating === 'bad'}
@@ -531,24 +611,30 @@ export const VoiceCallReceiptCard: React.FC<{
             )}
           </div>
 
-          {expanded && (
+          {showBody && (
             <button
               type="button"
-              data-testid={`voice-call-close-${receipt.id}`}
+              tabIndex={expanded ? 0 : -1}
+              aria-hidden={!expanded}
+              data-open={visualOpen ? 'true' : 'false'}
+              data-testid={expanded ? `voice-call-close-${receipt.id}` : undefined}
               onClick={handleCollapse}
               aria-label={bi('关闭', 'Close', lang)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer transition"
+              className="rok-voice-receipt-close absolute right-3 top-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        {/* Smooth 0fr <-> 1fr grid-rows collapsible turns body */}
+        {/* Smooth 0fr <-> 1fr grid-rows collapsible turns body with centered locked-width clipping */}
         {showBody && (
-          <div className="rok-accordion" data-open={animOpen ? 'true' : 'false'}>
-            <div className="rok-accordion-inner">
-              <div className="relative">
+          <div className="rok-voice-receipt-body" data-open={visualOpen ? 'true' : 'false'}>
+            <div className="rok-voice-receipt-body-inner">
+              <div
+                className="relative flex-none"
+                style={lockedBodyWidth !== null ? { width: `${lockedBodyWidth}px` } : { width: '100%' }}
+              >
                 <div
                   ref={turnsScrollRef}
                   onScroll={updateFadeEdges}

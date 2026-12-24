@@ -110,19 +110,6 @@ export class PluginEngine {
     } catch {
       // ignore on read-only or uninitialized DB
     }
-    try {
-      const seeded = this.db.getJsonScope<boolean>('agy_remote_seeded', false);
-      if (seeded) return;
-      if (!this.getInstalled(AGY_REMOTE_PLUGIN_ID)) {
-        const manifest = BUILTIN_PLUGIN_MAP.get(AGY_REMOTE_PLUGIN_ID);
-        if (manifest) {
-          this.upsertManifestPlugin(manifest, { source: 'marketplace', enabled: true });
-        }
-      }
-      this.db.setJsonScope('agy_remote_seeded', true);
-    } catch {
-      // ignore on read-only or uninitialized DB
-    }
   }
 
   attachBus(bus: EventBus): void {
@@ -662,6 +649,7 @@ export class PluginEngine {
       for (const tab of plugin.manifest?.ui?.workbenchTabs ?? []) {
         workbenchTabs.push({
           ...tab,
+          ...(tab.entryUrl ? { uiPath: tab.entryUrl } : {}),
           pluginId: plugin.id,
           pluginName: plugin.nameI18n,
         });

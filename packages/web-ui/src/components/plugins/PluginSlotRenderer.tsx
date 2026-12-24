@@ -27,6 +27,7 @@ import {
   type PluginRuntimeSlotItem,
   type PluginSlotName,
   type PluginWidgetPayload,
+  type PluginWorkbenchTabItem,
 } from '@/transport';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
@@ -165,14 +166,136 @@ export function clearPluginRuntimeCacheForTesting(): void {
   runtimeInFlightByFn = new WeakMap();
 }
 
+function canonicalPluginId(pluginId: string): string {
+  return pluginId === 'coding-agents' ? 'coding-workbench' : pluginId;
+}
+
+export function isPluginEnabledInRuntime(
+  runtime: PluginRuntimePayload | null | undefined,
+  pluginId: string,
+): boolean {
+  if (!runtime) return false;
+  const target = canonicalPluginId(pluginId);
+  if (Array.isArray(runtime.plugins)) {
+    const match = runtime.plugins.find((p) => canonicalPluginId(p.id) === target);
+    if (match) return match.enabled === true;
+  }
+  if (Array.isArray(runtime.workbenchTabs)) {
+    return runtime.workbenchTabs.some((t) => canonicalPluginId(t.pluginId) === target);
+  }
+  return false;
+}
+
+export function normalizePluginRuntimePayload(raw: unknown): PluginRuntimePayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<PluginRuntimePayload> & {
+    plugins?: Array<{ id: string; enabled?: boolean; name?: string; nameI18n?: I18nText }>;
+  };
+  const plugins = Array.isArray(obj.plugins) ? obj.plugins : [];
+  const disabledSet = new Set<string>();
+  const enabledSet = new Set<string>();
+  for (const p of plugins) {
+    if (!p || typeof p.id !== 'string') continue;
+    const cid = canonicalPluginId(p.id);
+    if (p.enabled === false) {
+      disabledSet.add(p.id);
+      disabledSet.add(cid);
+    } else if (p.enabled === true) {
+      enabledSet.add(p.id);
+      enabledSet.add(cid);
+    }
+  }
+
+  let workbenchTabs: PluginWorkbenchTabItem[];
+  if (Array.isArray(obj.workbenchTabs)) {
+    workbenchTabs = obj.workbenchTabs
+      .filter((t) => {
+        if (!t || typeof t.id !== 'string' || typeof t.pluginId !== 'string') return false;
+        const cid = canonicalPluginId(t.pluginId);
+        return !disabledSet.has(t.pluginId) && !disabledSet.has(cid);
+      })
+      .map((t) => {
+        const path = t.uiPath || t.entryUrl;
+        return {
+          ...t,
+          ...(path ? { uiPath: path, entryUrl: t.entryUrl ?? path } : {}),
+        };
+      });
+  } else {
+    // Legacy host returning { ok: true, plugins: [...] } without workbenchTabs:
+    // synthesize tabs ONLY for explicitly enabled plugins.
+    workbenchTabs = [];
+    if (enabledSet.has('agy-remote')) {
+      workbenchTabs.push(
+        {
+          id: 'agy-remote',
+          pluginId: 'agy-remote',
+          title: { zh: 'Antigravity 远程', en: 'Antigravity Remote' },
+          icon: 'monitor',
+          renderMode: 'iframe',
+          uiPath: '/plugins/agy-remote/',
+          entryUrl: '/plugins/agy-remote/',
+          keepAlive: true,
+          order: 10,
+        },
+        {
+          id: 'agy-lan-ports',
+          pluginId: 'agy-remote',
+          title: { zh: '本地端口预览', en: 'Local Port Preview' },
+          icon: 'globe',
+          renderMode: 'ports-grid',
+          keepAlive: true,
+          order: 30,
+        },
+      );
+    }
+    if (enabledSet.has('coding-workbench')) {
+      workbenchTabs.push({
+        id: 'coding-workbench',
+        pluginId: 'coding-workbench',
+        title: { zh: '编码工作台', en: 'Coding Workbench' },
+        icon: 'terminal',
+        renderMode: 'native-component',
+        componentId: 'coding-workbench',
+        keepAlive: true,
+        order: 20,
+      });
+    }
+  }
+
+  const slots = obj.slots ?? ({
+    'home.banner': [],
+    'chat.banner': [],
+    'chat.header.actions': [],
+    'chat.composer.actions': [],
+    'chat.message.actions': [],
+    'botDetail.sections': [],
+    'settings.panel': [],
+    'message.card': [],
+    'workspace.workbench': [],
+    'computer.node.card': [],
+  } as PluginRuntimePayload['slots']);
+
+  return {
+    ok: true,
+    themeTokens: obj.themeTokens && typeof obj.themeTokens === 'object' ? obj.themeTokens : {},
+    slots,
+    workbenchTabs,
+    slashCommands: Array.isArray(obj.slashCommands) ? obj.slashCommands : [],
+    tools: Array.isArray(obj.tools) ? obj.tools : [],
+    plugins: obj.plugins ?? [],
+  };
+}
+
 export function usePluginRuntime(agentId?: string): {
   runtime: PluginRuntimePayload | null;
   loading: boolean;
   refresh: () => void;
 } {
   const authenticated = useSessionStore((s) => s.authenticated);
+  const activeAccountId = useSessionStore((s) => s.activeAccount?.id ?? 'anon');
   const pluginRuntimeRevision = useUiStore((s) => s.pluginRuntimeRevision);
-  const cacheKey = `${agentId ?? '__global__'}:${authenticated ? '1' : '0'}`;
+  const cacheKey = `${activeAccountId}:${agentId ?? '__global__'}:${authenticated ? '1' : '0'}`;
   const getRuntimeFn = api.getPluginRuntime;
   const [runtime, setRuntime] = useState<PluginRuntimePayload | null>(() => {
     if (typeof getRuntimeFn !== 'function') return null;
@@ -202,9 +325,10 @@ export function usePluginRuntime(agentId?: string): {
         const promise = api
           .getPluginRuntime(agentId)
           .then((res) => {
-            cacheMap.set(cacheKey, { revision: pluginRuntimeRevision, data: res });
-            applyPluginThemeTokens(res?.themeTokens ?? {});
-            return res;
+            const normalized = normalizePluginRuntimePayload(res);
+            cacheMap.set(cacheKey, { revision: pluginRuntimeRevision, data: normalized });
+            applyPluginThemeTokens(normalized?.themeTokens ?? {});
+            return normalized;
           })
           .catch(() => {
             cacheMap.set(cacheKey, { revision: pluginRuntimeRevision, data: null });

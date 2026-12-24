@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -47,6 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SidebarSection
+import dev.rokbot.app.data.repo.PeekPreviewBubble
+import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.ui.components.AgentAvatar
 import dev.rokbot.app.ui.components.rememberRokBotHaptics
 import dev.rokbot.app.ui.components.rokBotSoftShadow
 import dev.rokbot.app.ui.theme.LocalReducedMotion
@@ -351,8 +355,13 @@ private fun <T : Any> SandMenuOverlayShell(
 }
 
 /**
- * Cleanroom 1.31.0 anchored long-press context menu popover over a transparent dismiss layer
- * (NO dark scrim, NO layout jump, retains last request across 160ms shrinkOut / 200ms unmount).
+ * iOS Peek & Pop style long-press focus overlay for Bot rows and pinned tiles:
+ * - Soft dimmed backdrop (with background blur applied in HomeScreen on API 31+)
+ * - Elevated live chat preview card showing the Bot's last 4 cached bubbles (tap to open chat)
+ * - Stacked rounded glass action menu card keeping ROOT / MOVE_TO / MORE pages & haptics
+ *
+ * NOTE: [computeSandMenuOffset], [SandMenuOverlayShell], and the top-bar `+` popover overload
+ * below remain untouched for existing callers and unit tests.
  */
 @Composable
 internal fun AndroidSandMenuOverlay(
@@ -361,6 +370,11 @@ internal fun AndroidSandMenuOverlay(
     isUnreadFor: (AgentSummary) -> Boolean,
     sections: List<SidebarSection>,
     mainAgentId: String? = null,
+    allAgents: List<AgentSummary> = emptyList(),
+    gatewayUrl: String? = null,
+    initialPreviewBubbles: (String) -> List<PeekPreviewBubble> = { emptyList() },
+    loadPreviewBubbles: suspend (String) -> List<PeekPreviewBubble> = { emptyList() },
+    onOpenChat: ((AgentSummary) -> Unit)? = null,
     fitsContent: Boolean = false,
     onDismiss: () -> Unit,
     onToggleUnread: (AgentSummary) -> Unit,
@@ -375,231 +389,522 @@ internal fun AndroidSandMenuOverlay(
 ) {
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
+    val reducedMotion = LocalReducedMotion.current
     val destructiveRed = if (colors.isDark) Color(0xFFFF9592) else Color(0xFFCE2C31)
 
-    var page by remember { mutableStateOf(SandMenuPage.ROOT) }
-    LaunchedEffect(request?.agent?.id) {
-        if (request != null) page = SandMenuPage.ROOT
+    var retainedRequest by remember { mutableStateOf<HomeContextMenuRequest?>(null) }
+    var isExiting by remember { mutableStateOf(false) }
+
+    if (request != null) {
+        if (retainedRequest != request || isExiting) {
+            retainedRequest = request
+            isExiting = false
+        }
+    } else if (retainedRequest != null && !isExiting) {
+        isExiting = true
     }
 
-    SandMenuOverlayShell(
-        request = request,
-        requestKey = { "${it.agent.id}:${it.fromPinnedTile}" },
-        anchorOf = { it.anchorBoundsInWindow },
-        fitsContent = fitsContent,
-        onBackOverride = {
-            if (page != SandMenuPage.ROOT) {
-                page = SandMenuPage.ROOT
-                true
-            } else {
-                false
-            }
-        },
-        onDismiss = onDismiss
-    ) { activeRequest, isExiting ->
-        val agent = activeRequest.agent
-        val mainBot = remember(agent.id, agent.origin, agent.isMain, mainAgentId) { isMainBot(agent, mainAgentId) }
-        val isPinned = isPinnedFor(agent)
-        val isUnread = isUnreadFor(agent)
-        val currentSectionId = remember(agent.id, sections) {
-            sections.find { agent.id in it.agentIds }?.id
-        }
+    val activeRequest = retainedRequest ?: return
+    val activeKey = remember(activeRequest) { "${activeRequest.agent.id}:${activeRequest.fromPinnedTile}" }
 
-        AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                val forward = targetState != SandMenuPage.ROOT
-                (slideInHorizontally { if (forward) it / 3 else -it / 3 } + fadeIn(tween(150))) togetherWith
-                    (slideOutHorizontally { if (forward) -it / 3 else it / 3 } + fadeOut(tween(120)))
-            },
-            label = "sand_menu_page"
-        ) { currentPage ->
+    LaunchedEffect(isExiting, activeKey) {
+        if (isExiting) {
+            delay(if (reducedMotion) 40L else SAND_MENU_UNMOUNT_MS)
+            retainedRequest = null
+            isExiting = false
+        }
+    }
+
+    var page by remember { mutableStateOf(SandMenuPage.ROOT) }
+    LaunchedEffect(activeRequest.agent.id) {
+        page = SandMenuPage.ROOT
+    }
+
+    val scaleAnim = remember(activeKey) { Animatable(0.88f) }
+    val alphaAnim = remember(activeKey) { Animatable(0f) }
+
+    LaunchedEffect(isExiting, activeKey, reducedMotion) {
+        if (isExiting) {
+            if (reducedMotion) {
+                scaleAnim.snapTo(0.92f)
+                alphaAnim.snapTo(0f)
+            } else {
+                launch { scaleAnim.animateTo(0.90f, tween(SAND_MENU_SHRINK_OUT_MS)) }
+                launch { alphaAnim.animateTo(0f, tween(SAND_MENU_SHRINK_OUT_MS)) }
+            }
+        } else {
+            if (reducedMotion) {
+                scaleAnim.snapTo(1f)
+                alphaAnim.snapTo(1f)
+            } else {
+                launch {
+                    scaleAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 440f)
+                    )
+                }
+                launch { alphaAnim.animateTo(1f, tween(150)) }
+            }
+        }
+    }
+
+    BackHandler(enabled = !isExiting) {
+        if (page != SandMenuPage.ROOT) {
+            page = SandMenuPage.ROOT
+        } else {
+            onDismiss()
+        }
+    }
+
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var containerOriginInWindow by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val anchorLocal = remember(activeRequest, containerOriginInWindow) {
+        activeRequest.anchorBoundsInWindow.translate(-containerOriginInWindow.x, -containerOriginInWindow.y)
+    }
+    val alignMenuEnd = containerSize.width > 0 &&
+        anchorLocal.width < containerSize.width * 0.65f &&
+        anchorLocal.center.x > containerSize.width / 2f
+
+    val agent = activeRequest.agent
+    val mainBot = remember(agent.id, agent.origin, agent.isMain, mainAgentId) { isMainBot(agent, mainAgentId) }
+    val isPinned = isPinnedFor(agent)
+    val isUnread = isUnreadFor(agent)
+    val currentSectionId = remember(agent.id, sections) {
+        sections.find { agent.id in it.agentIds }?.id
+    }
+
+    var previewBubbles by remember(agent.id) {
+        mutableStateOf(initialPreviewBubbles(agent.id))
+    }
+    LaunchedEffect(agent.id) {
+        val loaded = loadPreviewBubbles(agent.id)
+        if (loaded.isNotEmpty() || previewBubbles.isEmpty()) {
+            previewBubbles = loaded
+        }
+    }
+
+    val scrimAlpha = (if (colors.isDark) 0.48f else 0.28f) * alphaAnim.value
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = scrimAlpha))
+            .onGloballyPositioned { coords ->
+                containerSize = coords.size
+                containerOriginInWindow = coords.boundsInWindow().topLeft
+            }
+            .then(
+                if (!isExiting) {
+                    Modifier.pointerInput(activeKey) {
+                        detectTapGestures { onDismiss() }
+                    }
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 340.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = scaleAnim.value
+                        scaleY = scaleAnim.value
+                        alpha = alphaAnim.value
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    },
+                horizontalAlignment = if (alignMenuEnd) Alignment.End else Alignment.Start
+            ) {
+                BotChatPeekPreviewCard(
+                    agent = agent,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    bubbles = previewBubbles,
+                    enabled = !isExiting && onOpenChat != null,
+                    onClick = {
+                        haptics.menuSelect()
+                        onOpenChat?.invoke(agent)
+                    }
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.glassSurface,
+                    border = BorderStroke(1.dp, colors.glassStroke),
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .then(
+                            if (fitsContent) {
+                                Modifier.width(IntrinsicSize.Max).widthIn(min = 208.dp, max = 276.dp)
+                            } else {
+                                Modifier.widthIn(min = 256.dp, max = 276.dp).fillMaxWidth(0.82f)
+                            }
+                        )
+                        .heightIn(max = 340.dp)
+                        .rokBotSoftShadow(shapeRadiusDp = 20.dp)
+                        .pointerInput(activeKey) {
+                            detectTapGestures { /* consume taps inside menu */ }
+                        }
+                ) {
+                    AnimatedContent(
+                        targetState = page,
+                        transitionSpec = {
+                            val forward = targetState != SandMenuPage.ROOT
+                            (slideInHorizontally { if (forward) it / 3 else -it / 3 } + fadeIn(tween(150))) togetherWith
+                                (slideOutHorizontally { if (forward) -it / 3 else it / 3 } + fadeOut(tween(120)))
+                        },
+                        label = "sand_menu_page"
+                    ) { currentPage ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 4.dp)
+                        ) {
+                            when (currentPage) {
+                                SandMenuPage.ROOT -> {
+                                    SandMenuRow(
+                                        label = if (isUnread) tr("标为已读", "Mark Read") else tr("标为未读", "Mark Unread"),
+                                        icon = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onToggleUnread(agent)
+                                        }
+                                    )
+                                    SandMenuDivider()
+                                    if (activeRequest.fromPinnedTile) {
+                                        SandMenuRow(
+                                            label = tr("取消置顶", "Unpin"),
+                                            icon = Icons.Rounded.PushPin,
+                                            enabled = !isExiting,
+                                            onClick = {
+                                                haptics.menuSelect()
+                                                onTogglePin(agent)
+                                            }
+                                        )
+                                        if (!agent.isGroup) {
+                                            SandMenuDivider()
+                                            SandMenuRow(
+                                                label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
+                                                icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
+                                                enabled = !isExiting,
+                                                onClick = {
+                                                    haptics.menuSelect()
+                                                    onToggleMainBot(agent)
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        SandMenuRow(
+                                            label = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
+                                            icon = Icons.Rounded.PushPin,
+                                            enabled = !isExiting,
+                                            onClick = {
+                                                haptics.menuSelect()
+                                                onTogglePin(agent)
+                                            }
+                                        )
+                                        if (!agent.isGroup) {
+                                            SandMenuDivider()
+                                            SandMenuRow(
+                                                label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
+                                                icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
+                                                enabled = !isExiting,
+                                                onClick = {
+                                                    haptics.menuSelect()
+                                                    onToggleMainBot(agent)
+                                                }
+                                            )
+                                        }
+                                        SandMenuDivider()
+                                        SandMenuRow(
+                                            label = tr("移入分组", "Move to"),
+                                            icon = Icons.Rounded.LowPriority,
+                                            hasSubmenu = true,
+                                            enabled = !isExiting,
+                                            onClick = {
+                                                haptics.tick()
+                                                page = SandMenuPage.MOVE_TO
+                                            }
+                                        )
+                                    }
+                                    SandMenuDivider()
+                                    SandMenuRow(
+                                        label = tr("重命名", "Rename"),
+                                        icon = Icons.Rounded.Edit,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onRename(agent)
+                                        }
+                                    )
+                                    SandMenuDivider()
+                                    SandMenuRow(
+                                        label = tr("隐藏", "Hide"),
+                                        icon = Icons.Rounded.VisibilityOff,
+                                        tint = destructiveRed,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onHide(agent)
+                                        }
+                                    )
+                                    SandMenuDivider()
+                                    SandMenuRow(
+                                        label = tr("更多", "More"),
+                                        icon = Icons.Rounded.MoreHoriz,
+                                        hasSubmenu = true,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.tick()
+                                            page = SandMenuPage.MORE
+                                        }
+                                    )
+                                }
+
+                                SandMenuPage.MOVE_TO -> {
+                                    SandMenuSubheader(
+                                        title = tr("移入分组", "Move to"),
+                                        onBack = {
+                                            haptics.tick()
+                                            page = SandMenuPage.ROOT
+                                        }
+                                    )
+                                    SandMenuDivider(insetStart = 0.dp)
+                                    SandMenuRow(
+                                        label = tr("其他 Bot（不分组）", "All Bots (Ungrouped)"),
+                                        icon = if (currentSectionId == null) Icons.Rounded.Check else Icons.Rounded.ViewAgenda,
+                                        tint = if (currentSectionId == null) colors.blueAccent else colors.textPrimary,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onMoveToSection(agent, null, null)
+                                        }
+                                    )
+                                    sections.forEach { sec ->
+                                        SandMenuDivider()
+                                        val selected = currentSectionId == sec.id
+                                        SandMenuRow(
+                                            label = sec.displayTitle.ifBlank { sec.id },
+                                            icon = if (selected) Icons.Rounded.Check else Icons.Rounded.BookmarkBorder,
+                                            tint = if (selected) colors.blueAccent else colors.textPrimary,
+                                            enabled = !isExiting,
+                                            onClick = {
+                                                haptics.menuSelect()
+                                                onMoveToSection(agent, sec.id, sec.displayTitle)
+                                            }
+                                        )
+                                    }
+                                    SandMenuDivider()
+                                    SandMenuRow(
+                                        label = tr("新建分组并移入…", "New section…"),
+                                        icon = Icons.Rounded.Add,
+                                        tint = colors.blueAccent,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onCreateNewSection(agent)
+                                        }
+                                    )
+                                }
+
+                                SandMenuPage.MORE -> {
+                                    SandMenuSubheader(
+                                        title = tr("更多", "More"),
+                                        onBack = {
+                                            haptics.tick()
+                                            page = SandMenuPage.ROOT
+                                        }
+                                    )
+                                    SandMenuDivider(insetStart = 0.dp)
+                                    SandMenuRow(
+                                        label = tr("复制 ID", "Copy ID"),
+                                        icon = Icons.Rounded.ContentCopy,
+                                        enabled = !isExiting,
+                                        onClick = {
+                                            haptics.menuSelect()
+                                            onCopyId(agent)
+                                        }
+                                    )
+                                    if (!mainBot) {
+                                        SandMenuDivider()
+                                        SandMenuRow(
+                                            label = tr("删除", "Delete"),
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            tint = destructiveRed,
+                                            enabled = !isExiting,
+                                            onClick = {
+                                                haptics.menuSelect()
+                                                onDelete(agent)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotChatPeekPreviewCard(
+    agent: AgentSummary,
+    allAgents: List<AgentSummary>,
+    gatewayUrl: String?,
+    bubbles: List<PeekPreviewBubble>,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = RokBotPalette
+    val subtitle = when {
+        agent.isRunning -> tr("正在处理…", "Working…")
+        agent.isGroup -> tr("群聊 · ${agent.memberIds.size} 位成员", "Group · ${agent.memberIds.size} members")
+        agent.title.isNotBlank() -> agent.title
+        else -> "RokBot"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = colors.bgPaper,
+        border = BorderStroke(1.dp, colors.glassStroke),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .rokBotSoftShadow(shapeRadiusDp = 22.dp, offsetY = 10.dp, blurRadius = 28.dp, alpha = 0.24f)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bgHeader)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AgentAvatar(
+                    agent = agent,
+                    allAgents = allAgents,
+                    gatewayUrl = gatewayUrl,
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = agent.name.ifBlank { "RokBot" },
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = tr("打开对话", "Open chat"),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            HorizontalDivider(thickness = 0.6.dp, color = colors.border)
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp)
+                    .heightIn(min = 128.dp, max = 216.dp)
+                    .background(colors.bgPaper)
+                    .padding(12.dp),
+                verticalArrangement = if (bubbles.isEmpty()) Arrangement.Center else Arrangement.spacedBy(8.dp)
             ) {
-                when (currentPage) {
-                    SandMenuPage.ROOT -> {
-                        SandMenuRow(
-                            label = if (isUnread) tr("标为已读", "Mark Read") else tr("标为未读", "Mark Unread"),
-                            icon = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onToggleUnread(agent)
-                            }
-                        )
-                        SandMenuDivider()
-                        if (activeRequest.fromPinnedTile) {
-                            SandMenuRow(
-                                label = tr("取消置顶", "Unpin"),
-                                icon = Icons.Rounded.PushPin,
-                                enabled = !isExiting,
-                                onClick = {
-                                    haptics.menuSelect()
-                                    onTogglePin(agent)
-                                }
-                            )
-                            if (!agent.isGroup) {
-                                SandMenuDivider()
-                                SandMenuRow(
-                                    label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
-                                    icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                    tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
-                                    enabled = !isExiting,
-                                    onClick = {
-                                        haptics.menuSelect()
-                                        onToggleMainBot(agent)
-                                    }
-                                )
-                            }
-                        } else {
-                            SandMenuRow(
-                                label = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"),
-                                icon = Icons.Rounded.PushPin,
-                                enabled = !isExiting,
-                                onClick = {
-                                    haptics.menuSelect()
-                                    onTogglePin(agent)
-                                }
-                            )
-                            if (!agent.isGroup) {
-                                SandMenuDivider()
-                                SandMenuRow(
-                                    label = if (mainBot) tr("取消主 Bot", "Unset Main Bot") else tr("设为主 Bot", "Set as Main Bot"),
-                                    icon = if (mainBot) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                    tint = if (mainBot) colors.semanticAmber else colors.textPrimary,
-                                    enabled = !isExiting,
-                                    onClick = {
-                                        haptics.menuSelect()
-                                        onToggleMainBot(agent)
-                                    }
-                                )
-                            }
-                            SandMenuDivider()
-                            SandMenuRow(
-                                label = tr("移入分组", "Move to"),
-                                icon = Icons.Rounded.LowPriority,
-                                hasSubmenu = true,
-                                enabled = !isExiting,
-                                onClick = {
-                                    haptics.tick()
-                                    page = SandMenuPage.MOVE_TO
-                                }
+                if (bubbles.isEmpty()) {
+                    val fallback = remember(agent.lastMessagePreview, agent.lastEntry) {
+                        val raw = agent.lastMessagePreview ?: agent.lastEntry?.text.orEmpty()
+                        TranscriptNormalizer.stripMarkdownForPreview(raw)
+                    }
+                    if (fallback.isBlank()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tr("暂无最近消息", "No recent messages"),
+                                color = colors.textMuted,
+                                fontSize = 13.5.sp
                             )
                         }
-                        SandMenuDivider()
-                        SandMenuRow(
-                            label = tr("重命名", "Rename"),
-                            icon = Icons.Rounded.Edit,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onRename(agent)
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 264.dp)
+                                    .background(colors.assistantBubble, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                            ) {
+                                Text(
+                                    text = fallback,
+                                    color = colors.textPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = 5,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        )
-                        SandMenuDivider()
-                        SandMenuRow(
-                            label = tr("隐藏", "Hide"),
-                            icon = Icons.Rounded.VisibilityOff,
-                            tint = destructiveRed,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onHide(agent)
-                            }
-                        )
-                        SandMenuDivider()
-                        SandMenuRow(
-                            label = tr("更多", "More"),
-                            icon = Icons.Rounded.MoreHoriz,
-                            hasSubmenu = true,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.tick()
-                                page = SandMenuPage.MORE
-                            }
-                        )
-                    }
-
-                    SandMenuPage.MOVE_TO -> {
-                        SandMenuSubheader(
-                            title = tr("移入分组", "Move to"),
-                            onBack = {
-                                haptics.tick()
-                                page = SandMenuPage.ROOT
-                            }
-                        )
-                        SandMenuDivider(insetStart = 0.dp)
-                        SandMenuRow(
-                            label = tr("其他 Bot（不分组）", "All Bots (Ungrouped)"),
-                            icon = if (currentSectionId == null) Icons.Rounded.Check else Icons.Rounded.ViewAgenda,
-                            tint = if (currentSectionId == null) colors.blueAccent else colors.textPrimary,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onMoveToSection(agent, null, null)
-                            }
-                        )
-                        sections.forEach { sec ->
-                            SandMenuDivider()
-                            val selected = currentSectionId == sec.id
-                            SandMenuRow(
-                                label = sec.displayTitle.ifBlank { sec.id },
-                                icon = if (selected) Icons.Rounded.Check else Icons.Rounded.BookmarkBorder,
-                                tint = if (selected) colors.blueAccent else colors.textPrimary,
-                                enabled = !isExiting,
-                                onClick = {
-                                    haptics.menuSelect()
-                                    onMoveToSection(agent, sec.id, sec.displayTitle)
-                                }
-                            )
                         }
-                        SandMenuDivider()
-                        SandMenuRow(
-                            label = tr("新建分组并移入…", "New section…"),
-                            icon = Icons.Rounded.Add,
-                            tint = colors.blueAccent,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onCreateNewSection(agent)
-                            }
-                        )
                     }
-
-                    SandMenuPage.MORE -> {
-                        SandMenuSubheader(
-                            title = tr("更多", "More"),
-                            onBack = {
-                                haptics.tick()
-                                page = SandMenuPage.ROOT
+                } else {
+                    bubbles.forEach { bubble ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (bubble.isUser) Arrangement.End else Arrangement.Start
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 252.dp)
+                                    .background(
+                                        color = if (bubble.isUser) colors.userBubble else colors.assistantBubble,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = bubble.text,
+                                    color = if (bubble.isUser) colors.userBubbleText else colors.assistantBubbleText,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        )
-                        SandMenuDivider(insetStart = 0.dp)
-                        SandMenuRow(
-                            label = tr("复制 ID", "Copy ID"),
-                            icon = Icons.Rounded.ContentCopy,
-                            enabled = !isExiting,
-                            onClick = {
-                                haptics.menuSelect()
-                                onCopyId(agent)
-                            }
-                        )
-                        if (!mainBot) {
-                            SandMenuDivider()
-                            SandMenuRow(
-                                label = tr("删除", "Delete"),
-                                icon = Icons.Rounded.DeleteOutline,
-                                tint = destructiveRed,
-                                enabled = !isExiting,
-                                onClick = {
-                                    haptics.menuSelect()
-                                    onDelete(agent)
-                                }
-                            )
                         }
                     }
                 }

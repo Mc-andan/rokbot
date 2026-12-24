@@ -15,6 +15,7 @@ import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
 import { MUTATING_CUA_ACTIONS, type LocalPermissionStore } from './local-permissions.js';
 import { computeLegacyMachineId, LegacyHostComputerBridge } from './legacy-host-computer.js';
+import type { PluginHost } from './plugin-sdk.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1100,6 +1101,7 @@ export interface CuaHostRelayOptions {
   label?: string;
   pollIntervalMs?: number;
   permissionStore?: LocalPermissionStore;
+  pluginHost?: PluginHost;
   userDataDir?: string;
   enableLegacyBridge?: boolean;
   onUnauthorized?: (accountId: string) => void;
@@ -1121,6 +1123,7 @@ export class CuaHostRelay {
   private readonly label: string;
   private readonly basePollMs: number;
   private readonly permissionStore?: LocalPermissionStore;
+  private readonly pluginHost?: PluginHost;
   private readonly userDataDir?: string;
   private readonly enableLegacyBridge: boolean;
   private readonly onUnauthorized?: (accountId: string) => void;
@@ -1145,6 +1148,7 @@ export class CuaHostRelay {
     this.label = options.label ?? os.hostname() ?? 'RokBot Desktop';
     this.basePollMs = Math.max(400, options.pollIntervalMs ?? 1200);
     this.permissionStore = options.permissionStore;
+    this.pluginHost = options.pluginHost;
     this.userDataDir = options.userDataDir;
     this.enableLegacyBridge = options.enableLegacyBridge !== false;
     this.onUnauthorized = options.onUnauthorized;
@@ -1190,6 +1194,7 @@ export class CuaHostRelay {
       driver: this.driver,
       hostBridge: this.hostBridge,
       permissionStore: this.permissionStore,
+      pluginHost: this.pluginHost,
       userDataDir: this.userDataDir,
       label: this.label,
       platform: this.driver.getPlatform(),

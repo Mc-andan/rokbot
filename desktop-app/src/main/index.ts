@@ -1155,6 +1155,7 @@ async function main(): Promise<void> {
     store: credentialStore,
     machineId: clientDeviceId,
     permissionStore: localPermissions,
+    pluginHost,
     userDataDir,
     onUnauthorized: (accountId) => {
       latestHostStreamOpen = false;

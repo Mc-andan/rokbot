@@ -9,6 +9,7 @@ import type { DesktopPlatform } from '../shared/desktop-bridge.js';
 import { CUA_PLUGIN_ID, CUA_TOOL_NAMES, type CuaDriver } from './cua-driver.js';
 import type { HostBridge } from './host-bridge.js';
 import { isSensitivePath } from './local-exec.js';
+import { PluginHost, type InstallPluginBundleInput } from './plugin-sdk.js';
 import {
   LocalToolDeniedError,
   MUTATING_CUA_ACTIONS,
@@ -426,11 +427,14 @@ export function buildLegacyFallbackComputerTools(): LegacyToolSchema[] {
   ];
 }
 
-export async function buildLegacyPluginDescriptors(driver: CuaDriver): Promise<Array<Record<string, unknown>>> {
+export async function buildLegacyPluginDescriptors(
+  driver: CuaDriver,
+  pluginHost?: PluginHost,
+): Promise<Array<Record<string, unknown>>> {
   const status = await driver.getStatus();
   const needsPermission =
     status.permissions.accessibility === 'denied' || status.permissions.screenRecording === 'denied';
-  return [
+  const base: Array<Record<string, unknown>> = [
     {
       id: CUA_PLUGIN_ID,
       name: 'Cua Driver',
@@ -459,6 +463,12 @@ export async function buildLegacyPluginDescriptors(driver: CuaDriver): Promise<A
       ],
     },
   ];
+  const installed = pluginHost?.listInstalled() ?? [];
+  for (const item of installed) {
+    if (item.id === CUA_PLUGIN_ID) continue;
+    base.push(item);
+  }
+  return base;
 }
 
 function normalizeLegacyCuaArgs(rawArgs: Record<string, unknown>): Record<string, unknown> {
@@ -963,6 +973,7 @@ export interface LegacyHostComputerBridgeOptions {
   driver: CuaDriver;
   hostBridge: HostBridge;
   permissionStore?: LocalPermissionStore;
+  pluginHost?: PluginHost;
   userDataDir?: string;
   localRoot?: string;
   label?: string;
@@ -979,6 +990,8 @@ export class LegacyHostComputerBridge {
   private readonly driver: CuaDriver;
   private readonly hostBridge: HostBridge;
   private readonly permissionStore?: LocalPermissionStore;
+  private readonly pluginHost?: PluginHost;
+  private pluginsInitialized = false;
   private readonly userDataDir?: string;
   private readonly localRoot: string;
   private readonly terminalsFolder: string;
@@ -1009,6 +1022,9 @@ export class LegacyHostComputerBridge {
     this.hostBridge = options.hostBridge;
     this.permissionStore = options.permissionStore;
     this.userDataDir = options.userDataDir;
+    this.pluginHost =
+      options.pluginHost ??
+      (options.userDataDir ? new PluginHost(path.join(options.userDataDir, 'plugins')) : undefined);
     this.platform = options.platform ?? options.driver.getPlatform();
     const baseExecDir = options.userDataDir
       ? path.join(options.userDataDir, 'local-exec')
@@ -1145,9 +1161,16 @@ export class LegacyHostComputerBridge {
 
   /* ======================== Channel A: Desktop Capabilities ======================== */
 
+  private async ensurePluginsLoaded(): Promise<void> {
+    if (!this.pluginHost || this.pluginsInitialized) return;
+    this.pluginsInitialized = true;
+    await this.pluginHost.reload().catch(() => undefined);
+  }
+
   private async sendCapabilitiesHello(providerId: string, ctx: SseSessionContext): Promise<void> {
+    await this.ensurePluginsLoaded();
     const fullTools = buildLegacyToolCatalog();
-    const plugins = await buildLegacyPluginDescriptors(this.driver);
+    const plugins = await buildLegacyPluginDescriptors(this.driver, this.pluginHost);
     const stripHints = (tools: LegacyToolSchema[]) =>
       tools.map(({ hints: _hints, ...rest }) => rest);
 
@@ -1342,9 +1365,50 @@ export class LegacyHostComputerBridge {
         : {};
 
     if (pluginId === '__host__') {
-      if (command === 'list' || command === 'status' || command === 'reload') {
-        const plugins = await buildLegacyPluginDescriptors(this.driver);
+      if (command === 'list' || command === 'status') {
+        await this.ensurePluginsLoaded();
+        const plugins = await buildLegacyPluginDescriptors(this.driver, this.pluginHost);
         return { plugins };
+      }
+      if (command === 'reload') {
+        if (this.pluginHost) {
+          this.pluginsInitialized = true;
+          await this.pluginHost.reload();
+        }
+        const plugins = await buildLegacyPluginDescriptors(this.driver, this.pluginHost);
+        return { plugins };
+      }
+      if (command === 'plugin.install') {
+        if (!this.pluginHost) throw new Error('PluginHost unavailable');
+        const res = await this.pluginHost.installBundle(args as unknown as InstallPluginBundleInput);
+        this.pluginsInitialized = true;
+        await this.refreshCatalog().catch(() => undefined);
+        return res;
+      }
+      if (command === 'plugin.uninstall') {
+        if (!this.pluginHost) throw new Error('PluginHost unavailable');
+        const res = await this.pluginHost.uninstallPlugin(String(args.pluginId ?? args.id ?? ''));
+        this.pluginsInitialized = true;
+        await this.refreshCatalog().catch(() => undefined);
+        return res;
+      }
+      if (command === 'plugin.toggle') {
+        if (!this.pluginHost) throw new Error('PluginHost unavailable');
+        const res = await this.pluginHost.togglePlugin(
+          String(args.pluginId ?? args.id ?? ''),
+          Boolean(args.enabled),
+        );
+        this.pluginsInitialized = true;
+        await this.refreshCatalog().catch(() => undefined);
+        return res;
+      }
+      if (command === 'plugin.uiAsset' || command === 'ui.asset') {
+        if (!this.pluginHost) throw new Error('PluginHost unavailable');
+        await this.ensurePluginsLoaded();
+        return await this.pluginHost.readUiAsset(
+          String(args.pluginId ?? args.id ?? ''),
+          typeof args.path === 'string' ? args.path : undefined,
+        );
       }
       throw new Error(`Unsupported __host__ plugin command: ${command}`);
     }
@@ -1379,6 +1443,34 @@ export class LegacyHostComputerBridge {
         throw new Error(`Unsupported cua-driver action: ${actionId}`);
       }
       throw new Error(`Unsupported cua-driver command: ${command}`);
+    }
+
+    if (this.pluginHost) {
+      await this.ensurePluginsLoaded();
+      if (command === 'action') {
+        return await this.pluginHost.runAction(
+          pluginId,
+          String(args.actionId ?? args.action ?? ''),
+          args.payload ?? args,
+        );
+      }
+      if (command === 'tool' || command === 'callTool') {
+        return await this.pluginHost.callTool(
+          pluginId,
+          String(args.tool ?? args.name ?? ''),
+          args.input ?? args.args ?? {},
+        );
+      }
+      if (command === 'ui.asset') {
+        return await this.pluginHost.readUiAsset(
+          pluginId,
+          typeof args.path === 'string' ? args.path : undefined,
+        );
+      }
+      if (command === 'status' || command === 'getStatus') {
+        const found = this.pluginHost.listInstalled().find((p) => p.id === pluginId);
+        if (found) return found;
+      }
     }
 
     throw new Error(`Unknown plugin: ${pluginId}`);

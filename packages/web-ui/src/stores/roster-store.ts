@@ -8,6 +8,14 @@ import { useUiStore } from './ui-store';
 export type RosterGroupKey = 'pending' | 'running' | 'unread' | 'read';
 export type ListArrangement = 'lastMessage' | 'official';
 
+type BeforeSelectAgentHook = (agentId: string, agent: AgentSummary | undefined) => void;
+// Use hoisted `var` without an initializer so circular ESM imports calling registerBeforeSelectAgentHook never hit TDZ or get clobbered.
+// eslint-disable-next-line no-var
+var beforeSelectAgentHook: BeforeSelectAgentHook | null | undefined;
+export function registerBeforeSelectAgentHook(hook: BeforeSelectAgentHook | null): void {
+  beforeSelectAgentHook = hook;
+}
+
 export const LIST_ARRANGEMENT_STORAGE_KEY = 'rokbot.listArrangement';
 
 function tryGetSessionCache() {
@@ -556,6 +564,10 @@ export const useRosterStore = create<RosterState>((set, get) => ({
 
   selectAgent: (id) => {
     const targetBefore = id ? get().agents.find((a) => a.id === id) : undefined;
+    if (id) {
+      // Synchronously prime transcript/draft cache before React paints Frame 0 of the selected Bot.
+      beforeSelectAgentHook?.(id, targetBefore);
+    }
     const targetWasUnread = Boolean(
       targetBefore &&
         (targetBefore.hasUnread ||

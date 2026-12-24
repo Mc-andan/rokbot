@@ -165,6 +165,14 @@ describe('AGY Remote auto-discovery, embedded proxy, Tailcat forwarder & WS tunn
     const tokB = host.auth.login({ username: 'bob', password: 'password-bob-1', deviceName: 'MacB', platform: 'desktop' }, 'http://127.0.0.1').token;
     expect(userA.id).not.toBe(userB.id);
 
+    // Install agy-remote plugin (strict opt-in; no auto-seeding)
+    const installRes = await fetch(`${host.url}/local/plugins/marketplace/install`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'agy-remote' }),
+    });
+    expect(installRes.status).toBe(200);
+
     // Simulated desktop WS tunnel client for userA
     const wsUrl = `${host.url.replace(/^http:/, 'ws:')}/local/plugins/agy-remote/tunnel?machineId=mbp-alice`;
     const deskWs = new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${tokA}` } });

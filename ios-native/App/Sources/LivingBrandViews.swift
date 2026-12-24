@@ -460,10 +460,11 @@ struct RokBotLivingAvatar: View {
         }
         .frame(width: size, height: size)
         .overlay {
-            if style == .orb && size >= 28 {
+            if style == .orb && size >= 16 {
                 OrbFlowingParticlesOverlay(
                     size: size,
                     highlight: paletteColors.highlight,
+                    seedPhase: seedPhase,
                     isActive: state != .idle && state != .finished && state != .failed,
                     reduceMotion: reduceMotion
                 )
@@ -955,12 +956,19 @@ private struct PrecomputedAvatarColors {
         self.base = base
         let top = Self.mix(base, with: .white, amount: 0.22)
         let bot = Self.mix(base, with: Color(rokHex: "#0A0F1C"), amount: 0.28)
-        let highlight = Self.mix(base, with: .white, amount: 0.56)
+        let baseUIColor = UIColor(base)
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        baseUIColor.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        let lum = br * 0.299 + bg * 0.587 + bb * 0.114
+        let chroma = max(br, bg, bb) - min(br, bg, bb)
+        let highlight = (lum < 0.19 && chroma < 0.11)
+            ? Color(rokHex: "#38BDF8")
+            : Self.mix(base, with: .white, amount: 0.56)
         self.top = top
         self.bot = bot
         self.highlight = highlight
         self.topUI = UIColor(top)
-        self.baseUI = UIColor(base)
+        self.baseUI = baseUIColor
         self.botUI = UIColor(bot)
         self.highlightUI = UIColor(highlight)
     }
@@ -1154,58 +1162,33 @@ private enum IdleAvatarRasterCache {
 private struct OrbFlowingParticlesOverlay: View {
     let size: CGFloat
     let highlight: Color
+    let seedPhase: Double
     let isActive: Bool
     let reduceMotion: Bool
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var orbiting = false
-
-    private func particleDot(coreSize: CGFloat, haloSize: CGFloat, haloColor: Color, haloOpacity: Double, coreOpacity: Double) -> some View {
-        ZStack {
-            Circle()
-                .fill(haloColor.opacity(haloOpacity * 0.34))
-                .frame(width: haloSize, height: haloSize)
-            Circle()
-                .fill(Color.white.opacity(coreOpacity))
-                .frame(width: coreSize, height: coreSize)
-        }
-    }
 
     var body: some View {
-        let r1 = size * 0.39
         let canAnimate = !reduceMotion && scenePhase == .active
-        let dotSize = max(3.0, size * 0.068)
-        ZStack {
-            Circle()
-                .fill(highlight)
-                .overlay(Circle().stroke(Color.black.opacity(0.10), lineWidth: 0.5))
-                .frame(width: dotSize, height: dotSize)
-                .offset(y: -r1)
-                .rotationEffect(.degrees(orbiting ? 360 : 0))
-                .animation(
-                    canAnimate ? .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false) : nil,
-                    value: orbiting
-                )
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !canAnimate)) { timeline in
+            Canvas { ctx, canvasSize in
+                let s = min(canvasSize.width, canvasSize.height)
+                let sc = s / 100.0
+                let t = canAnimate ? timeline.date.timeIntervalSinceReferenceDate : 0.0
+                let speed = isActive ? 2.8 : 1.1
+                let satA = t * speed + seedPhase - 0.8
+                let satDist = 44.0 * sc
+                let satR = max(1.6, 4.6 * sc)
+                let px = canvasSize.width * 0.5 + CGFloat(cos(satA)) * satDist
+                let py = canvasSize.height * 0.5 + CGFloat(sin(satA)) * satDist * 0.88
+                let dotRect = CGRect(x: px - satR, y: py - satR, width: satR * 2, height: satR * 2)
+                let dotPath = Path(ellipseIn: dotRect)
+                ctx.fill(dotPath, with: .color(highlight))
+                ctx.stroke(dotPath, with: .color(Color(rokHex: "#0F172A").opacity(0.14)), lineWidth: max(0.5, 0.7 * sc))
+            }
         }
         .frame(width: size, height: size)
         .allowsHitTesting(false)
-        .onAppear {
-            if canAnimate && !orbiting {
-                orbiting = true
-            }
-        }
-        .onChange(of: scenePhase) { _, next in
-            if next == .active && !reduceMotion {
-                orbiting = false
-                DispatchQueue.main.async {
-                    if scenePhase == .active && !reduceMotion {
-                        orbiting = true
-                    }
-                }
-            } else {
-                orbiting = false
-            }
-        }
     }
 }
 

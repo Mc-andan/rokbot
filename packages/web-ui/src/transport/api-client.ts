@@ -307,6 +307,7 @@ export interface PluginWorkbenchTabItem {
   renderMode: 'native-component' | 'iframe' | 'ports-grid';
   componentId?: string;
   uiPath?: string;
+  entryUrl?: string;
   keepAlive?: boolean;
   order?: number;
 }

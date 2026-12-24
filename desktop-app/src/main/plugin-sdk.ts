@@ -201,19 +201,99 @@ export function validatePluginManifest(raw: unknown): PluginManifestV1 {
   };
 }
 
+const MAX_BUNDLE_FILES = 40;
+const MAX_BUNDLE_BYTES = 2 * 1024 * 1024;
+const STATE_FILE_NAME = '.state.json';
+
+function guessMimeType(relPath: string): string {
+  const ext = path.posix.extname(relPath).toLowerCase();
+  switch (ext) {
+    case '.html':
+    case '.htm':
+      return 'text/html; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'application/javascript; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.json':
+      return 'application/json; charset=utf-8';
+    case '.svg':
+      return 'image/svg+xml';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.woff2':
+      return 'font/woff2';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+export interface PluginBundleFileInput {
+  path: string;
+  content: string;
+  encoding?: 'utf8' | 'base64';
+}
+
+export interface InstallPluginBundleInput {
+  pluginId?: string;
+  manifest: unknown;
+  files?: PluginBundleFileInput[] | Record<string, string | { content: string; encoding?: 'utf8' | 'base64' }>;
+}
+
 /**
  * Discovers, loads and manages RokBot v1 desktop plugins from `<profileDir>/plugins`.
  */
 export class PluginHost {
   private readonly pluginsDir: string;
+  private readonly statePath: string;
   private readonly loaded = new Map<string, LoadedPluginRecord>();
+  private readonly installedManifests = new Map<string, PluginManifestV1>();
+  private readonly disabledIds = new Set<string>();
+  private stateLoaded = false;
 
   constructor(pluginsDir: string) {
     this.pluginsDir = pluginsDir;
+    this.statePath = path.join(pluginsDir, STATE_FILE_NAME);
+  }
+
+  private async loadState(): Promise<void> {
+    this.disabledIds.clear();
+    try {
+      const raw = await fs.readFile(this.statePath, 'utf8');
+      const parsed = JSON.parse(raw) as { disabledIds?: unknown };
+      if (Array.isArray(parsed?.disabledIds)) {
+        for (const id of parsed.disabledIds) {
+          const clean = normalizePluginId(id);
+          if (clean) this.disabledIds.add(clean);
+        }
+      }
+    } catch {
+      // ignore missing/corrupt state file
+    }
+    this.stateLoaded = true;
+  }
+
+  private async saveState(): Promise<void> {
+    await fs.mkdir(this.pluginsDir, { recursive: true });
+    const payload = JSON.stringify({ disabledIds: Array.from(this.disabledIds).sort() }, null, 2);
+    await fs.writeFile(this.statePath, payload, 'utf8');
+    this.stateLoaded = true;
   }
 
   async reload(): Promise<LoadedPluginRecord[]> {
     await this.closeAll();
+    this.installedManifests.clear();
+    if (!this.stateLoaded) {
+      await this.loadState();
+    }
     let entries: import('node:fs').Dirent[];
     try {
       entries = await fs.readdir(this.pluginsDir, { withFileTypes: true });
@@ -230,6 +310,11 @@ export class PluginHost {
         const manifest = validatePluginManifest(JSON.parse(raw));
         if (manifest.id !== entry.name) continue;
         if (!manifest.platforms.includes(process.platform)) continue;
+
+        this.installedManifests.set(manifest.id, manifest);
+        if (this.disabledIds.has(manifest.id)) {
+          continue;
+        }
 
         const realDir = await fs.realpath(dir);
         const realEntry = await fs.realpath(path.join(dir, manifest.entry));
@@ -316,6 +401,187 @@ export class PluginHost {
     }
 
     return Array.from(this.loaded.values());
+  }
+
+  listInstalled(): Array<Record<string, unknown>> {
+    const out: Array<Record<string, unknown>> = [];
+    for (const [id, manifest] of this.installedManifests.entries()) {
+      const enabled = !this.disabledIds.has(id);
+      const rec = this.loaded.get(id);
+      out.push({
+        id,
+        version: manifest.version,
+        name: manifest.name,
+        description: manifest.description,
+        category: manifest.category,
+        author: manifest.author,
+        icon: manifest.icon,
+        slot: manifest.slot,
+        enabled,
+        available: true,
+        running: Boolean(rec),
+        hasUi: Boolean(manifest.ui?.entry),
+        ...(manifest.ui ? { ui: manifest.ui } : {}),
+        status: {
+          ready: enabled && Boolean(rec),
+          enabled,
+          toolCount: rec?.tools.length ?? 0,
+        },
+        tools:
+          rec?.tools.map((t) => ({
+            name: t.name,
+            namespacedName: t.namespacedName,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          })) ?? [],
+        actions: manifest.actions ?? [],
+      });
+    }
+    return out;
+  }
+
+  async installBundle(input: InstallPluginBundleInput): Promise<{ ok: true; id: string; plugin: Record<string, unknown> }> {
+    const manifest = validatePluginManifest(input?.manifest);
+    if (input.pluginId && normalizePluginId(input.pluginId) !== manifest.id) {
+      throw new Error(`Bundle pluginId mismatch: ${input.pluginId} !== ${manifest.id}`);
+    }
+
+    const normalizedFiles: Array<{ relPath: string; buf: Buffer }> = [];
+    let totalBytes = 0;
+
+    const pushFile = (rawPath: string, content: string, encoding: 'utf8' | 'base64' = 'utf8') => {
+      if (normalizedFiles.length >= MAX_BUNDLE_FILES) {
+        throw new Error(`Plugin bundle exceeds max file count (${MAX_BUNDLE_FILES})`);
+      }
+      const relPath = normalizeRelativeAssetPath(rawPath);
+      const buf = Buffer.from(content, encoding === 'base64' ? 'base64' : 'utf8');
+      totalBytes += buf.byteLength;
+      if (totalBytes > MAX_BUNDLE_BYTES) {
+        throw new Error(`Plugin bundle exceeds max size (${MAX_BUNDLE_BYTES} bytes)`);
+      }
+      normalizedFiles.push({ relPath, buf });
+    };
+
+    const rawFiles = input.files;
+    if (Array.isArray(rawFiles)) {
+      for (const f of rawFiles) {
+        if (!f || typeof f !== 'object') throw new Error('Invalid bundle file entry');
+        pushFile(f.path, String(f.content ?? ''), f.encoding === 'base64' ? 'base64' : 'utf8');
+      }
+    } else if (rawFiles && typeof rawFiles === 'object') {
+      for (const [p, v] of Object.entries(rawFiles)) {
+        if (typeof v === 'string') {
+          pushFile(p, v, 'utf8');
+        } else if (v && typeof v === 'object') {
+          pushFile(p, String(v.content ?? ''), v.encoding === 'base64' ? 'base64' : 'utf8');
+        } else {
+          throw new Error(`Invalid bundle content for ${p}`);
+        }
+      }
+    }
+
+    const manifestJson = Buffer.from(JSON.stringify(manifest, null, 2), 'utf8');
+    const existingIdx = normalizedFiles.findIndex((f) => f.relPath === 'rokbot-plugin.json');
+    if (existingIdx >= 0) {
+      normalizedFiles[existingIdx] = { relPath: 'rokbot-plugin.json', buf: manifestJson };
+    } else {
+      totalBytes += manifestJson.byteLength;
+      if (totalBytes > MAX_BUNDLE_BYTES) {
+        throw new Error(`Plugin bundle exceeds max size (${MAX_BUNDLE_BYTES} bytes)`);
+      }
+      normalizedFiles.push({ relPath: 'rokbot-plugin.json', buf: manifestJson });
+    }
+
+    if (!normalizedFiles.some((f) => f.relPath === manifest.entry)) {
+      throw new Error(`Plugin bundle is missing entry file: ${manifest.entry}`);
+    }
+
+    await fs.mkdir(this.pluginsDir, { recursive: true });
+    const targetDir = path.join(this.pluginsDir, manifest.id);
+    const stagingDir = path.join(this.pluginsDir, `.tmp-${manifest.id}-${Date.now()}`);
+    await fs.mkdir(stagingDir, { recursive: true });
+    try {
+      for (const f of normalizedFiles) {
+        const dest = path.join(stagingDir, f.relPath);
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.writeFile(dest, f.buf);
+      }
+      await fs.rm(targetDir, { recursive: true, force: true });
+      await fs.rename(stagingDir, targetDir);
+    } catch (err) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+
+    if (!this.stateLoaded) await this.loadState();
+    this.disabledIds.delete(manifest.id);
+    await this.saveState();
+    await this.reload();
+
+    const plugin = this.listInstalled().find((p) => p.id === manifest.id) ?? {
+      id: manifest.id,
+      version: manifest.version,
+      name: manifest.name,
+      enabled: true,
+    };
+    return { ok: true, id: manifest.id, plugin };
+  }
+
+  async uninstallPlugin(rawPluginId: string): Promise<{ ok: true; id: string }> {
+    const id = normalizePluginId(rawPluginId);
+    if (!id) throw new Error(`Invalid plugin id: ${rawPluginId}`);
+    if (!this.stateLoaded) await this.loadState();
+    this.disabledIds.delete(id);
+    await this.saveState();
+    await fs.rm(path.join(this.pluginsDir, id), { recursive: true, force: true });
+    await this.reload();
+    return { ok: true, id };
+  }
+
+  async togglePlugin(rawPluginId: string, enabled: boolean): Promise<{ ok: true; id: string; enabled: boolean }> {
+    const id = normalizePluginId(rawPluginId);
+    if (!id) throw new Error(`Invalid plugin id: ${rawPluginId}`);
+    if (!this.stateLoaded) await this.loadState();
+    if (!this.installedManifests.has(id)) {
+      const exists = await fs
+        .stat(path.join(this.pluginsDir, id, 'rokbot-plugin.json'))
+        .then(() => true)
+        .catch(() => false);
+      if (!exists) throw new Error(`Plugin not installed: ${id}`);
+    }
+    if (enabled) {
+      this.disabledIds.delete(id);
+    } else {
+      this.disabledIds.add(id);
+    }
+    await this.saveState();
+    await this.reload();
+    return { ok: true, id, enabled };
+  }
+
+  async readUiAsset(
+    rawPluginId: string,
+    rawRelPath?: string,
+  ): Promise<{ ok: true; contentType: string; dataBase64: string; size: number }> {
+    const id = normalizePluginId(rawPluginId);
+    if (!id) throw new Error(`Invalid plugin id: ${rawPluginId}`);
+    const manifest = this.installedManifests.get(id);
+    const defaultEntry = manifest?.ui?.entry || 'ui/index.html';
+    const relPath = normalizeRelativeAssetPath(rawRelPath && rawRelPath.trim() ? rawRelPath : defaultEntry);
+    const pluginDir = path.join(this.pluginsDir, id);
+    const realDir = await fs.realpath(pluginDir);
+    const realFile = await fs.realpath(path.join(realDir, relPath));
+    const rel = path.relative(realDir, realFile);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`UI asset escapes plugin directory: ${relPath}`);
+    }
+    const buf = await fs.readFile(realFile);
+    return {
+      ok: true,
+      contentType: guessMimeType(relPath),
+      dataBase64: buf.toString('base64'),
+      size: buf.byteLength,
+    };
   }
 
   listPublic(): Array<{

@@ -212,12 +212,54 @@ export const WorkspacePage: React.FC = () => {
 
   // Initial load + SSE realtime sync (idempotent instant hydration -> silent background refresh)
   useEffect(() => {
+    let cancelled = false;
+    let prewarmTimer: number | null = null;
     if (useRosterStore.getState().agents.length === 0) {
       hydrateFromCache();
     }
     useChatStore.getState().hydrateFromCache(useRosterStore.getState().selectedAgentId);
     useOutboxStore.getState().hydrate();
-    void Promise.all([refreshHostContext(), loadAgents()]);
+    void Promise.all([refreshHostContext(), loadAgents()]).then(() => {
+      if (cancelled) return;
+      prewarmTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const roster = useRosterStore.getState();
+        const chat = useChatStore.getState();
+        const pinnedSet = new Set(useSessionStore.getState().hostSettings.pinnedAgentIds ?? []);
+        const currentSelectedId = roster.selectedAgentId;
+        const candidates = roster.agents.filter(
+          (a) =>
+            !a.isHiddenFromSidebar &&
+            a.id !== currentSelectedId &&
+            !(chat.entriesByAgent[a.id] && chat.entriesByAgent[a.id]!.length > 0),
+        );
+        const priorityOf = (a: (typeof candidates)[number]) => {
+          if (a.hasUnread || (a.unreadCount ?? 0) > 0) return 0;
+          if (pinnedSet.has(a.id)) return 1;
+          return 2;
+        };
+        const ordered = [...candidates]
+          .sort((a, b) => {
+            const pDiff = priorityOf(a) - priorityOf(b);
+            if (pDiff !== 0) return pDiff;
+            const aTs = a.lastMessageAt ?? a.lastActivityAt ?? a.updatedAtMs ?? a.updatedAt ?? 0;
+            const bTs = b.lastMessageAt ?? b.lastActivityAt ?? b.updatedAtMs ?? b.updatedAt ?? 0;
+            return bTs - aTs;
+          })
+          .slice(0, 6);
+        let cursor = 0;
+        const worker = async () => {
+          while (!cancelled && cursor < ordered.length) {
+            const next = ordered[cursor++];
+            if (next) {
+              await useChatStore.getState().prefetchChat(next.id);
+            }
+          }
+        };
+        void worker();
+        void worker();
+      }, 600);
+    });
     const unsubSse = startRealtimeSync();
 
     const onVisibility = () => {
@@ -228,6 +270,10 @@ export const WorkspacePage: React.FC = () => {
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      cancelled = true;
+      if (prewarmTimer !== null) {
+        window.clearTimeout(prewarmTimer);
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       unsubSse();
       stopRealtimeSync();

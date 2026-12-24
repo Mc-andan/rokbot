@@ -150,13 +150,13 @@ fun RokBotLivingAvatar(
     val isDark = colors.isDark
     val effectiveState = livingState ?: if (isActive) BotLivingState.WORKING else BotLivingState.IDLE
     val activeFlag = effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.DROWSY
-    val shouldRunLoop = !reducedMotion && (effectiveState != BotLivingState.IDLE || idleAnimated || (style == BotAvatarStyle.orb && size >= 20.dp))
+    val shouldRunLoop = !reducedMotion && (effectiveState != BotLivingState.IDLE || idleAnimated || (style == BotAvatarStyle.orb && size >= 16.dp))
 
     val cycleMs = when (effectiveState) {
-        BotLivingState.IDLE -> 7200
-        BotLivingState.DROWSY -> 5400
+        BotLivingState.IDLE -> 5700
+        BotLivingState.DROWSY -> 7200
         BotLivingState.FINISHED -> 3600
-        else -> 2200
+        else -> 2240
     }
 
     val progressState: State<Float>? = if (shouldRunLoop) {
@@ -370,7 +370,13 @@ private data class AvatarShaderPalette(
 private fun buildAvatarPalette(base: Color, isDark: Boolean): AvatarShaderPalette {
     val top = lerp(base, Color.White, if (isDark) 0.22f else 0.18f)
     val bot = lerp(base, Color(0xFF0A0F1C), 0.12f)
-    val accent = lerp(base, Color.White, 0.56f)
+    val lum = base.red * 0.299f + base.green * 0.587f + base.blue * 0.114f
+    val chroma = maxOf(base.red, base.green, base.blue) - minOf(base.red, base.green, base.blue)
+    val accent = if (lum < 0.19f && chroma < 0.11f) {
+        Color(0xFF38BDF8)
+    } else {
+        lerp(base, Color.White, 0.56f)
+    }
     return AvatarShaderPalette(top = top, mid = base, bot = bot, accent = accent)
 }
 
@@ -641,7 +647,11 @@ private fun DrawScope.drawOrbStyle(
     val path = cachedPath ?: buildShapePath(shapeKey, s)
 
     val (sx, sy, tilt) = when (livingState) {
-        BotLivingState.IDLE -> Triple(1f, 1f, 0f)
+        BotLivingState.IDLE -> Triple(
+            (1.0 + 0.036 * sin(t * 2.0)).toFloat(),
+            (1.0 + 0.036 * cos(t * 2.0)).toFloat(),
+            (sin(t * 2.0) * 1.6).toFloat()
+        )
         BotLivingState.STREAMING -> Triple(
             1f,
             1f,
@@ -654,9 +664,9 @@ private fun DrawScope.drawOrbStyle(
             0f
         )
         else -> Triple(
-            (1.0 + 0.018 * sin(t * 2.0)).toFloat(),
-            (1.0 + 0.018 * cos(t * 2.0)).toFloat(),
-            (sin(t * 1.4) * 0.8).toFloat()
+            (1.0 + 0.050 * sin(t)).toFloat(),
+            (1.0 + 0.050 * cos(t)).toFloat(),
+            (sin(t) * 2.0).toFloat()
         )
     }
 
@@ -678,22 +688,23 @@ private fun DrawScope.drawOrbStyle(
         )
     }
 
-    // Single clean orbiting dot safely inside 0..s box (no large blurred glare halo)
-    if (s >= 18f * density) {
+    // Original RokBot elliptical orbiting satellite dot (no blurred glare halo)
+    if (s >= 16f * density) {
         val cx = s * 0.5f
         val cy = s * 0.5f
-        val angleRad = t - PI / 2.0
-        val orbitR = 0.39f * s
-        val px = cx + cos(angleRad).toFloat() * orbitR
-        val py = cy + sin(angleRad).toFloat() * orbitR
-        val dotR = 0.034f * s
+        val angleRad = t - 0.8
+        val orbitRx = 0.44f * s
+        val orbitRy = 0.44f * 0.88f * s
+        val px = cx + cos(angleRad).toFloat() * orbitRx
+        val py = cy + sin(angleRad).toFloat() * orbitRy
+        val dotR = 0.046f * s
         drawCircle(
             color = pal.accent,
             radius = dotR,
             center = Offset(px, py)
         )
         drawCircle(
-            color = Color.Black.copy(alpha = 0.10f),
+            color = Color(0x240F172A),
             radius = dotR,
             center = Offset(px, py),
             style = Stroke(width = 0.6f * u)

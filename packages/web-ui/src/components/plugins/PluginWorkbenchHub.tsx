@@ -14,6 +14,7 @@ import { CodingWorkbenchView } from '@/components/coding-workbench';
 import { bi, type Lang } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
+import { isMacDesktopFrameless, isWindowsDesktopOverlay } from '@/transport/desktop-bridge';
 import {
   api,
   type AgyLanPortItem,
@@ -29,37 +30,43 @@ function tI18n(text: I18nText | string | undefined, lang: Lang): string {
   return bi(text.zh || text.en, text.en || text.zh, lang);
 }
 
-const DEFAULT_FALLBACK_TABS: PluginWorkbenchTabItem[] = [
-  {
-    id: 'agy-remote',
-    pluginId: 'agy-remote',
-    title: { zh: 'Antigravity 远程', en: 'Antigravity Remote' },
-    icon: 'monitor',
-    renderMode: 'iframe',
-    uiPath: '/plugins/agy-remote/',
-    keepAlive: true,
-    order: 10,
+function getTabBasePath(tab: PluginWorkbenchTabItem): string {
+  return tab.uiPath || tab.entryUrl || `/plugins/${encodeURIComponent(tab.pluginId)}/`;
+}
+
+function isUnavailableWorkbenchError(err: unknown): boolean {
+  const anyErr = err as { status?: number; statusCode?: number; message?: string } | null;
+  const status = anyErr?.status ?? anyErr?.statusCode;
+  if (status === 403 || status === 404 || status === 503) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /页面不存在|not found|not enabled|disabled|插件不存在|not installed|\b(403|404|503)\b/i.test(msg);
+}
+
+function mergeWorkbenchUiUrl(
+  baseUrl: string,
+  opts: {
+    pluginId: string;
+    conversationId?: string;
+    theme: 'light' | 'dark';
+    lang: 'en' | 'zh';
+    machineId?: string;
+    ticket?: string;
   },
-  {
-    id: 'coding-workbench',
-    pluginId: 'coding-workbench',
-    title: { zh: 'Codex / Claude 工作台', en: 'Coding Workbench' },
-    icon: 'terminal',
-    renderMode: 'native-component',
-    componentId: 'coding-workbench',
-    keepAlive: true,
-    order: 20,
-  },
-  {
-    id: 'agy-lan-ports',
-    pluginId: 'agy-remote',
-    title: { zh: '本地端口预览', en: 'Local Port Preview' },
-    icon: 'globe',
-    renderMode: 'ports-grid',
-    keepAlive: true,
-    order: 30,
-  },
-];
+): string {
+  const [withoutHash = '', hash = ''] = baseUrl.split('#');
+  const qIndex = withoutHash.indexOf('?');
+  let pathname = qIndex >= 0 ? withoutHash.slice(0, qIndex) : withoutHash;
+  const params = new URLSearchParams(qIndex >= 0 ? withoutHash.slice(qIndex + 1) : '');
+  if (opts.pluginId === 'agy-remote' && opts.conversationId && !/\/c\//.test(pathname)) {
+    pathname = `${pathname.replace(/\/+$/, '')}/c/${encodeURIComponent(opts.conversationId)}`;
+  }
+  params.set('theme', opts.theme);
+  params.set('lang', opts.lang);
+  if (opts.machineId) params.set('machine', opts.machineId);
+  if (opts.ticket) params.set('ticket', opts.ticket);
+  const qs = params.toString();
+  return `${pathname}${qs ? `?${qs}` : ''}${hash ? `#${hash}` : ''}`;
+}
 
 function renderTabIcon(icon?: string): React.ReactNode {
   switch (icon) {
@@ -91,37 +98,55 @@ const WorkbenchIframePane: React.FC<IframeTabPaneProps> = ({
   lang,
   reloadNonce,
 }) => {
+  const openConnectors = useUiStore((s) => s.openConnectors);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [resolvedUrl, setResolvedUrl] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  const effectiveTheme = appearance === 'dark' ? 'dark' : 'light';
-  const themeRef = useRef(effectiveTheme);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const effectiveTheme: 'light' | 'dark' = appearance === 'dark' ? 'dark' : 'light';
+  const themeRef = useRef<'light' | 'dark'>(effectiveTheme);
   const langRef = useRef(lang);
   themeRef.current = effectiveTheme;
   langRef.current = lang;
 
   const loadUrl = useCallback(async () => {
     setLoading(true);
-    const basePath = tab.uiPath || `/plugins/${encodeURIComponent(tab.pluginId)}/`;
-    const subPath =
-      tab.pluginId === 'agy-remote' && conversationId
-        ? `${basePath.replace(/\/+$/, '')}/c/${encodeURIComponent(conversationId)}`
-        : basePath;
-    const params = new URLSearchParams();
-    params.set('theme', themeRef.current);
-    params.set('lang', langRef.current === 'en' ? 'en' : 'zh');
-    if (machineId) params.set('machine', machineId);
-
+    setErrorMsg(null);
+    const basePath = getTabBasePath(tab);
     try {
       const ticketRes = await api.issuePluginUiTicket(tab.pluginId);
-      if (ticketRes.ticket) params.set('ticket', ticketRes.ticket);
-      const rawUrl = `${subPath}${subPath.includes('?') ? '&' : '?'}${params.toString()}`;
-      setResolvedUrl(await resolvePluginPanelUrl(rawUrl));
-    } catch {
-      const rawUrl = `${subPath}${subPath.includes('?') ? '&' : '?'}${params.toString()}`;
+      const rawTarget = mergeWorkbenchUiUrl(ticketRes.uiUrl || basePath, {
+        pluginId: tab.pluginId,
+        conversationId,
+        theme: themeRef.current,
+        lang: langRef.current === 'en' ? 'en' : 'zh',
+        machineId,
+        ticket: ticketRes.ticket || undefined,
+      });
+      setResolvedUrl(await resolvePluginPanelUrl(rawTarget));
+    } catch (err) {
+      if (isUnavailableWorkbenchError(err)) {
+        setResolvedUrl('');
+        setLoading(false);
+        setErrorMsg(
+          bi(
+            '当前 Host 未安装或未启用该插件工作台，无法加载远程页面。',
+            'This workbench plugin is not installed or enabled on the current Host.',
+            langRef.current,
+          ),
+        );
+        return;
+      }
+      const rawUrl = mergeWorkbenchUiUrl(basePath, {
+        pluginId: tab.pluginId,
+        conversationId,
+        theme: themeRef.current,
+        lang: langRef.current === 'en' ? 'en' : 'zh',
+        machineId,
+      });
       setResolvedUrl(await resolvePluginPanelUrl(rawUrl));
     }
-  }, [conversationId, machineId, tab.pluginId, tab.uiPath]);
+  }, [conversationId, machineId, tab]);
 
   useEffect(() => {
     void loadUrl();
@@ -148,37 +173,69 @@ const WorkbenchIframePane: React.FC<IframeTabPaneProps> = ({
       data-testid={`workbench-pane-${tab.id}`}
       className={`relative w-full h-full ${active ? 'block' : 'hidden'}`}
     >
-      {loading && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--rok-bg-paper)]/85 pointer-events-none">
-          <div className="flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]">
-            <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
-            <span>{bi('正在加载工作台…', 'Loading workbench…', lang)}</span>
+      {errorMsg ? (
+        <div
+          data-testid={`workbench-error-${tab.id}`}
+          className="absolute inset-0 flex items-center justify-center p-6 bg-[var(--rok-bg-paper)]"
+        >
+          <div className="max-w-md w-full rounded-[18px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-6 text-center space-y-3 shadow-xs">
+            <h3 className="text-[15px] font-bold text-[var(--rok-text-primary)]">
+              {bi('工作台暂不可用', 'Workbench Unavailable', lang)}
+            </h3>
+            <p className="text-[12.5px] text-[var(--rok-text-muted)] leading-relaxed">{errorMsg}</p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => openConnectors('catalog')}
+                className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer transition hover:opacity-90"
+              >
+                {bi('前往插件管理', 'Open Plugins', lang)}
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadUrl()}
+                className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] text-[var(--rok-text-secondary)] text-[12px] font-medium cursor-pointer transition hover:bg-[var(--rok-bg-surface-2)]"
+              >
+                {bi('重试', 'Retry', lang)}
+              </button>
+            </div>
           </div>
         </div>
-      )}
-      {resolvedUrl && (
-        <iframe
-          ref={iframeRef}
-          src={resolvedUrl}
-          title={tI18n(tab.title, lang)}
-          onLoad={() => {
-            setLoading(false);
-            try {
-              iframeRef.current?.contentWindow?.postMessage(
-                {
-                  type: 'rokbot:theme',
-                  theme: effectiveTheme,
-                  lang: lang === 'en' ? 'en' : 'zh',
-                },
-                '*',
-              );
-            } catch {
-              // ignore
-            }
-          }}
-          className="w-full h-full border-0 bg-[var(--rok-bg-paper)]"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
-        />
+      ) : (
+        <>
+          {loading && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--rok-bg-paper)]/85 pointer-events-none">
+              <div className="flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+                <span>{bi('正在加载工作台…', 'Loading workbench…', lang)}</span>
+              </div>
+            </div>
+          )}
+          {resolvedUrl && (
+            <iframe
+              ref={iframeRef}
+              src={resolvedUrl}
+              title={tI18n(tab.title, lang)}
+              onLoad={() => {
+                setLoading(false);
+                try {
+                  iframeRef.current?.contentWindow?.postMessage(
+                    {
+                      type: 'rokbot:theme',
+                      theme: effectiveTheme,
+                      lang: lang === 'en' ? 'en' : 'zh',
+                    },
+                    '*',
+                  );
+                } catch {
+                  // ignore
+                }
+              }}
+              className="w-full h-full border-0 bg-[var(--rok-bg-paper)]"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
+            />
+          )}
+        </>
       )}
     </div>
   );
@@ -283,9 +340,11 @@ export const PluginWorkbenchHub: React.FC = () => {
   const workbenchParams = useUiStore((s) => s.workbenchParams);
   const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
   const closeWorkbench = useUiStore((s) => s.closeWorkbench);
+  const openConnectors = useUiStore((s) => s.openConnectors);
+  const sidebarCollapsed = useUiStore((s) => s.sidebarCollapsed);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const { runtime } = usePluginRuntime();
+  const { runtime, loading: runtimeLoading } = usePluginRuntime();
   const [machines, setMachines] = useState<AgyMachineInfo[]>([]);
   const [selectedMachineId, setSelectedMachineId] = useState<string>('');
   const [reloadCounter, setReloadCounter] = useState<Record<string, number>>({});
@@ -293,15 +352,13 @@ export const PluginWorkbenchHub: React.FC = () => {
 
   const tabs = useMemo(() => {
     const raw = runtime?.workbenchTabs;
-    if (Array.isArray(raw) && raw.length > 0) {
-      return [...raw].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
-    }
-    return DEFAULT_FALLBACK_TABS;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    return [...raw].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
   }, [runtime?.workbenchTabs]);
 
   const effectiveActiveTabId = useMemo(() => {
     if (activeTabId && tabs.some((t) => t.id === activeTabId)) return activeTabId;
-    return tabs[0]?.id ?? 'agy-remote';
+    return tabs[0]?.id ?? '';
   }, [activeTabId, tabs]);
 
   const activeTab = useMemo(
@@ -309,8 +366,22 @@ export const PluginWorkbenchHub: React.FC = () => {
     [effectiveActiveTabId, tabs],
   );
 
+  // Snap activeTabId to first available tab if the current tab was disabled/uninstalled
   useEffect(() => {
     if (workspaceMode !== 'workbench') return;
+    if (tabs.length === 0) return;
+    if (!activeTabId || !tabs.some((t) => t.id === activeTabId)) {
+      openWorkbenchTab(tabs[0]!.id);
+    }
+  }, [activeTabId, openWorkbenchTab, tabs, workspaceMode]);
+
+  const hasAgyTab = useMemo(() => tabs.some((t) => t.pluginId === 'agy-remote'), [tabs]);
+
+  useEffect(() => {
+    if (workspaceMode !== 'workbench' || !hasAgyTab) {
+      if (!hasAgyTab) setMachines([]);
+      return;
+    }
     void api.listAgyMachines().then((list) => {
       setMachines(list);
       const paramMachine = workbenchParams[effectiveActiveTabId]?.machineId;
@@ -320,7 +391,7 @@ export const PluginWorkbenchHub: React.FC = () => {
         setSelectedMachineId(list[0]!.machineId);
       }
     });
-  }, [effectiveActiveTabId, selectedMachineId, workbenchParams, workspaceMode]);
+  }, [effectiveActiveTabId, hasAgyTab, selectedMachineId, workbenchParams, workspaceMode]);
 
   const activeMachine = useMemo(
     () => machines.find((m) => m.machineId === selectedMachineId) ?? machines[0] ?? null,
@@ -375,12 +446,19 @@ export const PluginWorkbenchHub: React.FC = () => {
 
   const handleOpenExternal = async () => {
     if (!activeTab || activeTab.renderMode !== 'iframe') return;
-    const basePath = activeTab.uiPath || `/plugins/${encodeURIComponent(activeTab.pluginId)}/`;
+    const basePath = getTabBasePath(activeTab);
     try {
       const ticketRes = await api.issuePluginUiTicket(activeTab.pluginId);
-      const rawUrl = ticketRes.ticket
-        ? `${basePath}${basePath.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticketRes.ticket)}`
-        : basePath;
+      const rawUrl = ticketRes.uiUrl
+        ? mergeWorkbenchUiUrl(ticketRes.uiUrl, {
+            pluginId: activeTab.pluginId,
+            theme: appearance === 'dark' ? 'dark' : 'light',
+            lang: lang === 'en' ? 'en' : 'zh',
+            ticket: ticketRes.ticket || undefined,
+          })
+        : ticketRes.ticket
+          ? `${basePath}${basePath.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticketRes.ticket)}`
+          : basePath;
       const url = await resolvePluginPanelUrl(rawUrl);
       if (url) window.open(url, '_blank', 'noopener,noreferrer');
     } catch {
@@ -390,13 +468,16 @@ export const PluginWorkbenchHub: React.FC = () => {
   };
 
   const isVisible = workspaceMode === 'workbench';
-  const hasAnyMounted = mountedTabs.length > 0 || isVisible;
+  const hasAnyMounted = (mountedTabs.length > 0 && tabs.length > 0) || isVisible;
   if (!hasAnyMounted) return null;
 
-  const mountedSet = new Set(mountedTabs);
+  const mountedSet = new Set(mountedTabs.filter((id) => tabs.some((t) => t.id === id)));
   if (isVisible && effectiveActiveTabId) mountedSet.add(effectiveActiveTabId);
 
   const showAgyControls = activeTab?.pluginId === 'agy-remote';
+  const headerPaddingClass = `${sidebarCollapsed && isMacDesktopFrameless() ? 'pl-[78px]' : 'pl-3'} ${
+    isWindowsDesktopOverlay() ? 'pr-[152px]' : 'pr-3'
+  }`;
 
   return (
     <div
@@ -407,7 +488,10 @@ export const PluginWorkbenchHub: React.FC = () => {
       }`}
     >
       {/* Persistent workbench header */}
-      <header className="rok-titlebar-drag h-12 px-3 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 flex items-center justify-between gap-2 shrink-0">
+      <header
+        data-testid="workbench-header"
+        className={`rok-titlebar-drag h-12 ${headerPaddingClass} border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 flex items-center justify-between gap-2 shrink-0`}
+      >
         <div className="rok-titlebar-no-drag flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {tabs.map((tab) => {
             const active = tab.id === effectiveActiveTabId;
@@ -460,16 +544,18 @@ export const PluginWorkbenchHub: React.FC = () => {
               <span className="hidden md:inline">{bi('防休眠', 'Awake', lang)}</span>
             </button>
           )}
-          <button
-            type="button"
-            data-testid="workbench-reload-btn"
-            onClick={handleReloadActive}
-            aria-label={bi('刷新', 'Reload', lang)}
-            title={bi('刷新', 'Reload', lang)}
-            className="w-8 h-8 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          {activeTab && (
+            <button
+              type="button"
+              data-testid="workbench-reload-btn"
+              onClick={handleReloadActive}
+              aria-label={bi('刷新', 'Reload', lang)}
+              title={bi('刷新', 'Reload', lang)}
+              className="w-8 h-8 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
           {activeTab?.renderMode === 'iframe' && (
             <button
               type="button"
@@ -498,6 +584,49 @@ export const PluginWorkbenchHub: React.FC = () => {
 
       {/* Keep-alive tab content */}
       <div className="flex-1 min-h-0 relative overflow-hidden">
+        {tabs.length === 0 && isVisible && (
+          <div
+            data-testid="workbench-empty-state"
+            className="w-full h-full flex items-center justify-center p-6 bg-[var(--rok-bg-paper)]"
+          >
+            {runtimeLoading ? (
+              <div className="flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+                <span>{bi('正在加载工作台插件…', 'Loading workbench plugins…', lang)}</span>
+              </div>
+            ) : (
+              <div className="max-w-md w-full rounded-[18px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-6 text-center space-y-3 shadow-xs">
+                <h3 className="text-[15px] font-bold text-[var(--rok-text-primary)]">
+                  {bi('尚未安装或启用工作台插件', 'No Workbench Plugins Installed', lang)}
+                </h3>
+                <p className="text-[12.5px] text-[var(--rok-text-muted)] leading-relaxed">
+                  {bi(
+                    '前往插件市场安装并启用 Antigravity 远程或编码工作台插件后，入口会自动出现在这里。',
+                    'Install and enable Antigravity Remote or Coding Workbench from the plugin marketplace to show tabs here.',
+                    lang,
+                  )}
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="workbench-empty-open-marketplace-btn"
+                    onClick={() => openConnectors('catalog')}
+                    className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer transition hover:opacity-90"
+                  >
+                    {bi('前往插件市场', 'Open Marketplace', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeWorkbench}
+                    className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] text-[var(--rok-text-secondary)] text-[12px] font-medium cursor-pointer transition hover:bg-[var(--rok-bg-surface-2)]"
+                  >
+                    {bi('返回聊天', 'Back to Chat', lang)}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {tabs.map((tab) => {
           if (!mountedSet.has(tab.id)) return null;
           const active = isVisible && tab.id === effectiveActiveTabId;

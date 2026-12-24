@@ -3,6 +3,7 @@ package dev.rokbot.app.ui.home
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntOffsetAsState
@@ -58,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -605,6 +608,12 @@ fun HomeScreen(
         animationSpec = tween(160),
         label = "roster_crossfade"
     )
+    val reducedMotion = LocalReducedMotion.current
+    val peekBlurDp by animateDpAsState(
+        targetValue = if (contextMenuRequest != null) 12.dp else 0.dp,
+        animationSpec = tween(if (reducedMotion) 0 else 180),
+        label = "home_peek_blur"
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Layer 1: Home Roster (full-bleed list under transparent floating TopBar + BottomBar)
@@ -612,7 +621,15 @@ fun HomeScreen(
             containerColor = colors.bgPaper,
             contentWindowInsets = WindowInsets(0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            modifier = Modifier.graphicsLayer { alpha = rosterAlphaState.value }
+            modifier = Modifier
+                .graphicsLayer { alpha = rosterAlphaState.value }
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && peekBlurDp > 0.1.dp) {
+                        Modifier.blur(peekBlurDp)
+                    } else {
+                        Modifier
+                    }
+                )
         ) { innerPadding ->
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -1367,7 +1384,7 @@ fun HomeScreen(
             )
         }
 
-        // Layer 3: Anchored Long-Press Context Menu Popover & Top-Bar '+' Popover (retains last request across 160ms shrinkOut)
+        // Layer 3: iOS Peek & Pop style long-press preview card & context menu + Top-Bar '+' Popover
         AndroidSandMenuOverlay(
             request = contextMenuRequest,
             isPinnedFor = { target -> target.id in state.hostSettings.pinnedAgentIds },
@@ -1376,6 +1393,15 @@ fun HomeScreen(
             },
             sections = state.hostSettings.sidebarSections,
             mainAgentId = state.mainAgentId,
+            allAgents = state.agents,
+            gatewayUrl = effectiveGatewayUrl,
+            initialPreviewBubbles = { id -> repository.getPeekPreviewBubblesFromMemory(id, 4) },
+            loadPreviewBubbles = { id -> repository.loadPeekPreviewBubbles(id, 4) },
+            onOpenChat = { target ->
+                contextMenuRequest = null
+                repository.primeChatFromMemoryCache(target.id)
+                onOpenChat(target.id)
+            },
             onDismiss = { contextMenuRequest = null },
             onToggleUnread = { target ->
                 val wasUnread = TranscriptNormalizer.classifyGroup(target) == HomeGroupKey.UNREAD || target.hasUnread || target.unreadCount > 0

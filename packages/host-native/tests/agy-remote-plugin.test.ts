@@ -129,6 +129,14 @@ async function setupEnv() {
     '127.0.0.1',
   );
 
+  // Install agy-remote plugin first (strict opt-in; no auto-seeding)
+  const installRes = await fetch(`${server.url}/local/plugins/marketplace/install`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${login.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pluginId: 'agy-remote' }),
+  });
+  expect(installRes.status).toBe(200);
+
   // Point agy-remote plugin at mock upstream
   await fetch(`${server.url}/local/plugins/agy-remote/config`, {
     method: 'PUT',
@@ -140,11 +148,48 @@ async function setupEnv() {
 }
 
 describe('agy-remote built-in RokBot plugin', () => {
-  it('auto-seeds, gates unauth, proxies HTML/manifest/LAN with cookie auth, forwards WS, and runs actions', async () => {
-    const { server, token } = await setupEnv();
+  it('stays opt-in until installed, gates unauth, proxies HTML/manifest/LAN with cookie auth, forwards WS, and runs actions', async () => {
+    const optInDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-agy-plugin-optin-'));
+    const server = new HostServer({
+      dataDir: optInDir,
+      port: 0,
+      host: '127.0.0.1',
+      forceDemoLlm: true,
+    });
+    await server.start(false);
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(optInDir, { recursive: true, force: true });
+    });
+    const admin = server.auth.createUser({
+      username: 'admin-optin',
+      displayName: 'Admin Opt-in',
+      password: 'password123',
+      role: 'admin',
+    });
+    const login = server.auth.login(
+      { deviceName: 'Dev', platform: 'desktop', username: admin.username, password: 'password123' },
+      server.url,
+      '127.0.0.1',
+    );
 
-    // 1. Appears in marketplace & is auto-installed enabled
-    const market = (await fetch(`${server.url}/local/plugins/marketplace`, {
+    // 0. Before install: marketplace shows installed=false, access returns 403
+    const preMarket = (await fetch(`${server.url}/local/plugins/marketplace`, {
+      headers: { Authorization: `Bearer ${login.token}` },
+    }).then((r) => r.json())) as { items: Array<{ id: string; installed: boolean; enabled: boolean }> };
+    const preItem = preMarket.items.find((i) => i.id === 'agy-remote');
+    expect(preItem?.installed).toBe(false);
+    expect(preItem?.enabled).toBe(false);
+
+    const preAccess = await fetch(`${server.url}/plugins/agy-remote/`, {
+      headers: { Authorization: `Bearer ${login.token}` },
+    });
+    expect(preAccess.status).toBe(403);
+
+    const { server: installedServer, token } = await setupEnv();
+
+    // 1. After install: appears in marketplace as installed & enabled
+    const market = (await fetch(`${installedServer.url}/local/plugins/marketplace`, {
       headers: { Authorization: `Bearer ${token}` },
     }).then((r) => r.json())) as { items: Array<{ id: string; installed: boolean; enabled: boolean }> };
     const agyItem = market.items.find((i) => i.id === 'agy-remote');
@@ -152,11 +197,11 @@ describe('agy-remote built-in RokBot plugin', () => {
     expect(agyItem?.enabled).toBe(true);
 
     // 2. Unauthenticated access rejected
-    const unauth = await fetch(`${server.url}/plugins/agy-remote/`);
+    const unauth = await fetch(`${installedServer.url}/plugins/agy-remote/`);
     expect(unauth.status).toBe(401);
 
     // 3. open-remote action returns ticketed /plugins/agy-remote/?ticket=... URL
-    const openRes = (await fetch(`${server.url}/local/plugins/agy-remote/action`, {
+    const openRes = (await fetch(`${installedServer.url}/local/plugins/agy-remote/action`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ actionId: 'open-remote' }),
@@ -165,7 +210,7 @@ describe('agy-remote built-in RokBot plugin', () => {
     expect(openRes.openPanelUrl).toMatch(/^\/plugins\/agy-remote\/\?ticket=/);
 
     // 4. First visit with ticket sets session cookie & rewrites HTML + injects mount shim
-    const htmlRes = await fetch(`${server.url}${openRes.openPanelUrl}`);
+    const htmlRes = await fetch(`${installedServer.url}${openRes.openPanelUrl}`);
     expect(htmlRes.status).toBe(200);
     const setCookie = htmlRes.headers.get('set-cookie') || '';
     expect(setCookie).toContain('rokbot_agy_session=');
@@ -175,27 +220,27 @@ describe('agy-remote built-in RokBot plugin', () => {
     expect(html).toContain('src="/plugins/agy-remote/main.js?v=1"');
 
     // 5. Subsequent asset, health, manifest, and /__lan/ calls work with ONLY the session cookie
-    const healthRes = (await fetch(`${server.url}/plugins/agy-remote/__agy_health`, {
+    const healthRes = (await fetch(`${installedServer.url}/plugins/agy-remote/__agy_health`, {
       headers: { Cookie: sessionCookie },
     }).then((r) => r.json())) as { ok: boolean; hubOnline: boolean };
     expect(healthRes.ok).toBe(true);
     expect(healthRes.hubOnline).toBe(true);
 
-    const manifestRes = (await fetch(`${server.url}/plugins/agy-remote/__agy_manifest.webmanifest`, {
+    const manifestRes = (await fetch(`${installedServer.url}/plugins/agy-remote/__agy_manifest.webmanifest`, {
       headers: { Cookie: sessionCookie },
     }).then((r) => r.json())) as { start_url: string; scope: string; icons: Array<{ src: string }> };
     expect(manifestRes.start_url).toBe('/plugins/agy-remote/');
     expect(manifestRes.scope).toBe('/plugins/agy-remote/');
     expect(manifestRes.icons[0]?.src).toBe('/plugins/agy-remote/__agy_icon_192.png');
 
-    const lanRes = await fetch(`${server.url}/plugins/agy-remote/__lan/127.0.0.1:3000/`, {
+    const lanRes = await fetch(`${installedServer.url}/plugins/agy-remote/__lan/127.0.0.1:3000/`, {
       headers: { Cookie: sessionCookie },
     });
     expect(lanRes.status).toBe(200);
     expect(await lanRes.text()).toContain('/plugins/agy-remote/__lan/127.0.0.1:3000/app');
 
     // 6. WebSocket upgrade proxies bidirectionally with session cookie
-    const wsUrl = server.url.replace(/^http:/, 'ws:') + '/plugins/agy-remote/ws-echo';
+    const wsUrl = installedServer.url.replace(/^http:/, 'ws:') + '/plugins/agy-remote/ws-echo';
     const echoed = await new Promise<string>((resolve, reject) => {
       const ws = new WebSocket(wsUrl, { headers: { Cookie: sessionCookie } });
       ws.on('open', () => ws.send('ping-rokbot'));
@@ -208,7 +253,7 @@ describe('agy-remote built-in RokBot plugin', () => {
     expect(echoed).toBe('echo:ping-rokbot');
 
     // 7. Toggle caffeinate & inspect-status actions
-    const caffRes = (await fetch(`${server.url}/local/plugins/agy-remote/action`, {
+    const caffRes = (await fetch(`${installedServer.url}/local/plugins/agy-remote/action`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ actionId: 'toggle-caffeinate' }),
@@ -216,7 +261,7 @@ describe('agy-remote built-in RokBot plugin', () => {
     expect(caffRes.ok).toBe(true);
     expect(caffRes.data.enabled).toBe(true);
 
-    const statusRes = (await fetch(`${server.url}/local/plugins/agy-remote/action`, {
+    const statusRes = (await fetch(`${installedServer.url}/local/plugins/agy-remote/action`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ actionId: 'inspect-status' }),

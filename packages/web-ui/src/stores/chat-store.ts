@@ -12,7 +12,7 @@ import { api, normaliseWidgetResponseValue, TransportError } from '@/transport';
 import { applyReactionToggle } from '@/lib/reactions';
 import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { useOutboxStore } from './outbox-store';
-import { useRosterStore } from './roster-store';
+import { useRosterStore, registerBeforeSelectAgentHook } from './roster-store';
 import { useSessionStore } from './session-store';
 import { useUiStore } from './ui-store';
 
@@ -856,6 +856,13 @@ function flushDeltaBuffer(): void {
 }
 
 const openChatSeqByAgent = new Map<string, number>();
+const openWindowInFlightByAgent = new Map<
+  string,
+  Promise<Awaited<ReturnType<typeof api.openAgentWindowed>>>
+>();
+const lastPrefetchedAtByAgent = new Map<string, number>();
+const PREFETCH_FRESHNESS_MS = 15_000;
+const OPEN_SKIP_DUPLICATE_MS = 1_500;
 
 interface ChatState {
   entriesByAgent: Record<string, TolerantTranscriptEntry[]>;
@@ -871,6 +878,8 @@ interface ChatState {
   selectedEntryIds: string[];
 
   hydrateFromCache: (preferredAgentId?: string | null) => void;
+  primeFromCache: (agentId: string, agentHint?: AgentSummary) => boolean;
+  prefetchChat: (agentId: string) => Promise<void>;
   openChat: (agentId: string) => Promise<void>;
   refreshTail: (agentId: string) => Promise<void>;
   loadOlder: (agentId: string) => Promise<void>;
@@ -1004,7 +1013,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   hydrateFromCache: (preferredAgentId) => {
     const cache = useSessionStore.getState().cache;
     if (!cache) return;
-    const recentTails = cache.readRecentTranscriptTails(10);
+    const recentTails = cache.readRecentTranscriptTails(25);
     if (preferredAgentId && !(preferredAgentId in recentTails)) {
       const preferred = cache.readTranscriptTail(preferredAgentId);
       if (preferred) {
@@ -1037,6 +1046,106 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ...(nextDrafts !== s.draftByAgent ? { draftByAgent: nextDrafts } : {}),
       };
     });
+  },
+
+  primeFromCache: (agentId, agentHint) => {
+    if (!agentId) return false;
+    const s = get();
+    const existing = s.entriesByAgent[agentId];
+    if (existing && existing.length > 0) {
+      if (s.loadingInitialByAgent[agentId] !== false) {
+        set((cur) => ({
+          loadingInitialByAgent: { ...cur.loadingInitialByAgent, [agentId]: false },
+        }));
+      }
+      return true;
+    }
+
+    const cache = useSessionStore.getState().cache;
+    const cachedTail = cache?.readTranscriptTail(agentId);
+    const cachedDraft = agentId in s.draftByAgent ? undefined : cache?.readDraft(agentId);
+
+    if (cachedTail && cachedTail.length > 0) {
+      const normalized = normaliseTranscript(cachedTail);
+      set((cur) => ({
+        entriesByAgent:
+          cur.entriesByAgent[agentId] && cur.entriesByAgent[agentId]!.length > 0
+            ? cur.entriesByAgent
+            : { ...cur.entriesByAgent, [agentId]: normalized },
+        loadingInitialByAgent:
+          cur.loadingInitialByAgent[agentId] === false
+            ? cur.loadingInitialByAgent
+            : { ...cur.loadingInitialByAgent, [agentId]: false },
+        draftByAgent:
+          cachedDraft && !cur.draftByAgent[agentId]
+            ? { ...cur.draftByAgent, [agentId]: cachedDraft }
+            : cur.draftByAgent,
+      }));
+      return true;
+    }
+
+    const hasBucket = Object.prototype.hasOwnProperty.call(s.entriesByAgent, agentId);
+    if (!hasBucket && cachedDraft && !s.draftByAgent[agentId]) {
+      set((cur) => ({
+        draftByAgent: { ...cur.draftByAgent, [agentId]: cachedDraft },
+      }));
+    }
+    void agentHint;
+    return false;
+  },
+
+  prefetchChat: async (agentId) => {
+    if (!agentId) return;
+    if (openWindowInFlightByAgent.has(agentId)) {
+      await openWindowInFlightByAgent.get(agentId)?.catch(() => undefined);
+      return;
+    }
+    const s = get();
+    const hasBucket = Object.prototype.hasOwnProperty.call(s.entriesByAgent, agentId);
+    const lastFetched = lastPrefetchedAtByAgent.get(agentId) ?? 0;
+    if (hasBucket && Date.now() - lastFetched < PREFETCH_FRESHNESS_MS) {
+      return;
+    }
+
+    s.primeFromCache(agentId);
+
+    const req = api.openAgentWindowed({ id: agentId, limit: 80 });
+    openWindowInFlightByAgent.set(agentId, req);
+    try {
+      const res = await req;
+      const entries = normaliseTranscript(res.entries);
+      useSessionStore.getState().cache?.writeTranscriptTail(agentId, entries);
+      lastPrefetchedAtByAgent.set(agentId, Date.now());
+      set((cur) => {
+        const prevEntries = cur.entriesByAgent[agentId];
+        const unchanged = areTranscriptEntriesEquivalent(prevEntries, entries);
+        const nextBefore = res.nextBeforeSeq ?? null;
+        if (
+          unchanged &&
+          cur.nextBeforeSeqByAgent[agentId] === nextBefore &&
+          cur.loadingInitialByAgent[agentId] === false
+        ) {
+          return cur;
+        }
+        return {
+          entriesByAgent: unchanged ? cur.entriesByAgent : { ...cur.entriesByAgent, [agentId]: entries },
+          nextBeforeSeqByAgent:
+            cur.nextBeforeSeqByAgent[agentId] === nextBefore
+              ? cur.nextBeforeSeqByAgent
+              : { ...cur.nextBeforeSeqByAgent, [agentId]: nextBefore },
+          loadingInitialByAgent:
+            cur.loadingInitialByAgent[agentId] === false
+              ? cur.loadingInitialByAgent
+              : { ...cur.loadingInitialByAgent, [agentId]: false },
+        };
+      });
+    } catch {
+      // Best-effort prefetch — ignore transient network errors.
+    } finally {
+      if (openWindowInFlightByAgent.get(agentId) === req) {
+        openWindowInFlightByAgent.delete(agentId);
+      }
+    }
   },
 
   openChat: async (agentId) => {
@@ -1075,9 +1184,38 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     try {
-      const res = await api.openAgentWindowed({ id: agentId, limit: 80 });
+      const hasBucketNow = Object.prototype.hasOwnProperty.call(get().entriesByAgent, agentId);
+      const justPrefetched =
+        !openWindowInFlightByAgent.has(agentId) &&
+        !agentIsUnread &&
+        hasBucketNow &&
+        Date.now() - (lastPrefetchedAtByAgent.get(agentId) ?? 0) < OPEN_SKIP_DUPLICATE_MS;
+
+      let entries: TolerantTranscriptEntry[];
+      let nextBeforeSeq: number | null = get().nextBeforeSeqByAgent[agentId] ?? null;
+
+      if (justPrefetched) {
+        entries = get().entriesByAgent[agentId] ?? [];
+      } else {
+        const existingInFlight = openWindowInFlightByAgent.get(agentId);
+        const req = existingInFlight ?? api.openAgentWindowed({ id: agentId, limit: 80 });
+        if (!existingInFlight) {
+          openWindowInFlightByAgent.set(agentId, req);
+        }
+        try {
+          const res = await req;
+          if (openChatSeqByAgent.get(agentId) !== reqSeq) return;
+          entries = normaliseTranscript(res.entries);
+          nextBeforeSeq = res.nextBeforeSeq ?? null;
+          lastPrefetchedAtByAgent.set(agentId, Date.now());
+        } finally {
+          if (openWindowInFlightByAgent.get(agentId) === req) {
+            openWindowInFlightByAgent.delete(agentId);
+          }
+        }
+      }
+
       if (openChatSeqByAgent.get(agentId) !== reqSeq) return;
-      const entries = normaliseTranscript(res.entries);
 
       // Compute NEW divider placement (UX_SPEC §4.2): only when Bot is genuinely unread
       let dividerId: string | null = null;
@@ -1092,16 +1230,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         dividerId = firstNewBot?.id ?? null;
       }
 
-      cache?.writeTranscriptTail(agentId, entries);
+      if (!justPrefetched) {
+        cache?.writeTranscriptTail(agentId, entries);
+      }
       set((s) => {
         const prevEntries = s.entriesByAgent[agentId];
         const unchanged = areTranscriptEntriesEquivalent(prevEntries, entries);
         return {
           entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: entries },
           nextBeforeSeqByAgent:
-            s.nextBeforeSeqByAgent[agentId] === (res.nextBeforeSeq ?? null)
+            s.nextBeforeSeqByAgent[agentId] === nextBeforeSeq
               ? s.nextBeforeSeqByAgent
-              : { ...s.nextBeforeSeqByAgent, [agentId]: res.nextBeforeSeq ?? null },
+              : { ...s.nextBeforeSeqByAgent, [agentId]: nextBeforeSeq },
           loadingInitialByAgent:
             s.loadingInitialByAgent[agentId] === false
               ? s.loadingInitialByAgent
@@ -1962,3 +2102,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
   },
 }));
+
+registerBeforeSelectAgentHook((agentId, agentHint) => {
+  useChatStore.getState().primeFromCache(agentId, agentHint);
+});

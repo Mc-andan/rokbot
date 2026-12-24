@@ -204,6 +204,17 @@ function mixHex(baseHex: string, targetHex: string, amount: number): string {
   return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
 }
 
+function resolveOrbAccentHex(baseHex: string): string {
+  const [r, g, b] = parseHexRgb(baseHex);
+  const lum = (r * 299 + g * 587 + b * 114) / 1000;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  if (lum < 48 && maxC - minC < 28) {
+    return '#38BDF8';
+  }
+  return mixHex(baseHex, '#FFFFFF', 0.56);
+}
+
 const LivingStyleSvg: React.FC<{
   styleId: BotAvatarStyleId;
   baseColor: string;
@@ -513,8 +524,9 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Default: 'orb' (pure flat official matte color matching Grok Bot style + subtle breathing + single orbiting dot, zero glare)
+  // Canonical #1 Default: 'orb' (pure flat official matte color matching Grok Bot style + subtle breathing + original elliptical orbiting satellite, zero glare)
   const isOrbActive = isThinkingAnim || livingState === 'streaming' || livingState === 'listening';
+  const orbAccent = resolveOrbAccentHex(baseColor);
   return (
     <svg
       width={size}
@@ -522,7 +534,7 @@ const LivingStyleSvg: React.FC<{
       viewBox="0 0 100 100"
       fill="none"
       aria-hidden="true"
-      style={{ overflow: 'clip' }}
+      style={{ overflow: 'visible' }}
     >
       <g className={motionClass}>
         <path d={shapePath} fill={baseColor} />
@@ -534,12 +546,24 @@ const LivingStyleSvg: React.FC<{
           strokeLinejoin="round"
         />
         {renderCalibratedFace()}
-        {size >= 20 && (
-          <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
-            <circle cx="50" cy="11" r="3.4" fill={highlight} stroke="rgba(0,0,0,0.10)" strokeWidth="0.6" />
-          </g>
-        )}
       </g>
+      {size >= 16 && (
+        <g transform="translate(50 50) scale(1 0.88)">
+          <g
+            className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}
+            style={{ transformOrigin: '0px 0px' }}
+          >
+            <circle
+              cx="44"
+              cy="0"
+              r="4.6"
+              fill={orbAccent}
+              stroke="rgba(15,23,42,0.14)"
+              strokeWidth="0.7"
+            />
+          </g>
+        </g>
+      )}
     </svg>
   );
 };
@@ -778,7 +802,9 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
       data-living-state={effectiveLivingState}
       data-poke-effect={activePoke ?? undefined}
       onClick={handleInternalPoke}
-      className={`relative shrink-0 select-none inline-flex items-center justify-center overflow-hidden ${wiggleClass} ${pokeClass} ${
+      className={`relative shrink-0 select-none inline-flex items-center justify-center ${
+        styleId === 'orb' ? 'overflow-visible' : 'overflow-hidden'
+      } ${wiggleClass} ${pokeClass} ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
       style={{ width: size, height: size, contain: 'layout' }}

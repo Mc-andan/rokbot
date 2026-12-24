@@ -82,6 +82,46 @@ enum class OutboxLane {
     UPLOAD
 }
 
+@Immutable
+internal data class PeekPreviewBubble(
+    val id: String,
+    val isUser: Boolean,
+    val text: String
+)
+
+internal fun extractPeekPreviewBubbles(
+    entries: List<TranscriptEntry>,
+    maxMessages: Int = 4
+): List<PeekPreviewBubble> {
+    if (entries.isEmpty() || maxMessages <= 0) return emptyList()
+    val bubbles = ArrayList<PeekPreviewBubble>(entries.size)
+    entries.forEachIndexed { idx, entry ->
+        if (entry.branched == true) return@forEachIndexed
+        val kind = entry.kind.lowercase()
+        if (kind != "message" && kind != "send-message" && kind != "agent-message") return@forEachIndexed
+        val ch = (entry.channel ?: entry.message?.get("channel")?.str).orEmpty().lowercase()
+        if (ch == "voice" || ch.startsWith("voice:")) return@forEachIndexed
+        val role = (entry.role ?: entry.message?.get("role")?.str).orEmpty().lowercase()
+        if (role == "system") return@forEachIndexed
+        val isUser = role == "user"
+        val rawText = entry.content
+            ?: entry.text
+            ?: entry.message?.get("text")?.str
+            ?: entry.message?.get("content")?.str
+            ?: ""
+        val clean = TranscriptNormalizer.stripMarkdownForPreview(rawText).trim()
+        if (clean.isEmpty()) return@forEachIndexed
+        bubbles.add(
+            PeekPreviewBubble(
+                id = entry.id.ifBlank { "peek-$idx" },
+                isUser = isUser,
+                text = clean
+            )
+        )
+    }
+    return bubbles.takeLast(maxMessages)
+}
+
 data class OutboxLanesState(
     val textQueuedCount: Int = 0,
     val uploadQueuedCount: Int = 0,
@@ -2401,6 +2441,27 @@ class ChatRepository(
      */
     fun getCachedTranscriptEntries(agentId: String): List<TranscriptEntry> =
         agentTranscriptCache[agentId].orEmpty()
+
+    internal fun getPeekPreviewBubblesFromMemory(agentId: String, maxMessages: Int = 4): List<PeekPreviewBubble> =
+        extractPeekPreviewBubbles(agentTranscriptCache[agentId].orEmpty(), maxMessages)
+
+    internal suspend fun loadPeekPreviewBubbles(agentId: String, maxMessages: Int = 4): List<PeekPreviewBubble> {
+        if (agentId.isBlank()) return emptyList()
+        val memory = agentTranscriptCache[agentId]
+        if (!memory.isNullOrEmpty()) {
+            return extractPeekPreviewBubbles(memory, maxMessages)
+        }
+        val hostId = currentHostId
+        return withContext(Dispatchers.IO) {
+            val cached = db.transcriptCacheDao().getTranscript(HostKeyHelper.scopedKey(hostId, agentId))?.let { entity ->
+                runCatching { json.decodeFromString<List<TranscriptEntry>>(entity.entriesJson) }.getOrNull()
+            }.orEmpty()
+            if (cached.isNotEmpty() && agentTranscriptCache[agentId].isNullOrEmpty()) {
+                cacheTranscriptTail(agentId, cached)
+            }
+            extractPeekPreviewBubbles(cached, maxMessages)
+        }
+    }
 
     fun getCachedAgentExchange(agentId: String, peerAgentId: String): List<AgentExchangeMessage> =
         agentExchangeCache["$agentId::$peerAgentId"].orEmpty()

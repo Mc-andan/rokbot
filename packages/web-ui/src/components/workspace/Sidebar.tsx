@@ -52,6 +52,7 @@ import {
   useRosterStore,
   type RosterGroupKey,
 } from '@/stores/roster-store';
+import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -59,6 +60,7 @@ import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { Modal } from '@/components/common/Modal';
+import { usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 
 const MAX_SECTION_TITLE_LEN = 32;
 
@@ -278,6 +280,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setTraysOpen = useUiStore((s) => s.setTraysOpen);
   const setTasksHubOpen = useUiStore((s) => s.setTasksHubOpen);
   const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);
+  const { runtime: pluginRuntime } = usePluginRuntime();
+  const workbenchTabs = pluginRuntime?.workbenchTabs ?? [];
   const trays = useSessionStore((s) => s.trays);
   const pushToast = useUiStore((s) => s.pushToast);
 
@@ -315,6 +319,44 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [bellMenu, setBellMenu] = useState<{ x: number; y: number } | null>(null);
   const [menuClosing, setMenuClosing] = useState(false);
   const menuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPrefetchTimerRef.current) {
+        clearTimeout(hoverPrefetchTimerRef.current);
+        hoverPrefetchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleHoverPrefetch = useCallback(
+    (agentId: string) => {
+      if (hoverPrefetchTimerRef.current) {
+        clearTimeout(hoverPrefetchTimerRef.current);
+        hoverPrefetchTimerRef.current = null;
+      }
+      if (!agentId || agentId === selectedAgentId) return;
+      hoverPrefetchTimerRef.current = setTimeout(() => {
+        hoverPrefetchTimerRef.current = null;
+        void useChatStore.getState().prefetchChat(agentId);
+      }, 90);
+    },
+    [selectedAgentId],
+  );
+
+  const cancelHoverPrefetch = useCallback(() => {
+    if (hoverPrefetchTimerRef.current) {
+      clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, []);
+
+  const eagerPrefetchOnPress = useCallback((target: AgentSummary) => {
+    cancelHoverPrefetch();
+    useChatStore.getState().primeFromCache(target.id, target);
+    void useChatStore.getState().prefetchChat(target.id);
+  }, [cancelHoverPrefetch]);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [moveGroupOpen, setMoveGroupOpen] = useState(false);
@@ -802,6 +844,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onDragStart={(e) => {
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
+        onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
+        onPointerLeave={cancelHoverPrefetch}
+        onPointerDown={() => eagerPrefetchOnPress(agent)}
         onClick={() => {
           if (longPressTimer.current) {
             clearTimeout(longPressTimer.current);
@@ -930,6 +975,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         onDragStart={(e) => {
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
+        onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
+        onPointerLeave={cancelHoverPrefetch}
+        onPointerDown={() => eagerPrefetchOnPress(agent)}
         onClick={() => {
           if (longPressTimer.current) {
             clearTimeout(longPressTimer.current);
@@ -2156,22 +2204,26 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             <Settings className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            data-testid="sidebar-workbench-btn"
-            onClick={() =>
-              workspaceMode === 'workbench' ? closeWorkbench() : openWorkbenchTab('agy-remote')
-            }
-            aria-label={bi('工作台', 'Workbench', lang)}
-            title={bi('工作台 (Antigravity / 编码)', 'Workbench (Antigravity / Coding)', lang)}
-            className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition cursor-pointer shrink-0 ${
-              workspaceMode === 'workbench'
-                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
-            }`}
-          >
-            <Terminal className="w-4 h-4" />
-          </button>
+          {workbenchTabs.length > 0 && (
+            <button
+              type="button"
+              data-testid="sidebar-workbench-btn"
+              onClick={() =>
+                workspaceMode === 'workbench'
+                  ? closeWorkbench()
+                  : openWorkbenchTab(workbenchTabs[0]!.id)
+              }
+              aria-label={bi('工作台', 'Workbench', lang)}
+              title={bi('工作台', 'Workbench', lang)}
+              className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition cursor-pointer shrink-0 ${
+                workspaceMode === 'workbench'
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                  : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
+              }`}
+            >
+              <Terminal className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"

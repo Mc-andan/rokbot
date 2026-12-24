@@ -198,6 +198,7 @@ function getBubbleGroupKey(item: VirtuosoRowItem | undefined): { side: 'user' | 
 interface TranscriptListProps {
   agentId: string;
   agentName?: string;
+  agentPreviewText?: string;
   avatarStyle?: string;
   avatarShape?: string;
   avatarColor?: string;
@@ -208,6 +209,7 @@ interface TranscriptListProps {
   isComposingMessage?: boolean;
   needsUser?: boolean;
   isGroup: boolean;
+  isActive?: boolean;
   highlightQuery?: string;
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
@@ -217,6 +219,7 @@ interface TranscriptListProps {
 export const TranscriptList: React.FC<TranscriptListProps> = ({
   agentId,
   agentName = 'RokBot',
+  agentPreviewText,
   avatarStyle,
   avatarShape,
   avatarColor,
@@ -227,6 +230,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   isComposingMessage = false,
   needsUser = false,
   isGroup,
+  isActive = true,
   highlightQuery = '',
   onOpenToolDrawer,
   onOpenDetailTab,
@@ -442,8 +446,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, [agentId, entries, streamingRepliesEnabled]);
 
   useEffect(() => {
+    if (!isActive) return;
     onToolStepsChange?.(toolSteps);
-  }, [onToolStepsChange, toolSteps]);
+  }, [isActive, onToolStepsChange, toolSteps]);
 
   // Track prependedCount separately so firstItemIndex ONLY decrements on prepend (loadOlder)
   const prependTrackerRef = useRef<{
@@ -1231,7 +1236,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   // Consume `pendingJumpEntryId` from ui-store: load older pages if needed, scroll & highlight 1.5s
   useEffect(() => {
-    if (!pendingJumpEntryId || loadingInitial) return;
+    if (!isActive || !pendingJumpEntryId || loadingInitial) return;
 
     const targetIdx = renderItems.findIndex((r) =>
       r.kind === 'entry'
@@ -1287,6 +1292,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       setPendingJumpEntryId(null);
     }
   }, [
+    isActive,
     pendingJumpEntryId,
     renderItems,
     hasEntriesBucket,
@@ -1325,16 +1331,48 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
     [loadingOlder, composerSuggestionsVisible],
   );
 
-  if (loadingInitial && renderItems.length === 0) {
+  const listTestId = isActive ? 'transcript-list' : `transcript-list-cached-${agentId}`;
+
+  const showInitialSkeleton =
+    renderItems.length === 0 &&
+    (loadingInitial || (!hasEntriesBucket && Boolean(agentPreviewText?.trim())));
+
+  if (showInitialSkeleton) {
+    const trimmedPreview = agentPreviewText?.trim() ?? '';
     return (
-      <div className="flex-1 flex items-center justify-center text-[var(--rok-text-muted)]">
-        <Loader2 className="w-6 h-6 animate-spin" />
+      <div
+        ref={listRootRef}
+        data-testid={listTestId}
+        aria-busy="true"
+        className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
+      >
+        <div aria-hidden="true" className="rok-transcript-fade-overlay" />
+        <div className="flex-1 flex flex-col justify-end gap-3 px-4 sm:px-6 pb-[56px] pt-[72px] max-w-[820px] w-full mx-auto">
+          <div className="flex justify-start">
+            <div className="h-9 w-[54%] max-w-[320px] rounded-[18px] bg-[var(--rok-bg-surface-2)]/75 animate-pulse" />
+          </div>
+          <div className="flex justify-end">
+            <div className="h-9 w-[38%] max-w-[220px] rounded-[18px] bg-[var(--rok-bg-surface-2)]/60 animate-pulse" />
+          </div>
+          {trimmedPreview ? (
+            <div className="flex justify-start">
+              <div className="max-w-[78%] rounded-[18px] bg-[var(--rok-bg-surface-2)]/90 px-3.5 py-2.5 text-[14px] leading-relaxed text-[var(--rok-text-secondary)] flex items-center gap-2">
+                <span className="line-clamp-2">{trimmedPreview}</span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-muted)] shrink-0" />
+              </div>
+            </div>
+          ) : (
+            <div className="flex justify-start">
+              <div className="h-12 w-[68%] max-w-[400px] rounded-[18px] bg-[var(--rok-bg-surface-2)]/85 animate-pulse" />
+            </div>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div ref={listRootRef} data-testid="transcript-list" className="relative flex-1 min-h-0 flex flex-col overflow-x-hidden">
+    <div ref={listRootRef} data-testid={listTestId} className="relative flex-1 min-h-0 flex flex-col overflow-x-hidden">
       <div aria-hidden="true" className="rok-transcript-fade-overlay" />
       {renderItems.length === 0 ? (
         <div className="flex-1 pt-[56px] flex items-center justify-center text-center px-6 text-[var(--rok-text-muted)] text-[14.5px]">

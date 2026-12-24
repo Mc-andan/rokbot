@@ -525,11 +525,11 @@ final class RokBotAvatarRenderer {
         drawTiltedCapsule(canvas, eye, 40.5f + gx, 52.5f + gy, 9.6f, 22f, -24f, eyeSy);
         drawTiltedCapsule(canvas, eye, 59.5f + gx, 48.2f + gy, 9.6f, 18.2f, -24f, eyeSy);
 
-        double satA = t * (isActive ? 2.4 : 1.0) - 0.85;
-        float satDist = 39f;
+        double satA = t * (isActive ? 2.8 : 1.1) - 0.8;
+        float satDist = 44f;
         float satX = 50f + (float) (Math.cos(satA) * satDist);
-        float satY = 50f + (float) (Math.sin(satA) * satDist);
-        canvas.drawCircle(satX, satY, 3.4f, fill(pal.accent));
+        float satY = 50f + (float) (Math.sin(satA) * satDist * 0.88);
+        canvas.drawCircle(satX, satY, 4.6f, fill(pal.accent));
         canvas.restore();
     }
 

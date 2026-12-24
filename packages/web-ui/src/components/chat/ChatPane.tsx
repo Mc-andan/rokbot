@@ -60,6 +60,7 @@ import {
 } from './VoiceCallOverlay';
 
 const EMPTY_ENTRIES: never[] = [];
+const MAX_KEEP_ALIVE_CHATS = 6;
 
 export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
   const lang = useSessionStore((s) => s.lang);
@@ -137,10 +138,60 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [toolSteps, setToolSteps] = useState<RunInspectorStep[]>([]);
 
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const agent = useMemo(
-    () => agents.find((a) => a.id === selectedAgentId) ?? null,
-    [agents, selectedAgentId],
+    () => (selectedAgentId ? agentById.get(selectedAgentId) ?? null : null),
+    [agentById, selectedAgentId],
   );
+  const [keepAliveIds, setKeepAliveIds] = useState<string[]>(() =>
+    selectedAgentId ? [selectedAgentId] : [],
+  );
+  const lruOrderRef = useRef<string[]>(selectedAgentId ? [selectedAgentId] : []);
+
+  // Stable insertion-ordered keep-alive list so DOM nodes never move (moving resets scrollTop).
+  useEffect(() => {
+    if (!agent) return;
+    const validSet = new Set(agents.map((a) => a.id));
+    lruOrderRef.current = [
+      agent.id,
+      ...lruOrderRef.current.filter((id) => id !== agent.id && validSet.has(id)),
+    ];
+    setKeepAliveIds((prev) => {
+      const next = prev.filter((id) => validSet.has(id));
+      if (!next.includes(agent.id)) {
+        next.push(agent.id);
+      }
+      while (next.length > MAX_KEEP_ALIVE_CHATS) {
+        let evictIdx = -1;
+        let oldestRank = -1;
+        for (let i = 0; i < next.length; i += 1) {
+          const candidate = next[i]!;
+          if (candidate === agent.id) continue;
+          const rank = lruOrderRef.current.indexOf(candidate);
+          const effectiveRank = rank === -1 ? Number.MAX_SAFE_INTEGER : rank;
+          if (effectiveRank > oldestRank) {
+            oldestRank = effectiveRank;
+            evictIdx = i;
+          }
+        }
+        if (evictIdx < 0) break;
+        next.splice(evictIdx, 1);
+      }
+      if (next.length === prev.length && next.every((id, i) => id === prev[i])) {
+        return prev;
+      }
+      return next;
+    });
+  }, [agent, agents]);
+
+  const mountedChatIds = useMemo(() => {
+    const validSet = new Set(agents.map((a) => a.id));
+    const list = keepAliveIds.filter((id) => validSet.has(id));
+    if (agent && !list.includes(agent.id)) {
+      list.push(agent.id);
+    }
+    return list;
+  }, [agent, agents, keepAliveIds]);
   const activeExchange =
     agentExchangeTarget && agent && agentExchangeTarget.agentId === agent.id
       ? agentExchangeTarget
@@ -341,7 +392,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       clearChatFindHighlights();
       return;
     }
-    applyChatFindHighlights(chatPaneRootRef.current, findQuery, findIndex);
+    const activeTranscriptEl =
+      (chatPaneRootRef.current?.querySelector('[data-testid="transcript-list"]') as HTMLElement | null) ??
+      chatPaneRootRef.current;
+    applyChatFindHighlights(activeTranscriptEl, findQuery, findIndex);
     return () => {
       clearChatFindHighlights();
     };
@@ -1227,25 +1281,48 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {/* Floating Voice Call Card pinned at top-center while chat stays 100% visible & interactive */}
       {!hostedInWorkspace && <VoiceCallFeedbackSheet />}
 
-      {/* Transcript */}
-      <TranscriptList
-        agentId={agent.id}
-        agentName={agent.name}
-        avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-        avatarShape={(agent as { avatarShape?: string }).avatarShape}
-        avatarColor={(agent as { avatarColor?: string }).avatarColor}
-        avatarUrl={agent.avatarUrl}
-        avatarDataUrl={agent.avatarDataUrl}
-        avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-        isRunning={Boolean(agent.isRunning)}
-        isComposingMessage={Boolean(agent.isComposingMessage)}
-        needsUser={Boolean(agent.pendingAction || agent.awaitingUserResponse)}
-        isGroup={agent.isGroup}
-        highlightQuery={findOpen ? findQuery.trim() : ''}
-        onOpenToolDrawer={handleOpenToolDrawer}
-        onToolStepsChange={setToolSteps}
-        onOpenDetailTab={handleOpenDetailOrComputerTab}
-      />
+      {/* Transcript keep-alive pool: visibility-hidden preserves Virtuoso measurements & scrollTop */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        {mountedChatIds.map((chatId) => {
+          const paneAgent = agentById.get(chatId);
+          if (!paneAgent) return null;
+          const isActivePane = chatId === agent.id;
+          return (
+            <div
+              key={chatId}
+              aria-hidden={!isActivePane}
+              data-keepalive-agent={chatId}
+              data-keepalive-active={isActivePane ? 'true' : 'false'}
+              className={`absolute inset-0 flex flex-col min-h-0 ${
+                isActivePane
+                  ? 'visible pointer-events-auto z-[1]'
+                  : 'invisible pointer-events-none z-0'
+              }`}
+            >
+              <TranscriptList
+                agentId={paneAgent.id}
+                agentName={paneAgent.name}
+                agentPreviewText={paneAgent.lastMessagePreview ?? undefined}
+                avatarStyle={(paneAgent as { avatarStyle?: string }).avatarStyle}
+                avatarShape={(paneAgent as { avatarShape?: string }).avatarShape}
+                avatarColor={(paneAgent as { avatarColor?: string }).avatarColor}
+                avatarUrl={paneAgent.avatarUrl}
+                avatarDataUrl={paneAgent.avatarDataUrl}
+                avatarVersion={(paneAgent as { avatarVersion?: string | number | null }).avatarVersion}
+                isRunning={Boolean(paneAgent.isRunning)}
+                isComposingMessage={Boolean(paneAgent.isComposingMessage)}
+                needsUser={Boolean(paneAgent.pendingAction || paneAgent.awaitingUserResponse)}
+                isGroup={paneAgent.isGroup}
+                isActive={isActivePane}
+                highlightQuery={isActivePane && findOpen ? findQuery.trim() : ''}
+                onOpenToolDrawer={handleOpenToolDrawer}
+                onToolStepsChange={isActivePane ? setToolSteps : undefined}
+                onOpenDetailTab={handleOpenDetailOrComputerTab}
+              />
+            </div>
+          );
+        })}
+      </div>
 
       {/* Composer or Multi-select floating bottom pill */}
       {multiSelectMode ? (

@@ -37,6 +37,7 @@ import {
   UpdatesAboutSettingsPanel,
 } from './SettingsPanelsB';
 import { CodingWorkbenchView } from '@/components/coding-workbench';
+import { isPluginEnabledInRuntime, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 
 interface NavGroupItem {
   id: SettingsAnchor;
@@ -201,15 +202,21 @@ function resolveNavItem(active: SettingsAnchor): NavGroupItem {
 const MEMBER_HIDDEN_ALWAYS = new Set<SettingsAnchor>(['models', 'autoreview', 'migrate', 'diagnostics']);
 const MEMBER_HIDDEN_WEB_ONLY = new Set<SettingsAnchor>(['connectors', 'coding-workbench', 'computers']);
 
-function getVisibleNavGroups(isMember: boolean, isDesktop: boolean): NavGroup[] {
-  if (!isMember) return NAV_GROUPS;
+function getVisibleNavGroups(
+  isMember: boolean,
+  isDesktop: boolean,
+  codingWorkbenchEnabled: boolean,
+): NavGroup[] {
   return NAV_GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter(
-      (it) =>
+    items: g.items.filter((it) => {
+      if (it.id === 'coding-workbench' && !codingWorkbenchEnabled) return false;
+      if (!isMember) return true;
+      return (
         !MEMBER_HIDDEN_ALWAYS.has(it.id) &&
-        (isDesktop || !MEMBER_HIDDEN_WEB_ONLY.has(it.id)),
-    ),
+        (isDesktop || !MEMBER_HIDDEN_WEB_ONLY.has(it.id))
+      );
+    }),
   })).filter((g) => g.items.length > 0);
 }
 
@@ -223,9 +230,11 @@ export const SettingsModal: React.FC = () => {
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isDesktop = Boolean(getDesktopBridge());
   const isMember = isMemberAccount(activeAccount);
+  const { runtime: pluginRuntime } = usePluginRuntime();
+  const codingWorkbenchEnabled = isPluginEnabledInRuntime(pluginRuntime, 'coding-workbench');
   const visibleGroups = React.useMemo(
-    () => getVisibleNavGroups(isMember, isDesktop),
-    [isMember, isDesktop],
+    () => getVisibleNavGroups(isMember, isDesktop, codingWorkbenchEnabled),
+    [isMember, isDesktop, codingWorkbenchEnabled],
   );
   const isActiveVisible = React.useMemo(() => {
     const normalized: SettingsAnchor = active === 'about' ? 'updates' : active;

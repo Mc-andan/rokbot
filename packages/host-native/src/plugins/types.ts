@@ -47,6 +47,7 @@ export interface PluginWorkbenchTabDef {
   renderMode: 'iframe' | 'native-component' | 'ports-grid';
   componentId?: string;
   entryUrl?: string;
+  uiPath?: string;
   keepAlive?: boolean;
   order?: number;
 }

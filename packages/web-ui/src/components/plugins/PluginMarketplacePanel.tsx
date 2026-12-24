@@ -225,7 +225,30 @@ export const PluginMarketplacePanel: React.FC = () => {
       load();
       pushDedupedToast(bi('插件已安装并启用', 'Plugin installed & enabled', lang), 'success');
     } catch (err) {
-      pushDedupedToast(err instanceof Error ? err.message : bi('安装失败', 'Install failed', lang), 'danger');
+      const msg = err instanceof Error ? err.message : '';
+      if (/Plugin SDK loader is unavailable|Unsupported __host__ plugin command/i.test(msg)) {
+        if (pluginId === 'agy-remote') {
+          try {
+            await api.togglePlugin('agy-remote', true);
+            bumpPluginRuntimeRevision();
+            load();
+            pushDedupedToast(bi('已启用反重力远程插件', 'Antigravity Remote plugin enabled', lang), 'success');
+            return;
+          } catch {
+            // fall through to clear compatibility toast
+          }
+        }
+        pushDedupedToast(
+          bi(
+            '当前连接的旧版 Host 或远程桌面未内置 Plugin SDK 加载器，请升级桌面端或切换到新版 Host 后再安装插件。',
+            'The connected legacy Host or remote desktop does not include the Plugin SDK loader. Please upgrade the desktop app or switch to the new Host to install plugins.',
+            lang,
+          ),
+          'danger',
+        );
+        return;
+      }
+      pushDedupedToast(msg || bi('安装失败', 'Install failed', lang), 'danger');
     } finally {
       inFlightRef.current.delete(pluginId);
       setBusyId(null);
@@ -445,11 +468,11 @@ export const PluginMarketplacePanel: React.FC = () => {
   };
 
   const handleOpenUiPanel = async (pluginId: string, title: string) => {
-    if (pluginId === 'agy-remote' || pluginId === 'coding-workbench') {
+    if (pluginId === 'agy-remote' || pluginId === 'coding-workbench' || pluginId === 'coding-agents') {
       const ui = useUiStore.getState();
       ui.closeConnectors();
       ui.closeSettings();
-      ui.openWorkbenchTab(pluginId);
+      ui.openWorkbenchTab(pluginId === 'coding-agents' ? 'coding-workbench' : pluginId);
       return;
     }
     const themeParam = appearance === 'dark' ? 'dark' : 'light';
@@ -1013,7 +1036,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                         </button>
                       ) : (
                         <>
-                          {item.hasUi && (
+                          {item.hasUi && isEnabled && (
                             <button
                               type="button"
                               data-testid={`plugin-open-ui-${item.id}`}

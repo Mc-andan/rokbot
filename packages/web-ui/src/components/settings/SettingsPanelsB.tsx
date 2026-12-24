@@ -36,6 +36,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api, type AgyMachineInfo, type ComputerNodeInfo } from '@/transport';
+import { isPluginEnabledInRuntime, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 import {
   getDesktopBridge,
   openHostAdminUrl,
@@ -1082,6 +1083,8 @@ export const ComputersSettingsPanel: React.FC = () => {
   const closeSettings = useUiStore((s) => s.closeSettings);
   const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
   const pushToast = useUiStore((s) => s.pushToast);
+  const { runtime: pluginRuntime } = usePluginRuntime();
+  const agyRemoteEnabled = isPluginEnabledInRuntime(pluginRuntime, 'agy-remote');
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
   const [agyMachines, setAgyMachines] = useState<AgyMachineInfo[]>([]);
   const [agyBusyId, setAgyBusyId] = useState<string | null>(null);
@@ -1096,10 +1099,14 @@ export const ComputersSettingsPanel: React.FC = () => {
       .then((r) => setComputers(r.computers ?? []))
       .catch(() => undefined)
       .finally(() => setRefreshing(false));
-    void api
-      .listAgyMachines()
-      .then((list) => setAgyMachines(list))
-      .catch(() => undefined);
+    if (agyRemoteEnabled) {
+      void api
+        .listAgyMachines()
+        .then((list) => setAgyMachines(list))
+        .catch(() => undefined);
+    } else {
+      setAgyMachines([]);
+    }
   };
 
   const toggleAgyCaffeinate = async (machine: AgyMachineInfo) => {
@@ -1141,7 +1148,8 @@ export const ComputersSettingsPanel: React.FC = () => {
     if (bridge) {
       void bridge.codex.status().then(setCodexInfo).catch(() => undefined);
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agyRemoteEnabled]);
 
   const primaryHost =
     computers.find((c) => c.connected)?.hostname ||
@@ -1314,7 +1322,8 @@ export const ComputersSettingsPanel: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Antigravity 远程托管 (AGY Remote L2 Fusion) */}
+      {/* 3. Antigravity 远程托管 (AGY Remote L2 Fusion — shown only when plugin is enabled) */}
+      {agyRemoteEnabled && (
       <section data-testid="computers-agy-remote-section" className="space-y-2">
         <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--rok-text-muted)]">
           <span>{bi('Antigravity 远程托管', 'Antigravity Remote Hosting', lang)}</span>
@@ -1409,6 +1418,7 @@ export const ComputersSettingsPanel: React.FC = () => {
           )}
         </div>
       </section>
+      )}
 
       {/* Quick links to Auto Review & Diagnostics */}
       <div className="flex flex-wrap items-center gap-2 pt-1">

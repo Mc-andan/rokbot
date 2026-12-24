@@ -354,13 +354,13 @@ body,
 }
 
 .rok-orb-satellite {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: rok-orb-satellite-orbit 7.2s linear infinite;
+  transform-origin: 0px 0px;
+  animation: rok-orb-satellite-orbit 5.7s linear infinite;
+  will-change: transform;
 }
 
 .rok-orb-satellite-active {
-  animation-duration: 2.6s;
+  animation-duration: 2.2s;
 }
 
 .rok-living-sway {

@@ -126,7 +126,22 @@ export function parseDeepLink(raw: string): DesktopDeepLink | null {
       return { kind: 'settings', anchor: 'updates', query: parseQuery(parsed) };
     }
     if (host === 'plugins') {
-      return { kind: 'settings', anchor: 'plugins', query: parseQuery(parsed) };
+      const query = parseQuery(parsed);
+      const pluginId = segments[0]?.trim();
+      if (pluginId && VALID_AGENT_ID.test(pluginId)) {
+        const tabId = query.tab?.trim() || undefined;
+        const conversationId = (query.c || query.conversationId)?.trim() || undefined;
+        const machineId = query.machine?.trim() || undefined;
+        return {
+          kind: 'plugin',
+          pluginId,
+          ...(tabId ? { tabId } : {}),
+          ...(conversationId ? { conversationId } : {}),
+          ...(machineId ? { machineId } : {}),
+          query,
+        };
+      }
+      return { kind: 'settings', anchor: 'plugins', query };
     }
     if ((host === 'oauth' && (segments[0] ?? '').toLowerCase() === 'callback') || host === 'oauth-callback') {
       const state = parsed.searchParams.get('state')?.trim() ?? '';

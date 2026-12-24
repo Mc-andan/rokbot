@@ -6,6 +6,7 @@ import UserNotifications
 
 extension Notification.Name {
     static let rokBotOpenAgentFromNotification = Notification.Name("RokBotOpenAgentFromNotification")
+    static let rokBotOpenDeepLinkFromNotification = Notification.Name("RokBotOpenDeepLinkFromNotification")
 }
 
 @MainActor
@@ -291,7 +292,14 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         )
     }
 
-    func deliverLocal(id: String, title: String, body: String, agentId: String, type: String = "reply") {
+    func deliverLocal(
+        id: String,
+        title: String,
+        body: String,
+        agentId: String,
+        type: String = "reply",
+        deepLink: String? = nil
+    ) {
         let dedupId = id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "local-\(UUID().uuidString)"
             : id
@@ -307,10 +315,11 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         content.title = title.isEmpty ? "RokBot" : title
         content.body = body.isEmpty ? L10n.t("你有一条新消息", "You have a new message") : body
         content.sound = resolvedNotificationSound()
+        let resolvedLink = (deepLink?.isEmpty == false ? deepLink! : "rokbot-local://agent/\(agentId)")
         content.userInfo = [
             "agentId": agentId,
             "type": type,
-            "deepLink": "rokbot-local://agent/\(agentId)"
+            "deepLink": resolvedLink
         ]
         if #available(iOS 15.0, *) {
             content.interruptionLevel = type == "attention" ? .timeSensitive : .active
@@ -343,7 +352,22 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     ) {
         let info = response.notification.request.content.userInfo
         let agentId = info["agentId"] as? String
-        if let agentId, !agentId.isEmpty {
+        let deepLink = info["deepLink"] as? String
+        let lowerLink = deepLink?.lowercased() ?? ""
+        let isPluginLink =
+            lowerLink.hasPrefix("rokbot://plugins/") ||
+            lowerLink.hasPrefix("rokbot-local://plugins/") ||
+            agentId?.lowercased() == "agy-remote"
+        if isPluginLink {
+            let targetLink = (deepLink?.isEmpty == false) ? deepLink! : "rokbot://plugins/agy-remote"
+            Task { @MainActor in
+                NotificationCenter.default.post(
+                    name: .rokBotOpenDeepLinkFromNotification,
+                    object: nil,
+                    userInfo: ["deepLink": targetLink]
+                )
+            }
+        } else if let agentId, !agentId.isEmpty {
             Task { @MainActor in
                 NotificationCenter.default.post(
                     name: .rokBotOpenAgentFromNotification,

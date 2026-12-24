@@ -692,10 +692,10 @@ describe('UI components', () => {
 
     expect(screen.getByTestId('group-speaker-avatar-m1')).toBeInTheDocument();
     expect(screen.getByTestId('group-speaker-header')).toHaveTextContent('研发助手');
-    expect(screen.getByTestId('composer-group-mention-strip')).toBeInTheDocument();
-
-    await userEvent.click(screen.getByTestId('quick-mention-m2'));
-    expect((screen.getByTestId('composer-input') as HTMLTextAreaElement).value).toBe('@运维助手 ');
+    expect(
+      screen.getByTestId('group-speaker-header').contains(screen.getByTestId('group-speaker-avatar-m1')),
+    ).toBe(true);
+    expect(screen.queryByTestId('composer-group-mention-strip')).not.toBeInTheDocument();
 
     sugSpy.mockRestore();
     plugSpy.mockRestore();

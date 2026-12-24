@@ -18,6 +18,44 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.21',
+    date: '2026-12-25',
+    highlightsZh: [
+      '新版 Host 插件化三层深度集成：常驻保活工作台（Antigravity 远程 / Codex & Claude 编码工作台 / 本地端口预览）、电脑托管状态融合、消息菜单交给工作台、/agy 与 /workbench 命令，以及任务完成通知点击直达对应会话。',
+      '全端支持流式语音转写，说话时实时增量出字且无重复。',
+      '修复桌面端顶部悬浮通话与操作按钮被窗口拖拽拦截的问题，修复反重力 AGY Remote 桌面端黑屏，兼容全局搜索 searchMessages。',
+      '修复群聊 Bot 改名同步、头像置于名称左侧并移除冗余快速 @ 栏。',
+    ],
+    highlightsEn: [
+      'Deep 3-layer plugin integration for New Host: persistent keep-alive workbench hub (Antigravity Remote / Codex & Claude Coding Workbench / Local Port Preview), computer hosting status fusion, message handoff actions, /agy & /workbench slash commands, and task-done notification deep-links.',
+      'Streaming voice dictation across all supported clients with live incremental transcription and deduplication.',
+      'Fixed Electron top floating call/action buttons hijacked by window dragging, fixed AGY Remote black screen on Desktop, and added searchMessages fallback compatibility.',
+      'Synced live Bot renames in group chats, moved speaker avatars to the left of names, and removed the redundant quick @ strip.',
+    ],
+    items: [
+      {
+        zh: '新版 Host 插件化三层深度集成：常驻保活工作台（Antigravity 远程 / Codex & Claude 编码工作台 / 本地端口预览）、电脑托管状态融合、消息菜单交给工作台、/agy 与 /workbench 命令，以及任务完成通知点击直达对应会话。',
+        en: 'Deep 3-layer plugin integration for New Host: persistent keep-alive workbench hub (Antigravity Remote / Codex & Claude Coding Workbench / Local Port Preview), computer hosting status fusion, message handoff actions, /agy & /workbench slash commands, and task-done notification deep-links.',
+        platforms: ['all'],
+      },
+      {
+        zh: '全端支持流式语音转写，说话时实时增量出字且无重复。',
+        en: 'Streaming voice dictation across all supported clients with live incremental transcription and deduplication.',
+        platforms: ['all'],
+      },
+      {
+        zh: '修复桌面端顶部悬浮通话与操作按钮被窗口拖拽拦截的问题，修复反重力 AGY Remote 桌面端黑屏，兼容全局搜索 searchMessages。',
+        en: 'Fixed Electron top floating call/action buttons hijacked by window dragging, fixed AGY Remote black screen on Desktop, and added searchMessages fallback compatibility.',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '修复群聊 Bot 改名同步、头像置于名称左侧并移除冗余快速 @ 栏。',
+        en: 'Synced live Bot renames in group chats, moved speaker avatars to the left of names, and removed the redundant quick @ strip.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.20',
     date: '2026-12-24',
     highlightsZh: [

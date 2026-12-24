@@ -218,6 +218,10 @@ public final class ChatViewModel {
     public private(set) var approvalErrorByEntryId: [String: String] = [:]
     public private(set) var isLoadingTTS: Bool = false
     public private(set) var isTranscribingDictation: Bool = false
+    private var dictationBaseText: String = ""
+    private var dictationStreamTask: Task<Void, Never>?
+    private var lastPartialWavBytes: Int = 0
+    private var lastPartialTranscript: String = ""
 
     // Composer & drafts
     public var composerText: String = "" {
@@ -1482,16 +1486,62 @@ public final class ChatViewModel {
         audioHelper.stopPlayback()
     }
 
+    private func mergeDictationText(base: String, spoken: String) -> String {
+        let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedBase.isEmpty ? trimmed : "\(trimmedBase) \(trimmed)"
+    }
+
+    public func startDictationStreaming() {
+        dictationBaseText = composerText
+        lastPartialWavBytes = 0
+        lastPartialTranscript = ""
+        dictationStreamTask?.cancel()
+        dictationStreamTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled, let self, self.audioHelper.isRecording else { break }
+                if self.audioHelper.isDictationPaused { continue }
+                guard let wav = self.audioHelper.snapshotDictationWavData() else { continue }
+                if wav.count - self.lastPartialWavBytes < 16_000 { continue }
+                if let text = try? await self.http.transcribeAudio(wavBase64: wav.base64EncodedString()) {
+                    guard !Task.isCancelled, self.audioHelper.isRecording else { break }
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        self.lastPartialWavBytes = wav.count
+                        self.lastPartialTranscript = trimmed
+                        self.composerText = self.mergeDictationText(base: self.dictationBaseText, spoken: trimmed)
+                    }
+                }
+            }
+        }
+    }
+
     @discardableResult
     public func stopDictationAndTranscribe(autoSend: Bool = false) async -> String? {
+        dictationStreamTask?.cancel()
+        dictationStreamTask = nil
+        let base = dictationBaseText
+        let cachedBytes = lastPartialWavBytes
+        let cachedText = lastPartialTranscript
+        lastPartialWavBytes = 0
+        lastPartialTranscript = ""
         guard let wav = audioHelper.stopDictationRecording() else { return nil }
+        if wav.count == cachedBytes && !cachedText.isEmpty {
+            composerText = mergeDictationText(base: base, spoken: cachedText)
+            if autoSend {
+                await sendMessage()
+            }
+            return cachedText
+        }
         isTranscribingDictation = true
         defer { isTranscribingDictation = false }
         do {
             let text = try await http.transcribeAudio(wavBase64: wav.base64EncodedString())
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                composerText = composerText.isEmpty ? trimmed : "\(composerText) \(trimmed)"
+                composerText = mergeDictationText(base: base, spoken: trimmed)
                 if autoSend {
                     await sendMessage()
                 }
@@ -1504,7 +1554,13 @@ public final class ChatViewModel {
     }
 
     public func cancelDictation() {
+        dictationStreamTask?.cancel()
+        dictationStreamTask = nil
+        let base = dictationBaseText
+        lastPartialWavBytes = 0
+        lastPartialTranscript = ""
         audioHelper.cancelDictationRecording()
+        composerText = base
     }
 
     public func searchInChat() async {

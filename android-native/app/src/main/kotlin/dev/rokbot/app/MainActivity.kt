@@ -75,6 +75,7 @@ import dev.rokbot.app.ui.home.ThreadsScreen
 import dev.rokbot.app.ui.pairing.ConnectDeepLink
 import dev.rokbot.app.ui.pairing.PairingScreen
 import dev.rokbot.app.ui.pairing.WelcomeScreen
+import dev.rokbot.app.ui.plugins.PluginWebPanelDialog
 import dev.rokbot.app.ui.settings.*
 import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
@@ -107,6 +108,7 @@ private data class RootConfig(
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<Uri?>(null)
+    private val activePluginDeepLinkPanel = MutableStateFlow<Triple<String, String, String>?>(null)
     private var resumeRefreshJob: Job? = null
 
     private val repository: ChatRepository
@@ -161,6 +163,7 @@ class MainActivity : ComponentActivity() {
             val voiceCallController = remember { VoiceCallSessionController() }
             val toastController = remember { RokBotToastController() }
             val deepLink by pendingDeepLink.collectAsState()
+            val pluginDeepLinkPanel by activePluginDeepLinkPanel.collectAsState()
             val initialConnectParams = remember {
                 intent?.data?.toString()?.let { ConnectDeepLink.parse(it) }
             }
@@ -440,6 +443,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                             }
+                            pluginDeepLinkPanel?.let { (_, panelTitle, panelUrl) ->
+                                PluginWebPanelDialog(
+                                    title = panelTitle,
+                                    url = panelUrl,
+                                    onDismiss = { activePluginDeepLinkPanel.value = null }
+                                )
+                            }
                         }
                         }
                     }
@@ -474,6 +484,56 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
         pendingDeepLink.value = data
+    }
+
+    private fun openPluginDeepLinkPanel(
+        pluginId: String,
+        conversationId: String?,
+        machineId: String?,
+        gatewayUrl: String?
+    ) {
+        lifecycleScope.launch {
+            val base = (gatewayUrl
+                ?: repository.api.currentGatewayUrl()
+                ?: repository.api.resolveGatewayUrl()
+                ?: Storage.getGatewayUrl(this@MainActivity))
+                .orEmpty()
+                .trimEnd('/')
+            if (base.isBlank()) return@launch
+            val isDark = UiChrome.isDark(this@MainActivity)
+            val themeParam = if (isDark) "dark" else "light"
+            val langParam = if (Localize.isChinese(this@MainActivity)) "zh" else "en"
+            val ticketInfo = repository.api.issuePluginUiTicket(pluginId)
+            val basePath = if (pluginId == "agy-remote") {
+                if (!conversationId.isNullOrBlank()) {
+                    "/plugins/agy-remote/c/${Uri.encode(conversationId)}"
+                } else {
+                    "/plugins/agy-remote/"
+                }
+            } else {
+                "/plugin-ui/${Uri.encode(pluginId)}/"
+            }
+            val rawUrl = buildString {
+                if (ticketInfo != null && ticketInfo.second.isNotBlank() && conversationId.isNullOrBlank()) {
+                    append(if (ticketInfo.second.startsWith("http")) ticketInfo.second else "$base${if (ticketInfo.second.startsWith("/")) "" else "/"}${ticketInfo.second}")
+                } else {
+                    append("$base$basePath")
+                }
+                val params = mutableListOf("theme=$themeParam", "lang=$langParam")
+                if (ticketInfo != null && ticketInfo.first.isNotBlank() && !contains("ticket=")) {
+                    params.add("ticket=${Uri.encode(ticketInfo.first)}")
+                }
+                if (!machineId.isNullOrBlank() && !contains("machine=")) {
+                    params.add("machine=${Uri.encode(machineId)}")
+                }
+                if (params.isNotEmpty()) {
+                    append(if (contains("?")) "&" else "?")
+                    append(params.joinToString("&"))
+                }
+            }
+            val title = if (pluginId == "agy-remote") "Antigravity Remote" else pluginId
+            activePluginDeepLinkPanel.value = Triple(pluginId, title, rawUrl)
+        }
     }
 
     private fun isAboutDeepLink(uri: Uri?): Boolean {
@@ -534,8 +594,22 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (host == "plugins") {
+            val pluginId = parsed.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() } ?: "agy-remote"
+            val convId = parsed.getQueryParameter("c") ?: parsed.getQueryParameter("conversationId")
+            val machineId = parsed.getQueryParameter("machine")
+            openPluginDeepLinkPanel(pluginId, convId, machineId, gatewayUrl)
+            return
+        }
+
         if (host == "agent") {
             val agentId = AppContextHolder.parseAgentId(parsed) ?: parsed.pathSegments.firstOrNull()
+            if (agentId?.equals("agy-remote", ignoreCase = true) == true) {
+                val convId = parsed.getQueryParameter("c") ?: parsed.getQueryParameter("conversationId")
+                val machineId = parsed.getQueryParameter("machine")
+                openPluginDeepLinkPanel("agy-remote", convId, machineId, gatewayUrl)
+                return
+            }
             if (!agentId.isNullOrBlank()) {
                 repository.primeChatFromMemoryCache(agentId)
                 navController.navigate("home") {

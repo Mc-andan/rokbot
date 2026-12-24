@@ -1038,12 +1038,36 @@ fun ComposerBar(
             dictationJob?.cancel()
             dictationJob = scope.launch(Dispatchers.IO) {
                 var hitSizeCap = false
+                val dictationBaseText = latestTextValue.text
+                val lang = if (isZh) "zh" else null
+                var partialJob: kotlinx.coroutines.Job? = null
+                val lastPartialBytes = java.util.concurrent.atomic.AtomicInteger(0)
+                val lastPartialText = java.util.concurrent.atomic.AtomicReference("")
                 val pcmBytes = try {
                     recordDictationPcm16(
                         sampleRate = 16_000,
                         keepRecording = { isDictating && !dictationCancelled },
                         isPaused = { isDictationPaused },
                         onLevel = { lvl -> dictationRmsLevel = lvl },
+                        onSnapshot = { snap ->
+                            if (partialJob?.isActive != true && isDictating && !dictationCancelled) {
+                                partialJob = scope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        repository.api.transcribeAudio(wrapWavHeader(snap, 16_000), "audio/wav", lang)
+                                    }.onSuccess { res ->
+                                        val t = res.text.trim()
+                                        if (t.isNotBlank() && isDictating && !dictationCancelled) {
+                                            lastPartialBytes.set(snap.size)
+                                            lastPartialText.set(t)
+                                            val combined = if (dictationBaseText.isBlank()) t else "${dictationBaseText.trimEnd()} $t"
+                                            withContext(Dispatchers.Main) {
+                                                latestOnTextChange(TextFieldValue(combined, TextRange(combined.length)))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         onSizeLimitReached = {
                             hitSizeCap = true
                             scope.launch(Dispatchers.Main) {
@@ -1058,8 +1082,10 @@ fun ComposerBar(
                         }
                     )
                 } catch (e: CancellationException) {
+                    partialJob?.cancel()
                     throw e
                 } catch (e: Throwable) {
+                    partialJob?.cancel()
                     withContext(Dispatchers.Main) {
                         isDictating = false
                         isHoldDictating = false
@@ -1073,7 +1099,13 @@ fun ComposerBar(
                     return@launch
                 }
 
-                if (dictationCancelled) return@launch
+                partialJob?.cancel()
+                if (dictationCancelled) {
+                    withContext(Dispatchers.Main) {
+                        latestOnTextChange(TextFieldValue(dictationBaseText, TextRange(dictationBaseText.length)))
+                    }
+                    return@launch
+                }
                 if (pcmBytes.size < 1600) {
                     withContext(Dispatchers.Main) {
                         haptics.reject()
@@ -1086,10 +1118,20 @@ fun ComposerBar(
                     return@launch
                 }
 
+                val sendNow = dictationSendImmediately && !hitSizeCap
+                val cachedPartialText = lastPartialText.get()
+                if (pcmBytes.size == lastPartialBytes.get() && cachedPartialText.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        haptics.confirm()
+                        val combined = if (dictationBaseText.isBlank()) cachedPartialText else "${dictationBaseText.trimEnd()} $cachedPartialText"
+                        if (sendNow) latestOnDirectSend(combined)
+                        else latestOnTextChange(TextFieldValue(combined, TextRange(combined.length)))
+                    }
+                    return@launch
+                }
+
                 withContext(Dispatchers.Main) { isTranscribing = true }
                 val wav = wrapWavHeader(pcmBytes, 16_000)
-                val sendNow = dictationSendImmediately && !hitSizeCap
-                val lang = if (isZh) "zh" else null
                 runCatching { repository.api.transcribeAudio(wav, "audio/wav", lang) }
                     .onSuccess { res ->
                         withContext(Dispatchers.Main) {
@@ -1104,18 +1146,18 @@ fun ComposerBar(
                                 ).show()
                             } else if (sendNow) {
                                 haptics.confirm()
-                                val combined = if (latestTextValue.text.isBlank()) {
+                                val combined = if (dictationBaseText.isBlank()) {
                                     transcribed
                                 } else {
-                                    "${latestTextValue.text.trimEnd()} $transcribed"
+                                    "${dictationBaseText.trimEnd()} $transcribed"
                                 }
                                 latestOnDirectSend(combined)
                             } else {
                                 haptics.confirm()
-                                val combined = if (latestTextValue.text.isBlank()) {
+                                val combined = if (dictationBaseText.isBlank()) {
                                     transcribed
                                 } else {
-                                    "${latestTextValue.text.trimEnd()} $transcribed"
+                                    "${dictationBaseText.trimEnd()} $transcribed"
                                 }
                                 latestOnTextChange(TextFieldValue(combined, TextRange(combined.length)))
                             }
@@ -1280,9 +1322,7 @@ fun ComposerBar(
     }
 
     val showAcceptChip = inlineCompletion.isNotBlank() && editingState == null && !isDictating
-    val showGroupMemberStrip = agent.isGroup && groupMembers.isNotEmpty() && activeTrigger == null &&
-        !showEmptySuggestionsStrip && !showLocalMatchStrip && !showAcceptChip
-    val hasFloatingOverlay = activeTrigger != null || showAcceptChip || showGroupMemberStrip ||
+    val hasFloatingOverlay = activeTrigger != null || showAcceptChip ||
         showEmptySuggestionsStrip || showLocalMatchStrip
 
     val overlayComposable: @Composable () -> Unit = {
@@ -1393,60 +1433,6 @@ fun ComposerBar(
                                 tint = colors.textMuted,
                                 modifier = Modifier.size(14.dp)
                             )
-                        }
-                    }
-                }
-
-                if (showGroupMemberStrip) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(32.dp)
-                            .holdBackSwipeWhileDragging()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        groupMembers.forEach { member ->
-                            val name = member.name.ifBlank { member.id }
-                            Surface(
-                                onClick = {
-                                    haptics.tick()
-                                    val current = textValue.text
-                                    val prefix = if (current.isEmpty() || current.endsWith(" ") || current.endsWith("\n")) current else "$current "
-                                    val updated = "$prefix@$name "
-                                    onTextChange(TextFieldValue(updated, TextRange(updated.length)))
-                                    runCatching { focusRequester.requestFocus() }
-                                    keyboardController?.show()
-                                },
-                                shape = RoundedCornerShape(13.dp),
-                                color = colors.bgCard,
-                                border = BorderStroke(RokBotSize.border, colors.border),
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .widthIn(max = 200.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 4.dp, end = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AgentAvatar(
-                                        agent = member,
-                                        allAgents = allAgents,
-                                        gatewayUrl = gatewayUrl,
-                                        size = 18.dp
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = "@$name",
-                                        color = colors.textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -3851,6 +3837,7 @@ private suspend fun recordDictationPcm16(
     keepRecording: () -> Boolean,
     isPaused: () -> Boolean = { false },
     onLevel: (Float) -> Unit,
+    onSnapshot: ((ByteArray) -> Unit)? = null,
     onSizeLimitReached: () -> Unit
 ): ByteArray {
     val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -3868,6 +3855,8 @@ private suspend fun recordDictationPcm16(
     }
     val out = ByteArrayOutputStream()
     val buf = ByteArray(2048)
+    var lastSnapMs = System.currentTimeMillis()
+    var lastSnapBytes = 0
     try {
         recorder.startRecording()
         while (currentCoroutineContext().isActive && keepRecording()) {
@@ -3892,6 +3881,14 @@ private suspend fun recordDictationPcm16(
                     i += 2
                 }
                 onLevel((peak / 32768f).coerceIn(0f, 1f))
+                if (onSnapshot != null) {
+                    val now = System.currentTimeMillis()
+                    if (out.size() - lastSnapBytes >= 16_000 && now - lastSnapMs >= 1200L) {
+                        lastSnapBytes = out.size()
+                        lastSnapMs = now
+                        onSnapshot(out.toByteArray())
+                    }
+                }
             }
         }
     } finally {

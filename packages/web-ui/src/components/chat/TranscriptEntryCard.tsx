@@ -60,6 +60,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 import { RichDomainCard } from './cards/RichDomainCard';
 import { Modal } from '@/components/common/Modal';
 import { ApprovalCard, ApprovalStackCard } from './ApprovalCard';
@@ -1153,6 +1154,7 @@ const RoutineSuggestionCard: React.FC<{
 }> = ({ agentId, suggestion }) => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
+  const { runtime: pluginRuntime } = usePluginRuntime(agentId);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(false);
 
@@ -1409,6 +1411,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   );
   const setActiveContextEntryId = useUiStore((s) => s.setActiveContextEntryId);
   const pushToast = useUiStore((s) => s.pushToast);
+  const { runtime: pluginRuntime } = usePluginRuntime(agentId);
 
   const rawEntryAuthor =
     item.kind === 'entry'
@@ -1426,11 +1429,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     rawEntryAuthor?.author?.name || rawEntryAuthor?.senderName || rawEntryAuthor?.authorName;
   const matchedAuthor = useRosterStore((s) => {
     if (!isGroup || (!authorIdForLookup && !authorNameForLookup)) return undefined;
-    return s.agents.find(
-      (a) =>
-        (authorIdForLookup && a.id === authorIdForLookup) ||
-        (authorNameForLookup && a.name === authorNameForLookup),
-    );
+    if (authorIdForLookup) {
+      const byId = s.agents.find((a) => a.id === authorIdForLookup);
+      if (byId) return byId;
+    }
+    return authorNameForLookup
+      ? s.agents.find((a) => a.name === authorNameForLookup)
+      : undefined;
   });
   const rawInterBotTop =
     item.kind === 'entry'
@@ -2103,12 +2108,11 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   };
   const authorId = rawAuthor.author?.id || rawAuthor.authorId || rawAuthor.senderId;
   const senderLabel =
+    matchedAuthor?.name ||
     rawAuthor.author?.name ||
     rawAuthor.senderName ||
-    rawAuthor.authorName ||
-    matchedAuthor?.name;
+    rawAuthor.authorName;
   const showGroupSpeakerName = isGroup && !isUser && !groupedWithPrev && Boolean(senderLabel);
-  const showGroupAvatar = isGroup && !isUser && !groupedWithNext && Boolean(senderLabel);
   void showAuthorHeader;
 
   // Resolve Bot color for Group Chat per-author hue & botColorInChat accent
@@ -2474,8 +2478,47 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           ]
         : []),
     ];
+    const pluginMessageActions: MessagePopoverAction[] = textContent.trim()
+      ? (pluginRuntime?.slots?.['chat.message.actions'] ?? [])
+          .filter((item) => Boolean(item.actionId))
+          .map((item, idx) => ({
+            id: `plugin-msg-${item.pluginId}-${item.slotDefId}`,
+            label: bi(item.title?.zh || item.title?.en || item.pluginId, item.title?.en || item.title?.zh || item.pluginId, lang),
+            icon: <Monitor className="w-4 h-4" />,
+            dividerBefore: idx === 0 && group1.length + group2.length > 0,
+            onSelect: () => {
+              void api
+                .executePluginAction(item.pluginId, {
+                  actionId: item.actionId,
+                  slotId: item.slotDefId,
+                  agentId,
+                  payload: { text: textContent },
+                })
+                .then((res) => {
+                  if (res.openWorkbenchTab) {
+                    useUiStore.getState().openWorkbenchTab(res.openWorkbenchTab.tabId, {
+                      ...(res.openWorkbenchTab.machineId ? { machineId: res.openWorkbenchTab.machineId } : {}),
+                      ...(res.openWorkbenchTab.conversationId
+                        ? { conversationId: res.openWorkbenchTab.conversationId }
+                        : {}),
+                      ...(res.openWorkbenchTab.prompt ? { prompt: res.openWorkbenchTab.prompt } : {}),
+                    });
+                  }
+                  if (res.toast) {
+                    pushToast(bi(res.toast.zh || res.toast.en, res.toast.en || res.toast.zh, lang), 'success');
+                  }
+                })
+                .catch((err) => {
+                  pushToast(err instanceof Error ? err.message : bi('插件操作失败', 'Plugin action failed', lang), 'danger');
+                });
+            },
+          }))
+      : [];
+
     const group3 = group3Raw.map((a, idx) =>
-      idx === 0 && (group1.length > 0 || group2.length > 0) ? { ...a, dividerBefore: true } : a,
+      idx === 0 && (group1.length > 0 || group2.length > 0 || pluginMessageActions.length > 0)
+        ? { ...a, dividerBefore: true }
+        : a,
     );
 
     const group4: MessagePopoverAction[] =
@@ -2486,13 +2529,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               label: bi('删除', 'Delete', lang),
               icon: <Trash2 className="w-4 h-4" />,
               danger: true,
-              dividerBefore: group1.length + group2.length + group3.length > 0,
+              dividerBefore: group1.length + group2.length + pluginMessageActions.length + group3.length > 0,
               onSelect: () => setConfirmDeleteOpen(true),
             },
           ]
         : [];
 
-    return [...group1, ...group2, ...group3, ...group4];
+    return [...group1, ...group2, ...pluginMessageActions, ...group3, ...group4];
   })();
 
   const imageAtts = attachments.filter((a) => a.kind === 'image');
@@ -2984,9 +3027,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           </div>
         )}
 
-        {isGroup && !isUser && (
-          <div className="w-[27px] self-end mb-0.5 shrink-0 flex items-end justify-start">
-            {showGroupAvatar && senderLabel && (
+        <div
+          className={`flex flex-col min-w-0 ${
+            isUser ? 'items-end gap-1.5 max-w-[min(78%,600px)]' : 'items-start max-w-[min(86%,680px)]'
+          }`}
+        >
+          {showGroupSpeakerName && senderLabel && (
+            <div
+              data-testid="group-speaker-header"
+              className="flex items-center gap-1.5 mb-1 pl-0.5"
+            >
               <div
                 data-testid={`group-speaker-avatar-${matchedAuthor?.id ?? authorId ?? senderLabel}`}
                 className="shrink-0"
@@ -3004,21 +3054,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                   size={20}
                 />
               </div>
-            )}
-          </div>
-        )}
-
-        <div
-          className={`flex flex-col min-w-0 ${
-            isUser ? 'items-end gap-1.5 max-w-[min(78%,600px)]' : 'items-start max-w-[min(86%,680px)]'
-          }`}
-        >
-          {showGroupSpeakerName && senderLabel && (
-            <div
-              data-testid="group-speaker-header"
-              style={{ paddingLeft: 12 }}
-              className="flex items-center gap-1.5 mb-1"
-            >
               <span
                 data-testid="group-speaker-name"
                 style={

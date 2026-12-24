@@ -125,9 +125,20 @@ export interface AppUpdateNotice {
   source: 'push' | 'auto-check';
 }
 
+export interface WorkbenchTabParams {
+  machineId?: string;
+  conversationId?: string;
+  prompt?: string;
+  promptNonce?: number;
+}
+
 interface UiState {
   route: AppRoute;
   mobileView: MobileView;
+  workspaceMode: 'chat' | 'workbench';
+  activeWorkbenchTabId: string | null;
+  mountedWorkbenchTabs: string[];
+  workbenchParams: Record<string, WorkbenchTabParams>;
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
   rightPanelWidth: number;
@@ -188,6 +199,8 @@ interface UiState {
 
   setRoute: (route: AppRoute) => void;
   setMobileView: (view: MobileView) => void;
+  openWorkbenchTab: (tabId: string, params?: Omit<WorkbenchTabParams, 'promptNonce'>) => void;
+  closeWorkbench: () => void;
   setRightPanelOpen: (open: boolean) => void;
   toggleRightPanel: () => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
@@ -301,6 +314,10 @@ function readStoredSidebarCollapsed(): boolean {
 export const useUiStore = create<UiState>((set, get) => ({
   route: 'login',
   mobileView: 'list',
+  workspaceMode: 'chat',
+  activeWorkbenchTabId: null,
+  mountedWorkbenchTabs: [],
+  workbenchParams: {},
   rightPanelOpen: false,
   rightPanelTab: 'detail',
   rightPanelWidth: 340,
@@ -360,6 +377,29 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   setRoute: (route) => set({ route }),
   setMobileView: (mobileView) => set({ mobileView }),
+  openWorkbenchTab: (tabId, params) =>
+    set((s) => {
+      const nextMounted = s.mountedWorkbenchTabs.includes(tabId)
+        ? s.mountedWorkbenchTabs
+        : [...s.mountedWorkbenchTabs, tabId];
+      const prevParams = s.workbenchParams[tabId] ?? {};
+      const nextParams: WorkbenchTabParams = {
+        ...prevParams,
+        ...(params?.machineId !== undefined ? { machineId: params.machineId } : {}),
+        ...(params?.conversationId !== undefined ? { conversationId: params.conversationId } : {}),
+        ...(params?.prompt !== undefined
+          ? { prompt: params.prompt, promptNonce: Date.now() }
+          : {}),
+      };
+      return {
+        workspaceMode: 'workbench',
+        activeWorkbenchTabId: tabId,
+        mountedWorkbenchTabs: nextMounted,
+        workbenchParams: { ...s.workbenchParams, [tabId]: nextParams },
+        settingsOpen: false,
+      };
+    }),
+  closeWorkbench: () => set({ workspaceMode: 'chat' }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   toggleRightPanel: () =>
     set((s) => ({
@@ -507,6 +547,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setToolDrawerEntry: (toolDrawerEntry) => set({ toolDrawerEntry }),
   dismissOverlaysForNavigation: () =>
     set({
+      workspaceMode: 'chat',
       settingsOpen: false,
       connectorsOpen: false,
       notificationsOpen: false,

@@ -1686,6 +1686,7 @@ private struct ChatContentView: View {
 
         case .single:
             let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+                ?? entry.senderName.flatMap { name in session.home.agents.first { $0.name == name } }
             let isGroup = agent?.isGroup ?? false
             let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
             let activeMatch = activeFindMatch
@@ -1702,7 +1703,6 @@ private struct ChatContentView: View {
                 isFirstInRun: firstInRun,
                 isLastInRun: lastInRun,
                 showGroupAuthor: shouldShowGroupAuthor(entry: entry, previous: prev),
-                showGroupBottomAvatar: shouldShowGroupBottomAvatar(entry: entry, next: next),
                 toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
                 pendingApprovalsCount: pendingApprovals.count,
                 isResolvingApproval: vm.resolvingApprovalIds.contains(entry.id),
@@ -2007,6 +2007,7 @@ private struct ChatContentView: View {
     @ViewBuilder
     private func overlayPreviewRow(for entry: TranscriptEntry) -> some View {
         let speakerAgent = entry.author.flatMap { session.home.agent(for: $0.id) }
+            ?? entry.senderName.flatMap { name in session.home.agents.first { $0.name == name } }
         let isGroup = agent?.isGroup ?? false
         let quotedEntry = entry.replyTo.flatMap { vm.entry(withId: $0) }
         let knownBots = session.home.agents.filter { !$0.isHiddenFromSidebar }
@@ -2023,7 +2024,6 @@ private struct ChatContentView: View {
             isFirstInRun: true,
             isLastInRun: true,
             showGroupAuthor: isGroup && entry.role != "user",
-            showGroupBottomAvatar: isGroup && entry.role != "user",
             toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
             pendingApprovalsCount: 0,
             isResolvingApproval: false,
@@ -2943,43 +2943,6 @@ private struct ChatContentView: View {
 
     // MARK: - Group @Bot Quick-Mention Strip
 
-    private func groupMentionStrip(members: [AgentSummary], palette p: RokBotPalette) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(members) { member in
-                    Button {
-                        RokBotHaptics.tick()
-                        let token = "@\(member.name) "
-                        if !vm.composerText.contains(token) {
-                            vm.composerText = vm.composerText.isEmpty ? token : "\(vm.composerText) \(token)"
-                        }
-                        composerFocused = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            AgentAvatarView(
-                                agent: member,
-                                size: 18,
-                                globalStyle: session.globalAvatarStyle,
-                                http: session.http
-                            )
-                            Text("@\(member.name)")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background(p.bgCard)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-        }
-        .padding(.bottom, 4)
-    }
-
     // MARK: - Floating Zero-Jitter Overlays (2pt above composerBar, 0.17s easeOut opacity + 3pt offset)
 
     @ViewBuilder
@@ -2987,10 +2950,6 @@ private struct ChatContentView: View {
         let overlayTransition = AnyTransition.opacity.combined(with: .offset(y: 3))
         let ghost = effectiveGhostCompletion
         let showGhostPill = !ghost.isEmpty && editingEntry == nil
-        let showGroupMembers: Bool = {
-            guard let agent, agent.isGroup, activeMentionTrigger == nil, !shouldShowSuggestionsStrip else { return false }
-            return !session.home.groupMembers(for: agent).isEmpty
-        }()
 
         VStack(spacing: 4) {
             if let trigger = activeMentionTrigger {
@@ -3010,18 +2969,11 @@ private struct ChatContentView: View {
                 focusGatedSuggestionsStrip(palette: p)
                     .transition(overlayTransition)
             }
-
-            if showGroupMembers, let agent {
-                let members = session.home.groupMembers(for: agent)
-                groupMentionStrip(members: members, palette: p)
-                    .transition(overlayTransition)
-            }
         }
         .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: shouldShowSuggestionsStrip)
         .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: showGhostPill)
         .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: activeMentionTrigger?.query)
         .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: activeSlashQuery)
-        .animation(.easeOut(duration: RokBotMotion.suggestionBarFade), value: showGroupMembers)
     }
 
     private func ghostAcceptPill(ghost: String, palette p: RokBotPalette) -> some View {
@@ -3090,6 +3042,7 @@ private struct ChatContentView: View {
         Task {
             do {
                 try await vm.audioHelper.requestAndStartDictationRecording()
+                vm.startDictationStreaming()
                 RokBotHaptics.lightClick()
             } catch DictationError.permissionDenied {
                 RokBotHaptics.reject()
@@ -3855,11 +3808,6 @@ private struct ChatContentView: View {
     private func shouldShowGroupAuthor(entry: TranscriptEntry, previous: TranscriptEntry?) -> Bool {
         guard let authorId = entry.author?.id else { return false }
         return previous?.author?.id != authorId
-    }
-
-    private func shouldShowGroupBottomAvatar(entry: TranscriptEntry, next: TranscriptEntry?) -> Bool {
-        guard let authorId = entry.author?.id else { return false }
-        return next?.author?.id != authorId
     }
 
     private func openComputerVNC(interactive: Bool = false) async {
@@ -5268,7 +5216,6 @@ private struct TranscriptRowView: View, Equatable {
             && lhs.isFirstInRun == rhs.isFirstInRun
             && lhs.isLastInRun == rhs.isLastInRun
             && lhs.showGroupAuthor == rhs.showGroupAuthor
-            && lhs.showGroupBottomAvatar == rhs.showGroupBottomAvatar
             && lhs.toolResult == rhs.toolResult
             && lhs.pendingApprovalsCount == rhs.pendingApprovalsCount
             && lhs.isResolvingApproval == rhs.isResolvingApproval
@@ -5308,7 +5255,6 @@ private struct TranscriptRowView: View, Equatable {
     let isFirstInRun: Bool
     let isLastInRun: Bool
     let showGroupAuthor: Bool
-    let showGroupBottomAvatar: Bool
     let toolResult: TranscriptEntry?
     let pendingApprovalsCount: Int
     let isResolvingApproval: Bool
@@ -5449,7 +5395,7 @@ private struct TranscriptRowView: View, Equatable {
                                 alignTrailing: isUserSide,
                                 onToggle: onToggleReaction
                             )
-                            .padding(.horizontal, isGroup && !isUserSide ? 30 : 4)
+                            .padding(.horizontal, 4)
                         }
                     }
                     .scaleEffect(isHighlighted ? 1.02 : 1.0, anchor: isUserSide ? .trailing : .leading)
@@ -5917,43 +5863,41 @@ private struct TranscriptRowView: View, Equatable {
                 }
             }
         } else if isGroup {
-            // Group chat 22pt bottom-left mini avatar + AuthorTint speaker label
-            HStack(alignment: .bottom, spacing: 8) {
-                if showGroupBottomAvatar {
-                    if let authorAgent {
-                        Button {
-                            onTapMemberAvatar(authorAgent)
-                        } label: {
-                            AgentAvatarView(
-                                agent: authorAgent,
-                                size: 22,
-                                globalStyle: globalStyle,
-                                http: http
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 2)
-                    } else if let author = entry.author {
-                        RokBotLivingAvatar(
-                            style: globalStyle,
-                            seed: author.id,
-                            name: author.name,
-                            size: 22
-                        )
-                        .padding(.bottom, 2)
-                    } else {
-                        Color.clear.frame(width: 22, height: 1)
-                    }
-                } else {
-                    Color.clear.frame(width: 22, height: 1)
-                }
-
+            // Group chat 20pt avatar to the left of AuthorTint speaker label
+            HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    if showGroupAuthor, let speakerName = authorAgent?.name ?? entry.author?.name, !speakerName.isEmpty {
-                        Text(speakerName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(authorTint?.strong ?? p.textSecondary)
-                            .padding(.leading, 2)
+                    if showGroupAuthor, let speakerName = authorAgent?.name ?? entry.author?.name ?? entry.senderName, !speakerName.isEmpty {
+                        let headerContent = HStack(spacing: 6) {
+                            if let authorAgent {
+                                AgentAvatarView(
+                                    agent: authorAgent,
+                                    size: 20,
+                                    globalStyle: globalStyle,
+                                    http: http
+                                )
+                            } else if let author = entry.author {
+                                RokBotLivingAvatar(
+                                    style: globalStyle,
+                                    seed: author.id,
+                                    name: speakerName,
+                                    size: 20
+                                )
+                            }
+                            Text(speakerName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(authorTint?.strong ?? p.textSecondary)
+                        }
+                        .padding(.leading, 2)
+                        if let authorAgent {
+                            Button {
+                                onTapMemberAvatar(authorAgent)
+                            } label: {
+                                headerContent
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            headerContent
+                        }
                     }
                     if let rid = entry.replyTo, !rid.isEmpty {
                         replyToQuotePill(replyId: rid, isUser: false, palette: p)

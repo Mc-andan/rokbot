@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { bi, formatListTime, stripMarkdownForPreview } from '@/lib/i18n';
+import { openPluginDeepLink, parsePluginDeepLink } from '@/lib/plugin-deeplink';
 import { api, getDesktopBridge, type ActivityInboxItem } from '@/transport';
 import { playNotificationSound } from '@/lib/sounds';
 import { useRosterStore } from '@/stores/roster-store';
@@ -296,7 +297,16 @@ export const NotificationsDrawer: React.FC = () => {
                     data-testid={`notification-item-${n.id}`}
                     onClick={() => {
                       markRead(n.id);
-                      if (target) selectAgent(target);
+                      const pluginLink =
+                        parsePluginDeepLink(n.deepLink) ||
+                        (n.agentId?.toLowerCase() === 'agy-remote'
+                          ? { pluginId: 'agy-remote', tabId: 'agy-remote', query: {} }
+                          : null);
+                      if (pluginLink) {
+                        openPluginDeepLink(pluginLink);
+                      } else if (target) {
+                        selectAgent(target);
+                      }
                       setOpen(false);
                     }}
                     className="w-full px-4 py-3 text-left hover:bg-[var(--rok-bg-surface-2)]/60 transition cursor-pointer flex gap-2.5"
@@ -457,20 +467,48 @@ export const NotificationsDrawer: React.FC = () => {
                             <span>{bi('重跑', 'Rerun', lang)}</span>
                           </button>
                         )}
-                        {targetAgent && (
-                          <button
-                            type="button"
-                            data-testid={`activity-jump-${item.id}`}
-                            onClick={() => {
-                              selectAgent(targetAgent);
-                              setOpen(false);
-                            }}
-                            className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <span>{bi('前往 Bot', 'Jump to Bot', lang)}</span>
-                            <ArrowUpRight className="w-3 h-3" />
-                          </button>
-                        )}
+                        {(() => {
+                          const rawDl =
+                            typeof item.payload?.deepLink === 'string'
+                              ? item.payload.deepLink
+                              : undefined;
+                          const pluginLink =
+                            parsePluginDeepLink(rawDl) ||
+                            (item.agentId?.toLowerCase() === 'agy-remote'
+                              ? { pluginId: 'agy-remote', tabId: 'agy-remote', query: {} }
+                              : null);
+                          if (pluginLink) {
+                            return (
+                              <button
+                                type="button"
+                                data-testid={`activity-open-plugin-${item.id}`}
+                                onClick={() => {
+                                  openPluginDeepLink(pluginLink);
+                                  setOpen(false);
+                                }}
+                                className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>{bi('打开工作台', 'Open', lang)}</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </button>
+                            );
+                          }
+                          if (!targetAgent) return null;
+                          return (
+                            <button
+                              type="button"
+                              data-testid={`activity-jump-${item.id}`}
+                              onClick={() => {
+                                selectAgent(targetAgent);
+                                setOpen(false);
+                              }}
+                              className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[var(--rok-text-primary)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>{bi('前往 Bot', 'Jump to Bot', lang)}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

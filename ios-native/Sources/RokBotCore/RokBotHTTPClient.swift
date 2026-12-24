@@ -452,7 +452,9 @@ public actor RokBotHTTPClient {
         do {
             let json = try await rpc("searchMessages", args: .object(args))
             return SearchAgentsResponse(json: json).normalized()
-        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 501 {
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501
+            || err.localizedDescription.localizedCaseInsensitiveContains("unknown gateway method")
+            || err.localizedDescription.localizedCaseInsensitiveContains("unknown-method") {
             let json = try await rpc("searchAgents", args: .object(args))
             return SearchAgentsResponse(json: json).normalized()
         }
@@ -475,8 +477,14 @@ public actor RokBotHTTPClient {
             args["continuation"] = .string(continuation)
             args["cursor"] = .string(continuation)
         }
-        let json = try await rpc("searchMedia", args: .object(args))
-        return SearchMediaResponse(json: json).normalized()
+        do {
+            let json = try await rpc("searchMedia", args: .object(args))
+            return SearchMediaResponse(json: json).normalized()
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501
+            || err.localizedDescription.localizedCaseInsensitiveContains("unknown gateway method")
+            || err.localizedDescription.localizedCaseInsensitiveContains("unknown-method") {
+            return SearchMediaResponse(json: .object([:]))
+        }
     }
 
     public func searchConversation(

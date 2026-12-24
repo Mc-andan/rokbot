@@ -174,6 +174,7 @@ export const IPC_ARG_SCHEMAS = {
   [IPC.HOST_ABORT]: z.string().min(1).max(256),
   [IPC.HOST_RPC]: z.tuple([z.string().min(1).max(256), z.unknown().optional()]),
   [IPC.HOST_RESOLVE_VNC_URL]: z.string().min(1).max(2048),
+  [IPC.HOST_RESOLVE_PLUGIN_UI_URL]: z.string().min(1).max(2048),
   [IPC.HOST_RESOLVE_VOICE_WS_URL]: z.string().min(1).max(4096),
   [IPC.HOST_STREAM_SUBSCRIBE]: z.object({
     stream: z.enum(['events', 'notifications']),

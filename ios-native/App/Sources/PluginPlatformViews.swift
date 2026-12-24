@@ -811,6 +811,98 @@ private struct PluginActionResultSheet: View {
     }
 }
 
+struct PluginDeepLinkPanelLoaderView: View {
+    let target: PluginPanelLaunchTarget
+    @Bindable var session: AppSessionViewModel
+    var onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var resolvedURL: URL? = nil
+    @State private var errorText: String? = nil
+
+    var body: some View {
+        let title = target.pluginId == "agy-remote" ? "Antigravity Remote" : target.pluginId
+        Group {
+            if let url = resolvedURL {
+                PluginSandboxedPanelSheet(title: title, url: url)
+            } else {
+                NavigationStack {
+                    VStack(spacing: 12) {
+                        if let errorText {
+                            Text(errorText)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                            Button(L10n.t("重试", "Retry")) {
+                                Task { await load() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        } else {
+                            ProgressView()
+                            Text(L10n.t("正在连接插件面板…", "Opening plugin panel…"))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L10n.t("关闭", "Close")) { onDismiss() }
+                        }
+                    }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    @MainActor
+    private func load() async {
+        errorText = nil
+        let isDark = (session.appearance == .dark) || (session.appearance == .system && scheme == .dark)
+        let themeParam = isDark ? "dark" : "light"
+        let basePath: String
+        if target.pluginId == "agy-remote" {
+            if let conv = target.conversationId, !conv.isEmpty,
+               let enc = conv.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+                basePath = "/plugins/agy-remote/c/\(enc)"
+            } else {
+                basePath = "/plugins/agy-remote/"
+            }
+        } else {
+            basePath = "/plugin-ui/\(target.pluginId)/"
+        }
+
+        let ticketInfo = try? await session.http.issuePluginUiTicket(pluginId: target.pluginId)
+        let rawPath: String
+        if let ticketInfo, !ticketInfo.url.isEmpty, (target.conversationId ?? "").isEmpty {
+            rawPath = ticketInfo.url
+        } else {
+            rawPath = basePath
+        }
+        guard let abs = await session.http.resolveAbsoluteURL(pathOrUrl: rawPath),
+              var comps = URLComponents(url: abs, resolvingAgainstBaseURL: false) else {
+            errorText = L10n.t("无法解析插件面板地址", "Unable to resolve plugin panel URL")
+            return
+        }
+        var items = comps.queryItems ?? []
+        if !items.contains(where: { $0.name == "theme" }) {
+            items.append(URLQueryItem(name: "theme", value: themeParam))
+        }
+        if let ticket = ticketInfo?.ticket, !ticket.isEmpty, !items.contains(where: { $0.name == "ticket" }) {
+            items.append(URLQueryItem(name: "ticket", value: ticket))
+        }
+        if let machine = target.machineId, !machine.isEmpty, !items.contains(where: { $0.name == "machine" }) {
+            items.append(URLQueryItem(name: "machine", value: machine))
+        }
+        comps.queryItems = items.isEmpty ? nil : items
+        resolvedURL = comps.url ?? abs
+    }
+}
+
 struct PluginSandboxedPanelSheet: View {
     let title: String
     let url: URL

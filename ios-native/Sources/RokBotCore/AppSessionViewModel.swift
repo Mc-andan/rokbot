@@ -145,9 +145,31 @@ public enum RokBotConnectQRParser {
     }
 }
 
+public struct PluginPanelLaunchTarget: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let pluginId: String
+    public let conversationId: String?
+    public let machineId: String?
+    public let tabId: String?
+
+    public init(
+        pluginId: String,
+        conversationId: String? = nil,
+        machineId: String? = nil,
+        tabId: String? = nil
+    ) {
+        self.id = "\(pluginId)-\(conversationId ?? "")-\(machineId ?? "")-\(tabId ?? "")"
+        self.pluginId = pluginId
+        self.conversationId = conversationId
+        self.machineId = machineId
+        self.tabId = tabId
+    }
+}
+
 public enum RokBotDeepLink: Sendable, Equatable {
     case connect(RokBotConnectUriParams)
     case agent(id: String)
+    case plugin(pluginId: String, conversationId: String?, machineId: String?, tabId: String?)
     case settings(anchor: String, agentId: String?)
     case connectors
     case avatarStyle(agentId: String?)
@@ -253,6 +275,16 @@ public enum RokBotDeepLink: Sendable, Equatable {
         if host == "avatar" || host == "avatar-style" {
             let aid = q?.first(where: { $0.name == "agentId" })?.value ?? comps.first
             return .avatarStyle(agentId: aid)
+        }
+        if host == "plugins" {
+            let pluginId = comps.first?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let pluginId, !pluginId.isEmpty {
+                let convId = q?.first(where: { $0.name == "c" || $0.name == "conversationId" })?.value
+                let machineId = q?.first(where: { $0.name == "machine" })?.value
+                let tabId = q?.first(where: { $0.name == "tab" })?.value
+                return .plugin(pluginId: pluginId, conversationId: convId, machineId: machineId, tabId: tabId)
+            }
+            return .settings(anchor: "plugins", agentId: nil)
         }
         if host == "agent", let id = comps.first, !id.isEmpty {
             return .agent(id: id)
@@ -370,6 +402,7 @@ public final class AppSessionViewModel {
     public var isAboutOnlyPresented: Bool = false
     public var isConnectorsPresented: Bool = false
     public var isPluginsPresented: Bool = false
+    public var pendingPluginPanel: PluginPanelLaunchTarget? = nil
     public var isAvatarStylePresented: Bool = false
     public var isAddAccountPresented: Bool = false
     public var showOnboarding: Bool = false
@@ -1418,12 +1451,27 @@ public final class AppSessionViewModel {
             isConnectorsPresented = false
             avatarStyleTargetAgentId = agentId
             isAvatarStylePresented = true
+        case .plugin(let pluginId, let conversationId, let machineId, let tabId):
+            guard isPaired else { return }
+            isSettingsPresented = false
+            isConnectorsPresented = false
+            isAvatarStylePresented = false
+            pendingPluginPanel = PluginPanelLaunchTarget(
+                pluginId: pluginId,
+                conversationId: conversationId,
+                machineId: machineId,
+                tabId: tabId
+            )
         case .agent(let id):
             guard isPaired else { return }
             isSettingsPresented = false
             isConnectorsPresented = false
             isAvatarStylePresented = false
-            activeChatAgentId = id
+            if id.lowercased() == "agy-remote" {
+                pendingPluginPanel = PluginPanelLaunchTarget(pluginId: "agy-remote")
+            } else {
+                activeChatAgentId = id
+            }
         case .settings(let anchor, let agentId):
             if !isPaired {
                 if anchor == "about" {

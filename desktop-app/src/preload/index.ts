@@ -274,6 +274,7 @@ const bridge: RokBotDesktopBridge = {
       return `rokbot-host://${accountHost}${cleaned}`;
     },
     resolveVncUrl: (rawPath) => ipcRenderer.invoke(IPC.HOST_RESOLVE_VNC_URL, rawPath),
+    resolvePluginUiUrl: (rawPath) => ipcRenderer.invoke(IPC.HOST_RESOLVE_PLUGIN_UI_URL, rawPath),
     resolveVoiceWsUrl: (rawUrl) => ipcRenderer.invoke(IPC.HOST_RESOLVE_VOICE_WS_URL, rawUrl),
     onAuthInvalid: (cb) => addListener(authInvalidListeners, cb),
   },

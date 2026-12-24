@@ -211,7 +211,8 @@ private struct RootContentView: View {
                     title: notif.title,
                     body: notif.body,
                     agentId: notif.agentId ?? "main",
-                    type: notif.type
+                    type: notif.type,
+                    deepLink: notif.deepLink
                 )
             }
             if session.isPaired {
@@ -242,6 +243,18 @@ private struct RootContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .rokBotOpenAgentFromNotification)) { note in
             if let agentId = note.userInfo?["agentId"] as? String, !agentId.isEmpty {
                 session.activeChatAgentId = agentId
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .rokBotOpenDeepLinkFromNotification)) { note in
+            if let raw = note.userInfo?["deepLink"] as? String,
+               !raw.isEmpty,
+               let url = URL(string: raw) {
+                session.handleDeepLink(url)
+            }
+        }
+        .sheet(item: $session.pendingPluginPanel) { target in
+            PluginDeepLinkPanelLoaderView(target: target, session: session) {
+                session.pendingPluginPanel = nil
             }
         }
         .animation(.easeInOut(duration: RokBotMotion.durBase), value: session.toastMessage)

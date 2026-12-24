@@ -533,6 +533,21 @@ async function main(): Promise<void> {
   const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
     const openDecisionTarget = () => {
       const parsedLink = decision.deepLink ? parseDeepLink(decision.deepLink) : null;
+      if (parsedLink?.kind === 'plugin') {
+        openDeepLinkInMainWindow(parsedLink);
+        if (decision.title.trim()) toastManager.dismissByTitle(decision.title.trim());
+        return;
+      }
+      if (decision.agentId?.toLowerCase() === 'agy-remote') {
+        openDeepLinkInMainWindow({
+          kind: 'plugin',
+          pluginId: 'agy-remote',
+          tabId: 'agy-remote',
+          query: {},
+        });
+        if (decision.title.trim()) toastManager.dismissByTitle(decision.title.trim());
+        return;
+      }
       let targetAgentId =
         decision.agentId && decision.agentId.toLowerCase() !== 'system'
           ? decision.agentId
@@ -1264,7 +1279,16 @@ async function main(): Promise<void> {
     const headers = new Headers();
     headers.set('Authorization', `Bearer ${resolved.token}`);
     headers.set('x-sand-slim-avatars', '1');
-    for (const reqHeader of ['accept', 'range', 'if-range', 'if-none-match', 'if-modified-since']) {
+    for (const reqHeader of [
+      'accept',
+      'range',
+      'if-range',
+      'if-none-match',
+      'if-modified-since',
+      'content-type',
+      'x-codeium-csrf-token',
+      'cookie',
+    ]) {
       const val = request.headers.get(reqHeader);
       if (val) headers.set(reqHeader, val);
     }
@@ -1312,10 +1336,15 @@ async function main(): Promise<void> {
       if (rangeHit) return rangeHit;
     }
 
-    const upstream = await fetch(resolved.targetUrl, {
+    const fetchInit: RequestInit & { duplex?: 'half' } = {
       method: request.method,
       headers,
-    });
+    };
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.body) {
+      fetchInit.body = request.body;
+      fetchInit.duplex = 'half';
+    }
+    const upstream = await fetch(resolved.targetUrl, fetchInit);
 
     // Legacy Host fallback: older Hosts lack /local/attachments/stream (404/405/501)
     // and only expose readAttachmentChunk RPC. Translate Range/HEAD/GET transparently.
@@ -1961,6 +1990,11 @@ async function main(): Promise<void> {
     (_event, vncPath) => hostBridge.resolveVncUrl(vncPath),
   );
   secureIpc.handleValidated(
+    IPC.HOST_RESOLVE_PLUGIN_UI_URL,
+    IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_PLUGIN_UI_URL],
+    (_event, rawPath) => hostBridge.resolvePluginUiUrl(rawPath),
+  );
+  secureIpc.handleValidated(
     IPC.HOST_RESOLVE_VOICE_WS_URL,
     IPC_ARG_SCHEMAS[IPC.HOST_RESOLVE_VOICE_WS_URL],
     (_event, rawUrl) => hostBridge.resolveVoiceWsUrl(rawUrl),
@@ -2484,19 +2518,29 @@ async function main(): Promise<void> {
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
 
   // Strip X-Frame-Options / CSP frame-ancestors and relax SameSite for active Host / Tailcat /vnc/*
-  // responses so Legacy Host noVNC cookies & sub-resources (CSS/JS/SVG/WS) load cleanly inside Electron iframes.
+  // and plugin UI (/plugins/agy-remote/*, /plugin-ui/*, /local/plugins/*/ui) responses so cookies &
+  // sub-resources (CSS/JS/SVG/WS) load cleanly inside Electron iframes.
   mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
     const responseHeaders = details.responseHeaders;
-    if (!responseHeaders || !details.url.includes('/vnc/')) {
+    const isVnc = details.url.includes('/vnc/');
+    const isPluginUi =
+      details.url.includes('/plugins/agy-remote') ||
+      details.url.includes('/plugin-ui/') ||
+      details.url.includes('/local/plugins/');
+    if (!responseHeaders || (!isVnc && !isPluginUi)) {
       callback({ responseHeaders });
       return;
     }
-    const authHeaders = hostBridge.getVncRequestAuthHeaders(details.url);
-    if (!authHeaders) {
+    const vncAuth = isVnc ? hostBridge.getVncRequestAuthHeaders(details.url) : null;
+    const pluginAuth = !vncAuth && isPluginUi ? hostBridge.getPluginUiRequestAuthHeaders(details.url) : null;
+    if (!vncAuth && !pluginAuth) {
       callback({ responseHeaders });
       return;
     }
     const isHttps = details.url.startsWith('https://');
+    const cookiePattern = vncAuth
+      ? /rokbot_vnc_/i
+      : /rokbot_agy_session|rokbot_agy_machine|rokbot_plugin_ui|agy_lang/i;
     const filtered: Record<string, string[]> = {};
     for (const [k, v] of Object.entries(responseHeaders)) {
       const lower = k.toLowerCase();
@@ -2515,9 +2559,13 @@ async function main(): Promise<void> {
       }
       if (lower === 'set-cookie' && Array.isArray(v)) {
         filtered[k] = v.map((cookie) => {
-          if (!/rokbot_vnc_/i.test(cookie)) return cookie;
+          if (!cookiePattern.test(cookie)) return cookie;
           const stripped = cookie.replace(/;\s*SameSite=[^;]*/gi, '');
-          return isHttps ? `${stripped}; SameSite=None` : stripped;
+          if (isHttps) {
+            const withSameSite = `${stripped}; SameSite=None`;
+            return /;\s*Secure\b/i.test(withSameSite) ? withSameSite : `${withSameSite}; Secure`;
+          }
+          return stripped.replace(/;\s*Secure\b/gi, '');
         });
         continue;
       }
@@ -2527,13 +2575,17 @@ async function main(): Promise<void> {
   });
 
   // Rewrite Origin header for /local/voice/ WebSockets so Legacy Host accepts Electron desktop connections,
-  // and handle /vnc/* auth & Origin so Legacy Host accepts both HTTP assets and WebSocket upgrades:
-  // - When a ticket cookie exists, send ONLY Cookie and strip Authorization (otherwise Legacy Host ignores the ticket).
-  // - Rewrite Origin to the target Host/Tailcat HTTP origin so Legacy Host's origin check passes.
+  // and handle /vnc/* and plugin UI auth & Origin so Host accepts both HTTP assets and WebSocket upgrades.
   mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
     { urls: ['ws://*/*', 'wss://*/*', 'http://*/*', 'https://*/*'] },
     (details, callback) => {
-      if (!details.url.includes('/local/voice/') && !details.url.includes('/vnc/')) {
+      const maybeVoice = details.url.includes('/local/voice/');
+      const maybeVnc = details.url.includes('/vnc/');
+      const maybePluginUi =
+        details.url.includes('/plugins/agy-remote') ||
+        details.url.includes('/plugin-ui/') ||
+        details.url.includes('/local/plugins/');
+      if (!maybeVoice && !maybeVnc && !maybePluginUi) {
         callback({ requestHeaders: details.requestHeaders });
         return;
       }
@@ -2572,6 +2624,37 @@ async function main(): Promise<void> {
               const hasAuth = Object.keys(requestHeaders).some((k) => k.toLowerCase() === 'authorization');
               if (!hasAuth) {
                 requestHeaders.Authorization = vncAuth.authorization;
+              }
+            }
+            const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
+            const isLoopback =
+              parsed.hostname === '127.0.0.1' ||
+              parsed.hostname === 'localhost' ||
+              parsed.hostname === '[::1]';
+            const httpProto =
+              parsed.protocol === 'wss:' ? 'https:' : parsed.protocol === 'ws:' ? 'http:' : parsed.protocol;
+            const targetOrigin = `${httpProto}//${parsed.host}`;
+            for (const key of Object.keys(requestHeaders)) {
+              if (key.toLowerCase() === 'origin') {
+                if (isWs && isLoopback) {
+                  delete requestHeaders[key];
+                } else {
+                  requestHeaders[key] = targetOrigin;
+                }
+              }
+            }
+            callback({ requestHeaders });
+            return;
+          }
+        }
+        if (maybePluginUi) {
+          const pluginAuth = hostBridge.getPluginUiRequestAuthHeaders(details.url);
+          if (pluginAuth) {
+            const requestHeaders = { ...details.requestHeaders };
+            if (pluginAuth.authorization) {
+              const hasAuth = Object.keys(requestHeaders).some((k) => k.toLowerCase() === 'authorization');
+              if (!hasAuth) {
+                requestHeaders.Authorization = pluginAuth.authorization;
               }
             }
             const isWs = parsed.protocol === 'ws:' || parsed.protocol === 'wss:';

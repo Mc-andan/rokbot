@@ -1745,6 +1745,54 @@ public final class AudioHelper {
         }
     }
 
+    public func snapshotDictationWavData() -> Data? {
+        guard isRecording, let url = tempFileURL else { return nil }
+        guard let raw = try? Data(contentsOf: url), raw.count > 44 else { return nil }
+        // Locate "data" chunk marker (0x64 0x61 0x74 0x61) or fall back to byte 44.
+        let dataMarker: [UInt8] = [0x64, 0x61, 0x74, 0x61]
+        var pcmOffset = 44
+        let searchEnd = min(raw.count - 8, 256)
+        if searchEnd > 12 {
+            for idx in 12..<searchEnd {
+                if raw[idx] == dataMarker[0] &&
+                    raw[idx + 1] == dataMarker[1] &&
+                    raw[idx + 2] == dataMarker[2] &&
+                    raw[idx + 3] == dataMarker[3] {
+                    pcmOffset = idx + 8
+                    break
+                }
+            }
+        }
+        guard raw.count > pcmOffset else { return nil }
+        let pcm = raw.subdata(in: pcmOffset..<raw.count)
+        guard pcm.count >= 8_000 else { return nil }
+
+        let sampleRate: UInt32 = 16_000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize = UInt32(pcm.count)
+        let riffSize = dataSize + 36
+
+        var header = Data(capacity: 44 + pcm.count)
+        header.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // RIFF
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // WAVE
+        header.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // fmt 
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: channels.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: sampleRate.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: byteRate.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: blockAlign.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: bitsPerSample.littleEndian) { header.append(contentsOf: $0) }
+        header.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // data
+        withUnsafeBytes(of: dataSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append(pcm)
+        return header
+    }
+
     public func stopDictationRecording() -> Data? {
         meterTask?.cancel()
         meterTask = nil

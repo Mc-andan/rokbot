@@ -6,8 +6,10 @@ import {
   Download,
   ExternalLink,
   Languages,
+  Loader2,
   Monitor,
   Palette,
+  RefreshCw,
   Sparkles,
   Wand2,
   Webhook,
@@ -28,6 +30,19 @@ import {
 } from '@/transport';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
+
+export async function resolvePluginPanelUrl(rawUrl: string): Promise<string> {
+  if (!rawUrl) return '';
+  if (typeof api.transport.resolvePluginUiUrl === 'function') {
+    try {
+      const resolved = await api.transport.resolvePluginUiUrl(rawUrl);
+      if (resolved) return resolved;
+    } catch {
+      // fall back to assetUrl
+    }
+  }
+  return api.transport.assetUrl(rawUrl);
+}
 
 function tI18n(text: I18nText | string | undefined, lang: Lang): string {
   if (!text) return '';
@@ -125,6 +140,31 @@ function dispatchInsertText(text: string, agentId?: string, onInsertText?: (t: s
   }
 }
 
+// Shared module-level cache for /local/plugins/runtime keyed by (api.getPluginRuntime fn, agentId, auth, revision)
+// so many mounted consumers (e.g. TranscriptEntryCard rows) trigger at most one fetch without leaking across spies.
+let runtimeCacheByFn = new WeakMap<
+  object,
+  Map<string, { revision: number; data: PluginRuntimePayload | null }>
+>();
+let runtimeInFlightByFn = new WeakMap<
+  object,
+  Map<string, { revision: number; promise: Promise<PluginRuntimePayload | null> }>
+>();
+
+function getFnCacheMap<V>(weak: WeakMap<object, Map<string, V>>, fn: object): Map<string, V> {
+  let map = weak.get(fn);
+  if (!map) {
+    map = new Map<string, V>();
+    weak.set(fn, map);
+  }
+  return map;
+}
+
+export function clearPluginRuntimeCacheForTesting(): void {
+  runtimeCacheByFn = new WeakMap();
+  runtimeInFlightByFn = new WeakMap();
+}
+
 export function usePluginRuntime(agentId?: string): {
   runtime: PluginRuntimePayload | null;
   loading: boolean;
@@ -132,39 +172,75 @@ export function usePluginRuntime(agentId?: string): {
 } {
   const authenticated = useSessionStore((s) => s.authenticated);
   const pluginRuntimeRevision = useUiStore((s) => s.pluginRuntimeRevision);
-  const [runtime, setRuntime] = useState<PluginRuntimePayload | null>(null);
+  const cacheKey = `${agentId ?? '__global__'}:${authenticated ? '1' : '0'}`;
+  const getRuntimeFn = api.getPluginRuntime;
+  const [runtime, setRuntime] = useState<PluginRuntimePayload | null>(() => {
+    if (typeof getRuntimeFn !== 'function') return null;
+    const hit = getFnCacheMap(runtimeCacheByFn, getRuntimeFn).get(cacheKey);
+    return hit && hit.revision === pluginRuntimeRevision ? hit.data : null;
+  });
   const [loading, setLoading] = useState(false);
 
-  const load = useCallback(() => {
-    if (!authenticated && typeof api.getPluginRuntime !== 'function') return;
-    let cancelled = false;
-    setLoading(true);
-    void api
-      .getPluginRuntime(agentId)
-      .then((res) => {
-        if (cancelled) return;
-        setRuntime(res);
-        applyPluginThemeTokens(res?.themeTokens ?? {});
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setRuntime(null);
+  const load = useCallback(
+    (force = false) => {
+      const fn = api.getPluginRuntime;
+      if (!authenticated && typeof fn !== 'function') return;
+      if (typeof fn !== 'function') return;
+      const cacheMap = getFnCacheMap(runtimeCacheByFn, fn);
+      const inflightMap = getFnCacheMap(runtimeInFlightByFn, fn);
+      if (!force) {
+        const hit = cacheMap.get(cacheKey);
+        if (hit && hit.revision === pluginRuntimeRevision) {
+          setRuntime(hit.data);
+          return;
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, authenticated]);
+      }
+      let cancelled = false;
+      setLoading(true);
+      let inflight = !force ? inflightMap.get(cacheKey) : undefined;
+      if (!inflight || inflight.revision !== pluginRuntimeRevision) {
+        const promise = api
+          .getPluginRuntime(agentId)
+          .then((res) => {
+            cacheMap.set(cacheKey, { revision: pluginRuntimeRevision, data: res });
+            applyPluginThemeTokens(res?.themeTokens ?? {});
+            return res;
+          })
+          .catch(() => {
+            cacheMap.set(cacheKey, { revision: pluginRuntimeRevision, data: null });
+            return null;
+          })
+          .finally(() => {
+            const cur = inflightMap.get(cacheKey);
+            if (cur && cur.promise === promise) inflightMap.delete(cacheKey);
+          });
+        inflight = { revision: pluginRuntimeRevision, promise };
+        inflightMap.set(cacheKey, inflight);
+      }
+      void inflight.promise
+        .then((res) => {
+          if (!cancelled) setRuntime(res);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+    [agentId, authenticated, cacheKey, pluginRuntimeRevision],
+  );
 
   useEffect(() => {
-    const cleanup = load();
+    const cleanup = load(false);
     return cleanup;
-  }, [load, pluginRuntimeRevision]);
+  }, [load]);
 
-  return { runtime, loading, refresh: load };
+  const refresh = useCallback(() => {
+    void load(true);
+  }, [load]);
+
+  return { runtime, loading, refresh };
 }
 
 interface WidgetRendererProps {
@@ -469,6 +545,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
   const pushToast = useUiStore((s) => s.pushToast);
   const bumpPluginRuntimeRevision = useUiStore((s) => s.bumpPluginRuntimeRevision);
   const setPluginDrawer = useUiStore((s) => s.setPluginDrawer);
+  const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
   const { runtime } = usePluginRuntime(agentId);
 
   const [overrideWidgets, setOverrideWidgets] = useState<Record<string, PluginWidgetPayload>>({});
@@ -512,7 +589,15 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       if (result.widget) {
         setOverrideWidgets((prev) => ({ ...prev, [`${pluginId}:${slotDefId}`]: result.widget! }));
       }
-      if (result.openPanelUrl) {
+      if (result.openWorkbenchTab) {
+        openWorkbenchTab(result.openWorkbenchTab.tabId, {
+          ...(result.openWorkbenchTab.machineId ? { machineId: result.openWorkbenchTab.machineId } : {}),
+          ...(result.openWorkbenchTab.conversationId
+            ? { conversationId: result.openWorkbenchTab.conversationId }
+            : {}),
+          ...(result.openWorkbenchTab.prompt ? { prompt: result.openWorkbenchTab.prompt } : {}),
+        });
+      } else if (result.openPanelUrl) {
         let resolvedUrl = result.openPanelUrl;
         if (
           (resolvedUrl.startsWith('/plugin-ui/') || resolvedUrl.startsWith('/plugins/agy-remote')) &&
@@ -533,12 +618,12 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
         setPluginDrawer({
           pluginId,
           title: pluginTitle || pluginId,
-          url: api.transport.assetUrl(resolvedUrl),
+          url: await resolvePluginPanelUrl(resolvedUrl),
         });
       }
       bumpPluginRuntimeRevision();
     },
-    [agentId, bumpPluginRuntimeRevision, lang, onInsertText, pushDedupedToast, setPluginDrawer],
+    [agentId, bumpPluginRuntimeRevision, lang, onInsertText, openWorkbenchTab, pushDedupedToast, setPluginDrawer],
   );
 
   const triggerAction = useCallback(
@@ -586,7 +671,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
       data-testid={`plugin-slot-${slot}`}
       className={`${
         isInlineSlot ? 'flex flex-wrap items-center gap-1.5' : 'space-y-2.5'
-      } ${className}`}
+      } ${slot === 'chat.header.actions' ? 'rok-titlebar-no-drag' : ''} ${className}`}
     >
       {items.map((item) => {
         const key = `${item.pluginId}:${item.slotDefId}`;
@@ -707,6 +792,12 @@ export const PluginSandboxedDrawer: React.FC = () => {
   const drawer = useUiStore((s) => s.pluginDrawer);
   const setDrawer = useUiStore((s) => s.setPluginDrawer);
   const lang = useSessionStore((s) => s.lang);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+  }, [drawer?.url, reloadKey]);
 
   if (!drawer) return null;
 
@@ -716,7 +807,7 @@ export const PluginSandboxedDrawer: React.FC = () => {
   return (
     <div
       data-testid="plugin-sandboxed-drawer"
-      className={`fixed inset-0 z-50 bg-black/45 flex ${
+      className={`rok-titlebar-no-drag fixed inset-0 z-50 bg-black/45 flex ${
         isInteractiveApp ? 'items-center justify-center p-2 sm:p-4' : 'justify-end'
       }`}
       onMouseDown={(e) => {
@@ -740,6 +831,16 @@ export const PluginSandboxedDrawer: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="plugin-drawer-reload-btn"
+              onClick={() => setReloadKey((k) => k + 1)}
+              className="w-8 h-8 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer"
+              title={bi('重新加载', 'Reload', lang)}
+              aria-label={bi('重新加载', 'Reload', lang)}
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
             <a
               href={drawer.url}
               target="_blank"
@@ -760,23 +861,40 @@ export const PluginSandboxedDrawer: React.FC = () => {
             </button>
           </div>
         </div>
-        {isInteractiveApp ? (
-          <iframe
-            data-testid="plugin-interactive-iframe"
-            title={drawer.title}
-            allow="clipboard-read; clipboard-write; microphone; camera; fullscreen"
-            src={drawer.url}
-            className="flex-1 w-full border-0 bg-[var(--rok-bg-paper)]"
-          />
-        ) : (
-          <iframe
-            data-testid="plugin-sandboxed-iframe"
-            title={drawer.title}
-            sandbox=""
-            src={drawer.url}
-            className="flex-1 w-full border-0 bg-[var(--rok-bg-paper)]"
-          />
-        )}
+        <div className="relative flex-1 w-full min-h-0 bg-[var(--rok-bg-card)]">
+          {isInteractiveApp && !loaded && (
+            <div
+              data-testid="plugin-drawer-loading"
+              className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] pointer-events-none"
+            >
+              <Loader2 className="w-5 h-5 animate-spin text-[var(--rok-blue-accent)]" />
+              <span className="text-[13px] font-medium">
+                {bi('正在连接反重力远程…', 'Connecting to Antigravity Remote…', lang)}
+              </span>
+            </div>
+          )}
+          {isInteractiveApp ? (
+            <iframe
+              key={`${drawer.url}#${reloadKey}`}
+              data-testid="plugin-interactive-iframe"
+              title={drawer.title}
+              allow="clipboard-read; clipboard-write; microphone; camera; fullscreen"
+              src={drawer.url}
+              onLoad={() => setLoaded(true)}
+              className="w-full h-full border-0 bg-[var(--rok-bg-paper)]"
+            />
+          ) : (
+            <iframe
+              key={`${drawer.url}#${reloadKey}`}
+              data-testid="plugin-sandboxed-iframe"
+              title={drawer.title}
+              sandbox=""
+              src={drawer.url}
+              onLoad={() => setLoaded(true)}
+              className="w-full h-full border-0 bg-[var(--rok-bg-paper)]"
+            />
+          )}
+        </div>
       </div>
     </div>
   );

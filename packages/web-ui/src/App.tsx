@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { openPluginDeepLink } from '@/lib/plugin-deeplink';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
@@ -123,6 +124,17 @@ export function applyDesktopDeepLink(
         }
       });
     }
+  } else if (link.kind === 'plugin') {
+    const ui = useUiStore.getState();
+    ui.dismissOverlaysForNavigation();
+    ui.setRoute('workspace');
+    openPluginDeepLink({
+      pluginId: link.pluginId,
+      tabId: link.tabId,
+      conversationId: link.conversationId,
+      machineId: link.machineId,
+      query: link.query,
+    });
   } else if (link.kind === 'settings') {
     const ui = useUiStore.getState();
     ui.dismissOverlaysForNavigation();

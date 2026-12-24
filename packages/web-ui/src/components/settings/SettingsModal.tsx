@@ -218,6 +218,7 @@ export const SettingsModal: React.FC = () => {
   const active = useUiStore((s) => s.settingsSection);
   const openSettings = useUiStore((s) => s.openSettings);
   const closeSettings = useUiStore((s) => s.closeSettings);
+  const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isDesktop = Boolean(getDesktopBridge());
@@ -332,15 +333,28 @@ export const SettingsModal: React.FC = () => {
                 {activeSubtitle}
               </p>
             </div>
-            <button
-              type="button"
-              data-testid="settings-close-btn"
-              onClick={closeSettings}
-              aria-label={bi('关闭设置', 'Close settings', lang)}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {effectiveActive === 'coding-workbench' && (
+                <button
+                  type="button"
+                  data-testid="settings-popout-workbench-btn"
+                  onClick={() => openWorkbenchTab('coding-workbench')}
+                  className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-semibold inline-flex items-center gap-1.5 text-[var(--rok-text-primary)] cursor-pointer transition shrink-0"
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>{bi('在工作区打开', 'Open in Workspace', lang)}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="settings-close-btn"
+                onClick={closeSettings}
+                aria-label={bi('关闭设置', 'Close settings', lang)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer transition shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5">

@@ -317,7 +317,6 @@ fun MessageBubbleView(
             ?: item.author?.name?.takeIf { it.isNotBlank() }
     }
 
-    val renderGroupAvatarGutter = !isLiftPreview && (showGroupAuthor || isGroupChat) && !item.isUser
     val sendingAlpha = if (item.localStatus == "sending" || item.localStatus == "queued") 0.65f else 1f
     val bubbleShape = remember(item.isUser, isSameRunAsPrev, isSameRunAsNext) {
         computeBubbleShape(item.isUser, isSameRunAsPrev, isSameRunAsNext)
@@ -378,63 +377,51 @@ fun MessageBubbleView(
                 )
             }
 
-            // Muted / author-tinted sender name ONLY on first bubble of run (`!isSameRunAsPrev`)
+            // Avatar + muted / author-tinted sender name ONLY on first bubble of run (`!isSameRunAsPrev`)
             val shouldRenderAuthorName = !isLiftPreview && showGroupAuthor && !isSameRunAsPrev && !item.isUser && !authorDisplayName.isNullOrBlank()
             if (shouldRenderAuthorName) {
-                Text(
-                    text = authorDisplayName!!,
-                    color = authorTint?.strong ?: colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .padding(start = if (renderGroupAvatarGutter) 39.dp else 4.dp, bottom = 3.dp)
+                        .padding(start = 2.dp, bottom = 4.dp)
                         .then(
                             if (onClickGroupMember != null) {
-                                Modifier.clickable { onClickGroupMember(speakerBot, authorDisplayName) }
+                                Modifier.clickable { onClickGroupMember(speakerBot, authorDisplayName!!) }
                             } else Modifier
                         )
-                )
+                ) {
+                    Box(modifier = Modifier.clip(CircleShape)) {
+                        if (speakerBot != null) {
+                            AgentAvatar(
+                                agent = speakerBot,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                size = 20.dp
+                            )
+                        } else {
+                            RokBotLivingAvatar(
+                                id = item.author?.id?.takeIf { it.isNotBlank() } ?: authorDisplayName ?: item.entryId,
+                                size = 20.dp
+                            )
+                        }
+                    }
+                    Text(
+                        text = authorDisplayName!!,
+                        color = authorTint?.strong ?: colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = if (item.isUser) Arrangement.End else Arrangement.Start,
-                verticalAlignment = if (renderGroupAvatarGutter) Alignment.Bottom else Alignment.Top
+                verticalAlignment = Alignment.Top
             ) {
-                if (renderGroupAvatarGutter) {
-                    if (!isSameRunAsNext) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 7.dp, bottom = 2.dp)
-                                .clip(CircleShape)
-                                .then(
-                                    if (onClickGroupMember != null) {
-                                        Modifier.clickable {
-                                            onClickGroupMember(speakerBot, authorDisplayName ?: speakerBot?.name ?: "")
-                                        }
-                                    } else Modifier
-                                )
-                        ) {
-                            if (speakerBot != null) {
-                                AgentAvatar(
-                                    agent = speakerBot,
-                                    allAgents = allAgents,
-                                    gatewayUrl = gatewayUrl,
-                                    size = 20.dp
-                                )
-                            } else {
-                                RokBotLivingAvatar(
-                                    id = item.author?.id?.takeIf { it.isNotBlank() } ?: authorDisplayName ?: item.entryId,
-                                    size = 20.dp
-                                )
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.width(27.dp))
-                    }
-                }
 
                 val hasQuote = !item.replyTo.isNullOrBlank() && !quotedPreview.isNullOrBlank()
                 val hasEditedBadge = item.editedAtMs != null && item.editedAtMs > 0L
@@ -462,12 +449,12 @@ fun MessageBubbleView(
                 }
 
                 val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
-                val containerMaxWidth = (screenWidthDp - if (renderGroupAvatarGutter) 68.dp else 24.dp).coerceAtLeast(200.dp)
+                val containerMaxWidth = (screenWidthDp - 24.dp).coerceAtLeast(200.dp)
                 val gutterGatedMax = (containerMaxWidth - 44.dp).coerceAtLeast(180.dp)
                 val ninetyPctMax = containerMaxWidth * 0.90f
                 val bubbleMaxWidth = if (isLiftPreview) containerMaxWidth else minOf(gutterGatedMax, ninetyPctMax)
                 Box(
-                    modifier = if (renderGroupAvatarGutter) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth()
                 ) {
 
                     Column(

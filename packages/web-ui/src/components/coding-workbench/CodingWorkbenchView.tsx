@@ -91,7 +91,15 @@ function statusDotClass(status: WorkbenchThread['status']): string {
   }
 }
 
-export const CodingWorkbenchView: React.FC = () => {
+export interface CodingWorkbenchViewProps {
+  initialPrompt?: string;
+  initialPromptNonce?: number;
+}
+
+export const CodingWorkbenchView: React.FC<CodingWorkbenchViewProps> = ({
+  initialPrompt,
+  initialPromptNonce,
+}) => {
   const lang = useSessionStore((s) => s.lang);
   const bridge = useMemo(() => getDesktopBridge()?.workbench ?? null, []);
 
@@ -103,6 +111,12 @@ export const CodingWorkbenchView: React.FC = () => {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
 
   const [prompt, setPrompt] = useState('');
+
+  useEffect(() => {
+    if (initialPrompt && initialPrompt.trim()) {
+      setPrompt(initialPrompt);
+    }
+  }, [initialPrompt, initialPromptNonce]);
   const [composerEngine, setComposerEngine] = useState<WorkbenchEngineId>('codex');
   const [composerModel, setComposerModel] = useState<string>('');
   const [composerEffort, setComposerEffort] = useState<'' | WorkbenchEffort>('');

@@ -88,6 +88,7 @@ export interface RokBotTransport {
 
   assetUrl(path: string): string;
   resolveVncUrl?(path: string): Promise<string>;
+  resolvePluginUiUrl?(path: string): Promise<string>;
   saveFile(defaultName: string, data: Uint8Array, mimeType?: string): Promise<string | null>;
   saveFiles?(
     files: Array<{ defaultName: string; data: Uint8Array; mimeType?: string }>,

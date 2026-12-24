@@ -103,6 +103,14 @@ export type DesktopDeepLink =
   | { kind: 'agent'; agentId: string; title?: string }
   | { kind: 'settings'; anchor: string; query: Record<string, string> }
   | {
+      kind: 'plugin';
+      pluginId: string;
+      tabId?: string;
+      conversationId?: string;
+      machineId?: string;
+      query: Record<string, string>;
+    }
+  | {
       kind: 'oauth-callback';
       state: string;
       code?: string;
@@ -452,6 +460,8 @@ export interface RokBotDesktopBridge {
      * without attaching any Bearer token, so `<iframe src>` can upgrade to `ws://`/`wss://` directly.
      */
     resolveVncUrl?(path: string): Promise<string>;
+    /** Resolve a Host-relative or active-Host plugin UI URL onto the effective Host / Tailcat HTTP(S) origin. */
+    resolvePluginUiUrl?(path: string): Promise<string>;
     /** Rebase a voice realtime WebSocket URL onto the effective Host / Tailcat loopback URL. */
     resolveVoiceWsUrl?(rawUrl: string): Promise<string>;
     /** Fires when main confirms the active session token is invalid (401 on /connect/status). */

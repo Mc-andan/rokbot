@@ -1,3 +1,4 @@
+import { openPluginDeepLink, parsePluginDeepLink } from '@/lib/plugin-deeplink';
 import { playNotificationSound } from '@/lib/sounds';
 import { api } from '@/transport';
 import { getDesktopBridge, type Unsub } from '@/transport/desktop-bridge';
@@ -256,7 +257,14 @@ export function startRealtimeSync(): Unsub {
             });
             webNotif.onclick = () => {
               if (typeof window !== 'undefined') window.focus();
-              if (notifAgentId) {
+              const pluginLink =
+                parsePluginDeepLink(notif.deepLink) ||
+                (notif.agentId?.toLowerCase() === 'agy-remote'
+                  ? { pluginId: 'agy-remote', tabId: 'agy-remote', query: {} }
+                  : null);
+              if (pluginLink) {
+                openPluginDeepLink(pluginLink);
+              } else if (notifAgentId) {
                 useRosterStore.getState().selectAgent(notifAgentId);
               }
               webNotif.close();

@@ -363,7 +363,13 @@ describe('Chat Redesign Cleanroom Parity', () => {
       />,
     );
     expect(screen.getByTestId('group-speaker-name')).toHaveTextContent('AliceBot');
-    expect(screen.queryByTestId('group-speaker-avatar-b-alice')).not.toBeInTheDocument();
+    const avatarEl = screen.getByTestId('group-speaker-avatar-b-alice');
+    const nameEl = screen.getByTestId('group-speaker-name');
+    expect(avatarEl).toBeInTheDocument();
+    expect(screen.getByTestId('group-speaker-header').contains(avatarEl)).toBe(true);
+    expect(
+      avatarEl.compareDocumentPosition(nameEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     rerender(
       <TranscriptEntryCard
@@ -379,8 +385,37 @@ describe('Chat Redesign Cleanroom Parity', () => {
       />,
     );
     expect(screen.queryByTestId('group-speaker-name')).not.toBeInTheDocument();
-    expect(screen.getByTestId('group-speaker-avatar-b-alice')).toBeInTheDocument();
+    expect(screen.queryByTestId('group-speaker-avatar-b-alice')).not.toBeInTheDocument();
     expect(screen.getByText('Second in run')).toBeInTheDocument();
+
+    // Live roster name overrides stale author snapshot when Bot was renamed
+    const renamedEntry = {
+      id: 'g-renamed',
+      kind: 'message',
+      role: 'assistant',
+      author: { id: 'b-alice', name: '丙' },
+      content: 'Renamed author message',
+      timestampMs: 2500,
+    };
+    useRosterStore.setState({
+      agents: [
+        { id: 'b-alice', name: '阿丙', title: 'Bot', isGroup: false } as never,
+      ],
+    });
+    rerender(
+      <TranscriptEntryCard
+        agentId="grp-1"
+        item={{ kind: 'entry', entry: renamedEntry as never }}
+        allEntries={[renamedEntry as never]}
+        allImages={[]}
+        isGroup
+        showAuthorHeader
+        groupedWithPrev={false}
+        groupedWithNext={false}
+        onOpenToolDrawer={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('group-speaker-name')).toHaveTextContent('阿丙');
 
     // Collapsed AgentCommEventRow for multi-peer runs
     render(

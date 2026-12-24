@@ -31,7 +31,7 @@ import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { ConnectorIconTile } from '@/components/workspace/ConnectorIconTile';
-import { PluginSlotRenderer } from './PluginSlotRenderer';
+import { PluginSlotRenderer, resolvePluginPanelUrl } from './PluginSlotRenderer';
 
 const PLUGIN_CATEGORIES: Array<{ id: string; zh: string; en: string }> = [
   { id: 'all', zh: '全部', en: 'All' },
@@ -445,20 +445,32 @@ export const PluginMarketplacePanel: React.FC = () => {
   };
 
   const handleOpenUiPanel = async (pluginId: string, title: string) => {
+    if (pluginId === 'agy-remote' || pluginId === 'coding-workbench') {
+      const ui = useUiStore.getState();
+      ui.closeConnectors();
+      ui.closeSettings();
+      ui.openWorkbenchTab(pluginId);
+      return;
+    }
+    const themeParam = appearance === 'dark' ? 'dark' : 'light';
     try {
-      const themeParam = appearance === 'dark' ? 'dark' : 'light';
       const ticketRes = await api.issuePluginUiTicket(pluginId);
       const rawUrl =
         ticketRes.uiUrl ||
-        `/plugin-ui/${encodeURIComponent(pluginId)}/?ticket=${encodeURIComponent(ticketRes.ticket)}&theme=${themeParam}`;
+        (pluginId === 'agy-remote'
+          ? `/plugins/agy-remote/?ticket=${encodeURIComponent(ticketRes.ticket)}&theme=${themeParam}`
+          : `/plugin-ui/${encodeURIComponent(pluginId)}/?ticket=${encodeURIComponent(ticketRes.ticket)}&theme=${themeParam}`);
       setPluginDrawer({
         pluginId,
         title,
-        url: api.transport.assetUrl(rawUrl),
+        url: await resolvePluginPanelUrl(rawUrl),
       });
     } catch {
-      const fallbackUrl = api.transport.assetUrl(`/local/plugins/${encodeURIComponent(pluginId)}/ui`);
-      setPluginDrawer({ pluginId, title, url: fallbackUrl });
+      const rawFallback =
+        pluginId === 'agy-remote'
+          ? '/plugins/agy-remote/'
+          : `/local/plugins/${encodeURIComponent(pluginId)}/ui`;
+      setPluginDrawer({ pluginId, title, url: await resolvePluginPanelUrl(rawFallback) });
     }
   };
 

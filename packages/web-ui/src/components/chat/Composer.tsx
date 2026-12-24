@@ -336,6 +336,12 @@ const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
 const EMPTY_ENTRIES: never[] = [];
 const EMPTY_OPTIMISTIC: never[] = [];
 
+export function mergeDictationDraft(base: string, spoken: string): string {
+  const cleanSpoken = spoken.trim();
+  if (!cleanSpoken) return base;
+  return base.trim() ? `${base.trimEnd()} ${cleanSpoken}` : cleanSpoken;
+}
+
 export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
@@ -396,6 +402,13 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const dictationCancelledRef = useRef(false);
   const dictationAutoSendRef = useRef(false);
+  const dictationSessionIdRef = useRef(0);
+  const dictationBaseDraftRef = useRef('');
+  const dictationPartialInFlightRef = useRef(false);
+  const dictationLastPartialAtRef = useRef(0);
+  const dictationLastPartialBytesRef = useRef(0);
+  const dictationLastPartialTextRef = useRef('');
+  const dictationPausedRef = useRef(false);
   const lastDictationBlobRef = useRef<Blob | null>(null);
   const attachmentFilesRef = useRef<Map<string, File>>(new Map());
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -869,15 +882,6 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       .map((a) => ({ kind: 'agent' as const, id: a.id, name: a.name, agent: a }));
   }, [mentionQuery, agent.isGroup, agent.id, groupMembers, agents, lang]);
 
-  const insertQuickMention = (memberName: string) => {
-    const cur = draft.text;
-    const prefix = cur.length > 0 && !/\s$/.test(cur) ? `${cur} ` : cur;
-    const next = `${prefix}@${memberName} `;
-    setDraftText(agent.id, next);
-    setCaretPos(next.length);
-    textareaRef.current?.focus({ preventScroll: true });
-  };
-
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return [];
     return pluginCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 8);
@@ -947,6 +951,15 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
             agentId: agent.id,
           })
           .then((res) => {
+            if (res.openWorkbenchTab) {
+              useUiStore.getState().openWorkbenchTab(res.openWorkbenchTab.tabId, {
+                ...(res.openWorkbenchTab.machineId ? { machineId: res.openWorkbenchTab.machineId } : {}),
+                ...(res.openWorkbenchTab.conversationId
+                  ? { conversationId: res.openWorkbenchTab.conversationId }
+                  : {}),
+                ...(res.openWorkbenchTab.prompt ? { prompt: res.openWorkbenchTab.prompt } : {}),
+              });
+            }
             if (res.insertText) {
               setDraftText(agent.id, res.insertText);
               setCaretPos(res.insertText.length);
@@ -1184,7 +1197,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
       const b64 = arrayBufferToBase64(await readBlobAsArrayBuffer(blob));
       const res = await api.transcribeAudio(b64, blob.type || 'audio/webm');
       if (res.text) {
-        const merged = draftTextRef.current ? `${draftTextRef.current} ${res.text}` : res.text;
+        const merged = mergeDictationDraft(dictationBaseDraftRef.current, res.text);
         setDraftText(agent.id, merged);
         if (autoSend && merged.trim()) {
           recordRecentSent(agent.id, merged);
@@ -1204,12 +1217,16 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   const cancelDictation = () => {
     dictationCancelledRef.current = true;
     dictationAutoSendRef.current = false;
+    dictationSessionIdRef.current += 1;
+    dictationPausedRef.current = false;
+    dictationPartialInFlightRef.current = false;
     setDictating(false);
     setDictationPaused(false);
     setDictationLocked(false);
     setHoldSlideCancel(false);
     setDictationElapsedSec(0);
     setDictationError(null);
+    setDraftText(agent.id, dictationBaseDraftRef.current);
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
     }
@@ -1220,9 +1237,11 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     if (!rec) return;
     if (dictationPaused) {
       rec.resume?.();
+      dictationPausedRef.current = false;
       setDictationPaused(false);
     } else {
       rec.pause?.();
+      dictationPausedRef.current = true;
       setDictationPaused(true);
     }
   };
@@ -1239,6 +1258,13 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     setDictationElapsedSec(0);
     setDictationPaused(false);
     dictationCancelledRef.current = false;
+    dictationPausedRef.current = false;
+    dictationBaseDraftRef.current = draftTextRef.current;
+    const sessionId = ++dictationSessionIdRef.current;
+    dictationPartialInFlightRef.current = false;
+    dictationLastPartialAtRef.current = 0;
+    dictationLastPartialBytesRef.current = 0;
+    dictationLastPartialTextRef.current = '';
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
@@ -1271,12 +1297,51 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
+        if (
+          sessionId !== dictationSessionIdRef.current ||
+          dictationCancelledRef.current ||
+          dictationPausedRef.current ||
+          dictationPartialInFlightRef.current
+        ) {
+          return;
+        }
+        const totalBytes = chunks.reduce((sum, c) => sum + c.size, 0);
+        if (
+          totalBytes - dictationLastPartialBytesRef.current < 2048 ||
+          Date.now() - dictationLastPartialAtRef.current < 1200
+        ) {
+          return;
+        }
+        dictationPartialInFlightRef.current = true;
+        dictationLastPartialAtRef.current = Date.now();
+        const snap = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        void (async () => {
+          try {
+            const b64 = arrayBufferToBase64(await readBlobAsArrayBuffer(snap));
+            if (sessionId !== dictationSessionIdRef.current || dictationCancelledRef.current) return;
+            const res = await api.transcribeAudio(b64, snap.type || 'audio/webm');
+            if (
+              sessionId === dictationSessionIdRef.current &&
+              !dictationCancelledRef.current &&
+              res.text?.trim()
+            ) {
+              const clean = res.text.trim();
+              dictationLastPartialBytesRef.current = snap.size;
+              dictationLastPartialTextRef.current = clean;
+              setDraftText(agent.id, mergeDictationDraft(dictationBaseDraftRef.current, clean));
+            }
+          } catch {
+            // Silently ignore mid-stream partial transcription errors
+          } finally {
+            dictationPartialInFlightRef.current = false;
+          }
+        })();
       };
       recorder.onstop = async () => {
         if (rafId) cancelAnimationFrame(rafId);
         void audioCtx?.close().catch(() => undefined);
         stream.getTracks().forEach((t) => t.stop());
-        if (dictationCancelledRef.current) {
+        if (dictationCancelledRef.current || sessionId !== dictationSessionIdRef.current) {
           dictationCancelledRef.current = false;
           return;
         }
@@ -1284,10 +1349,30 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
         lastDictationBlobRef.current = blob;
         const autoSend = dictationAutoSendRef.current;
         dictationAutoSendRef.current = false;
+        if (
+          blob.size === dictationLastPartialBytesRef.current &&
+          dictationLastPartialTextRef.current
+        ) {
+          const merged = mergeDictationDraft(
+            dictationBaseDraftRef.current,
+            dictationLastPartialTextRef.current,
+          );
+          setDraftText(agent.id, merged);
+          if (autoSend && merged.trim()) {
+            recordRecentSent(agent.id, merged);
+            void sendMessage(agent.id);
+          }
+          lastDictationBlobRef.current = null;
+          return;
+        }
         await transcribeDictationBlob(blob, autoSend);
       };
       recorderRef.current = recorder;
-      recorder.start();
+      try {
+        recorder.start(1000);
+      } catch {
+        recorder.start();
+      }
       setDictating(true);
     } catch {
       const msg = bi('无法访问麦克风', 'Microphone permission denied', lang);
@@ -1783,39 +1868,6 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               })}
             </div>
           )}
-        </div>
-      )}
-
-      {/* Quick @Member strip for Group Chats */}
-      {agent.isGroup && groupMembers.length > 0 && (
-        <div
-          data-testid="composer-group-mention-strip"
-          className="mb-2 flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar"
-        >
-          <span className="text-[11px] font-semibold text-[var(--rok-text-muted)] shrink-0 pr-0.5">
-            {bi('快速 @', 'Mention', lang)}
-          </span>
-          {groupMembers.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              data-testid={`quick-mention-${m.id}`}
-              onClick={() => insertQuickMention(m.name)}
-              className="h-[26px] pl-1.5 pr-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium flex items-center gap-1.5 shrink-0 transition cursor-pointer"
-            >
-              <RokBotLivingAvatar
-                id={m.id}
-                name={m.name}
-                avatarStyle={(m as { avatarStyle?: string }).avatarStyle}
-                avatarShape={(m as { avatarShape?: string }).avatarShape}
-                avatarColor={(m as { avatarColor?: string }).avatarColor}
-                avatarUrl={m.avatarUrl}
-                avatarDataUrl={m.avatarDataUrl}
-                size={16}
-              />
-              <span className="truncate max-w-[110px]">@{m.name}</span>
-            </button>
-          ))}
         </div>
       )}
 

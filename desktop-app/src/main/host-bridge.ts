@@ -1373,6 +1373,162 @@ export class HostBridge {
     return null;
   }
 
+  private isAllowedPluginUiPathname(pathname: string): boolean {
+    if (pathname === '/plugins/agy-remote' || pathname.startsWith('/plugins/agy-remote/')) {
+      return true;
+    }
+    if (pathname.startsWith('/plugin-ui/')) {
+      return true;
+    }
+    return /^\/local\/plugins\/[^/]+\/ui(?:\/|$)/.test(pathname);
+  }
+
+  /**
+   * Validates a Host-relative or active-Host plugin UI path (`/plugins/agy-remote/*`, `/plugin-ui/*`,
+   * `/local/plugins/<id>/ui`) and resolves it onto the active account's effective HTTP(S) origin
+   * (rebasing onto Tailcat loopback when active) so interactive plugin iframes can issue POST/PATCH
+   * requests, receive cookies, and open WebSockets directly.
+   */
+  async resolvePluginUiUrl(rawPath: string): Promise<string> {
+    if (typeof rawPath !== 'string') {
+      throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+    }
+    let candidate = rawPath.trim();
+    let absOrigin: string | null = null;
+    if (/^https?:\/\//i.test(candidate)) {
+      let abs: URL;
+      try {
+        abs = new URL(candidate);
+      } catch {
+        throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+      }
+      absOrigin = abs.origin;
+      candidate = `${abs.pathname}${abs.search}`;
+    }
+    if (
+      !candidate ||
+      candidate.startsWith('//') ||
+      candidate.includes('\\') ||
+      candidate.includes('..')
+    ) {
+      throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+    }
+
+    let parsedCandidate: URL;
+    let decodedPathname: string;
+    try {
+      parsedCandidate = new URL(candidate, 'http://localhost');
+      decodedPathname = decodeURIComponent(parsedCandidate.pathname);
+    } catch {
+      throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+    }
+
+    if (
+      parsedCandidate.origin !== 'http://localhost' ||
+      !this.isAllowedPluginUiPathname(parsedCandidate.pathname) ||
+      !this.isAllowedPluginUiPathname(decodedPathname) ||
+      decodedPathname.includes('..') ||
+      decodedPathname.includes('\\')
+    ) {
+      throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+    }
+
+    const creds = await this.store.getCredentials();
+    if (!creds) {
+      throw buildRpcError(401, { error: 'Not paired with a RokBot Host' }, 'Not paired with a RokBot Host');
+    }
+
+    if (absOrigin) {
+      const allowedOrigins = new Set<string>();
+      try {
+        allowedOrigins.add(new URL(creds.account.gatewayUrl).origin);
+      } catch {
+        // ignore
+      }
+      if (creds.account.publicServer) {
+        try {
+          allowedOrigins.add(new URL(creds.account.publicServer).origin);
+        } catch {
+          // ignore
+        }
+      }
+      const tcBase = this.getTailcatBaseUrl?.();
+      if (tcBase) {
+        try {
+          allowedOrigins.add(new URL(tcBase).origin);
+        } catch {
+          // ignore
+        }
+      }
+      if (!allowedOrigins.has(absOrigin)) {
+        throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+      }
+    }
+
+    const gatewayOrigin = new URL(creds.account.gatewayUrl).origin;
+    const resolved = new URL(candidate, creds.account.gatewayUrl);
+    if (resolved.origin !== gatewayOrigin) {
+      throw buildRpcError(400, { error: 'Invalid plugin UI path' }, 'Invalid plugin UI path');
+    }
+    const effective = this.resolveEffectiveBaseUrl(creds.account);
+    const finalUrl = effective.viaTailcat
+      ? new URL(`${effective.url}${resolved.pathname}${resolved.search}`)
+      : resolved;
+
+    return finalUrl.toString();
+  }
+
+  /**
+   * Returns auth context for active Host / Tailcat plugin UI requests (HTTP & WebSocket).
+   * Returns `null` for non-plugin paths or foreign origins.
+   */
+  getPluginUiRequestAuthHeaders(rawUrl: string): { authorization?: string; allowedOrigin: true } | null {
+    let target: URL;
+    try {
+      target = new URL(rawUrl);
+    } catch {
+      return null;
+    }
+    if (!this.isAllowedPluginUiPathname(target.pathname)) return null;
+
+    const creds = this.store.getActiveCredentialsSync?.() ?? null;
+    const active = this.store.getActiveAccountSync?.() ?? null;
+    const allowedOrigins = new Set<string>();
+    const gatewayRaw = creds?.account?.gatewayUrl ?? active?.gatewayUrl;
+    if (gatewayRaw) {
+      try {
+        allowedOrigins.add(new URL(gatewayRaw).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const publicRaw = creds?.account?.publicServer ?? active?.publicServer;
+    if (publicRaw) {
+      try {
+        allowedOrigins.add(new URL(publicRaw).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const tcBase = this.getTailcatBaseUrl?.();
+    if (tcBase) {
+      try {
+        allowedOrigins.add(new URL(tcBase).origin);
+      } catch {
+        // ignore
+      }
+    }
+    const httpProto =
+      target.protocol === 'wss:' ? 'https:' : target.protocol === 'ws:' ? 'http:' : target.protocol;
+    const normalizedOrigin = `${httpProto}//${target.host}`;
+    if (!allowedOrigins.has(normalizedOrigin)) return null;
+
+    return {
+      ...(creds?.token ? { authorization: `Bearer ${creds.token}` } : {}),
+      allowedOrigin: true,
+    };
+  }
+
   /**
    * Rewrites a Host-issued Voice WebSocket URL onto the active effective base URL
    * (supporting Tailcat loopback tunnels and custom public origins).

@@ -3825,7 +3825,11 @@ fun ChatScreen(
                                                     val quotedPreview = quotedItem?.let { extractItemCopyText(it).lineSequence().firstOrNull { l -> l.isNotBlank() }?.take(120) }
                                                     val quotedAuthor = (quotedItem as? NormalizedChatItem.MessageBubble)?.let { qb ->
                                                         if (qb.isUser) tr("你", "You")
-                                                        else qb.senderName?.takeIf { it.isNotBlank() } ?: qb.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                                        else {
+                                                            val liveName = qb.author?.id?.takeIf { it.isNotBlank() }
+                                                                ?.let { aid -> homeState.agents.find { it.id == aid }?.name?.takeIf { it.isNotBlank() } }
+                                                            liveName ?: qb.senderName?.takeIf { it.isNotBlank() } ?: qb.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                                        }
                                                     }
                                                     val shouldAnimateArrival = animatedArrivalIds[row.item.entryId] == true
                                                     val reducedMotion = LocalReducedMotion.current
@@ -3973,7 +3977,11 @@ fun ChatScreen(
                                                                     val author = when {
                                                                         b == null -> null
                                                                         b.isUser -> trZh(isZh, "你", "You")
-                                                                        else -> b.senderName?.takeIf { it.isNotBlank() } ?: b.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                                                        else -> {
+                                                                            val liveName = b.author?.id?.takeIf { it.isNotBlank() }
+                                                                                ?.let { aid -> homeState.agents.find { it.id == aid }?.name?.takeIf { it.isNotBlank() } }
+                                                                            liveName ?: b.senderName?.takeIf { it.isNotBlank() } ?: b.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                                                        }
                                                                     }
                                                                     quoteState = QuoteState(row.item.entryId, excerpt, author)
                                                                     triggerDraftSave()
@@ -4416,7 +4424,11 @@ fun ChatScreen(
                                         val author = when {
                                             bubble == null -> null
                                             bubble.isUser -> trZh(isZh, "你", "You")
-                                            else -> bubble.senderName?.takeIf { it.isNotBlank() } ?: bubble.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                            else -> {
+                                                val liveName = bubble.author?.id?.takeIf { it.isNotBlank() }
+                                                    ?.let { aid -> homeState.agents.find { it.id == aid }?.name?.takeIf { it.isNotBlank() } }
+                                                liveName ?: bubble.senderName?.takeIf { it.isNotBlank() } ?: bubble.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
+                                            }
                                         }
                                         quoteState = QuoteState(liveItem.entryId, excerpt, author)
                                         triggerDraftSave()

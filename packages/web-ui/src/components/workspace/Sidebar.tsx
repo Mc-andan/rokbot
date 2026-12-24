@@ -33,6 +33,7 @@ import {
   Sparkles,
   Square,
   Star,
+  Terminal,
   Trash2,
   UserPlus,
   Users,
@@ -261,6 +262,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const setChangelogOpen = useUiStore((s) => s.setChangelogOpen);
   const setRoute = useUiStore((s) => s.setRoute);
   const openConnectors = useUiStore((s) => s.openConnectors);
+  const workspaceMode = useUiStore((s) => s.workspaceMode);
+  const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
+  const closeWorkbench = useUiStore((s) => s.closeWorkbench);
   const setAccountSwitcherOpen = useUiStore((s) => s.setAccountSwitcherOpen);
   const cuaStatus = useUiStore((s) => s.cuaStatus);
   const setNewBotOpen = useUiStore((s) => s.setNewBotOpen);
@@ -2150,6 +2154,23 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             className="w-8 h-8 rounded-[10px] flex items-center justify-center text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 transition cursor-pointer shrink-0"
           >
             <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="sidebar-workbench-btn"
+            onClick={() =>
+              workspaceMode === 'workbench' ? closeWorkbench() : openWorkbenchTab('agy-remote')
+            }
+            aria-label={bi('工作台', 'Workbench', lang)}
+            title={bi('工作台 (Antigravity / 编码)', 'Workbench (Antigravity / Coding)', lang)}
+            className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition cursor-pointer shrink-0 ${
+              workspaceMode === 'workbench'
+                ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                : 'text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10'
+            }`}
+          >
+            <Terminal className="w-4 h-4" />
           </button>
 
           <button

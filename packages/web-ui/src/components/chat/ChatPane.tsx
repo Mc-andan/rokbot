@@ -369,7 +369,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
         role?: string;
         content?: string;
         text?: string;
-        author?: { name?: string };
+        author?: { id?: string; name?: string };
+        authorId?: string;
+        senderId?: string;
         senderName?: string;
         message?: { content?: string; text?: string; caption?: string };
       };
@@ -379,15 +381,19 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       if (picked.length === 1) {
         lines.push(body);
       } else {
+        const authorId = rec.author?.id || rec.authorId || rec.senderId;
+        const liveAuthorName = authorId
+          ? agents.find((a) => a.id === authorId)?.name
+          : undefined;
         const speaker =
           rec.role === 'user'
             ? bi('你', 'You', lang)
-            : rec.author?.name || rec.senderName || agent?.name || 'Bot';
+            : liveAuthorName || rec.author?.name || rec.senderName || agent?.name || 'Bot';
         lines.push(`${speaker}: ${body}`);
       }
     }
     return lines.join('\n\n');
-  }, [agent?.name, entries, lang, selectedEntryIds]);
+  }, [agent?.name, agents, entries, lang, selectedEntryIds]);
 
   const handleCopySelected = useCallback(async () => {
     const text = buildSelectedPlainText();
@@ -575,7 +581,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       {multiSelectMode ? (
         <div
           data-testid="chat-multiselect-bar"
-          className={`h-14 pr-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2 ${
+          className={`rok-titlebar-no-drag h-14 pr-4 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2 ${
             isCompact && isMacDesktopFrameless() ? 'pl-[78px]' : 'pl-4'
           }`}
         >
@@ -629,7 +635,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 data-testid="chat-back-btn"
                 onClick={() => setMobileView('list')}
                 aria-label={bi('返回', 'Back', lang)}
-                className="pointer-events-auto rok-circle-btn !w-8 !h-8 rok-header-pill shrink-0"
+                className="rok-titlebar-no-drag pointer-events-auto rok-circle-btn !w-8 !h-8 rok-header-pill shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -638,7 +644,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
 
           <div
             aria-hidden={hasActiveVoiceCall || undefined}
-            className={`flex items-center justify-center gap-2 min-w-0 transition-all duration-200 ease-[var(--rok-ease-spring)] ${
+            className={`rok-titlebar-no-drag flex items-center justify-center gap-2 min-w-0 transition-all duration-200 ease-[var(--rok-ease-spring)] ${
               hasActiveVoiceCall
                 ? 'opacity-0 scale-95 pointer-events-none invisible'
                 : 'opacity-100 scale-100 pointer-events-auto'
@@ -826,7 +832,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             )}
           </div>
 
-          <div ref={menuContainerRef} className="flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
+          <div ref={menuContainerRef} className="rok-titlebar-no-drag flex items-center justify-end gap-1 shrink-0 relative pointer-events-auto">
             {voiceCallAgentId && voiceCallAgentId !== agent.id && (
               <HiddenCallButton className="mr-1" />
             )}

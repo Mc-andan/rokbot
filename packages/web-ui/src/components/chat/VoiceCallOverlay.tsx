@@ -332,7 +332,8 @@ export const HiddenCallButton: React.FC<{ className?: string }> = ({ className =
         );
       }}
       title={bi(`返回与 ${label} 的语音通话`, `Return to voice call with ${label}`, lang)}
-      className={`pointer-events-auto h-8 pl-2 pr-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_6px_18px_rgba(16,185,129,0.35)] inline-flex items-center gap-1.5 text-[12px] font-semibold transition cursor-pointer shrink-0 ${className}`}
+      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+      className={`rok-titlebar-no-drag pointer-events-auto h-8 pl-2 pr-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_6px_18px_rgba(16,185,129,0.35)] inline-flex items-center gap-1.5 text-[12px] font-semibold transition cursor-pointer shrink-0 ${className}`}
     >
       <span
         data-testid="hidden-call-pulse-dot"
@@ -1728,7 +1729,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       >
         <div
           data-testid="voice-call-island"
-          className="pointer-events-auto rok-spring-sheet rok-pop-glass w-full sm:w-auto sm:min-w-[360px] max-w-[460px] rounded-[28px] shadow-[0_14px_38px_rgba(0,0,0,0.14),0_2px_8px_rgba(0,0,0,0.06)] text-[var(--rok-text-primary)] overflow-hidden"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className="rok-titlebar-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full sm:w-auto sm:min-w-[360px] max-w-[460px] rounded-[28px] shadow-[0_14px_38px_rgba(0,0,0,0.14),0_2px_8px_rgba(0,0,0,0.06)] text-[var(--rok-text-primary)] overflow-hidden"
         >
           <div data-testid="voice-call-card" className="px-3.5 py-2 flex items-center gap-3">
             <RokBotLivingAvatar
@@ -1929,7 +1931,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         role="dialog"
         aria-label={bi(`${agent.name} 语音通话`, `Voice call with ${agent.name}`, lang)}
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className="rok-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full max-w-[368px] rounded-[30px] shadow-[0_22px_60px_rgba(0,0,0,0.22),0_4px_14px_rgba(0,0,0,0.08)] text-[var(--rok-text-primary)] overflow-hidden"
+        className="rok-titlebar-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full max-w-[368px] rounded-[30px] shadow-[0_22px_60px_rgba(0,0,0,0.22),0_4px_14px_rgba(0,0,0,0.08)] text-[var(--rok-text-primary)] overflow-hidden"
       >
         <div data-testid="voice-call-card">
           {/* Phone Modal Top Bar: [⌄ 收起] ... [● MM:SS · Status] */}
@@ -1940,7 +1942,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               onClick={() => setMinimized(true)}
               aria-label={bi('收起为悬浮条', 'Minimize to floating island', lang)}
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className="rok-no-drag h-9 pl-3 pr-3.5 rounded-full bg-[var(--rok-bg-surface-2)]/95 border border-[var(--rok-border-subtle)] text-[12.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
+              className="rok-titlebar-no-drag h-9 pl-3 pr-3.5 rounded-full bg-[var(--rok-bg-surface-2)]/95 border border-[var(--rok-border-subtle)] text-[12.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
             >
               <ChevronDown className="w-3.5 h-3.5" />
               <span>{bi('收起', 'Minimize', lang)}</span>

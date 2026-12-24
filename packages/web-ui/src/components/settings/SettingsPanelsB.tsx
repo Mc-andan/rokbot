@@ -35,7 +35,7 @@ import { isMemberAccount } from '@/lib/permissions';
 import { useSessionStore } from '@/stores/session-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useUiStore } from '@/stores/ui-store';
-import { api, type ComputerNodeInfo } from '@/transport';
+import { api, type AgyMachineInfo, type ComputerNodeInfo } from '@/transport';
 import {
   getDesktopBridge,
   openHostAdminUrl,
@@ -1080,8 +1080,11 @@ export const ComputersSettingsPanel: React.FC = () => {
   const openSettings = useUiStore((s) => s.openSettings);
   const openConnectors = useUiStore((s) => s.openConnectors);
   const closeSettings = useUiStore((s) => s.closeSettings);
+  const openWorkbenchTab = useUiStore((s) => s.openWorkbenchTab);
   const pushToast = useUiStore((s) => s.pushToast);
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
+  const [agyMachines, setAgyMachines] = useState<AgyMachineInfo[]>([]);
+  const [agyBusyId, setAgyBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(true);
   const [codexInfo, setCodexInfo] = useState<{ available: boolean; path?: string; version?: string } | null>(null);
@@ -1093,6 +1096,43 @@ export const ComputersSettingsPanel: React.FC = () => {
       .then((r) => setComputers(r.computers ?? []))
       .catch(() => undefined)
       .finally(() => setRefreshing(false));
+    void api
+      .listAgyMachines()
+      .then((list) => setAgyMachines(list))
+      .catch(() => undefined);
+  };
+
+  const toggleAgyCaffeinate = async (machine: AgyMachineInfo) => {
+    if (agyBusyId) return;
+    setAgyBusyId(machine.machineId);
+    const next = !(machine.caffeinate?.enabled ?? false);
+    try {
+      const res = await api.executePluginAction('agy-remote', {
+        actionId: 'caffeinate',
+        payload: { enabled: next, machineId: machine.machineId },
+      });
+      const enabled = Boolean((res.data as { enabled?: boolean } | undefined)?.enabled ?? next);
+      setAgyMachines((prev) =>
+        prev.map((m) =>
+          m.machineId === machine.machineId
+            ? { ...m, caffeinate: { ...(m.caffeinate ?? { pid: null, since: null }), enabled } }
+            : m,
+        ),
+      );
+      pushToast(
+        enabled
+          ? bi('已开启防休眠', 'Keep-awake enabled', lang)
+          : bi('已关闭防休眠', 'Keep-awake disabled', lang),
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : bi('切换防休眠失败', 'Failed to toggle keep-awake', lang),
+        'danger',
+      );
+    } finally {
+      setAgyBusyId(null);
+    }
   };
 
   useEffect(() => {
@@ -1271,6 +1311,102 @@ export const ComputersSettingsPanel: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+      </section>
+
+      {/* 3. Antigravity 远程托管 (AGY Remote L2 Fusion) */}
+      <section data-testid="computers-agy-remote-section" className="space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--rok-text-muted)]">
+          <span>{bi('Antigravity 远程托管', 'Antigravity Remote Hosting', lang)}</span>
+          <button
+            type="button"
+            onClick={() => openWorkbenchTab('agy-remote')}
+            className="text-[11.5px] font-semibold text-[var(--rok-blue-accent)] hover:underline cursor-pointer"
+          >
+            {bi('打开工作台', 'Open Workbench', lang)}
+          </button>
+        </div>
+        <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+          {agyMachines.length === 0 ? (
+            <div className="p-4 flex items-center justify-between gap-3">
+              <div className="text-[12.5px] text-[var(--rok-text-muted)]">
+                {bi(
+                  '未检测到在线的 Antigravity 托管节点，启动桌面端后将自动通过安全隧道注册。',
+                  'No active Antigravity nodes detected. Open the desktop app to auto-register over the tunnel.',
+                  lang,
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openWorkbenchTab('agy-remote')}
+                className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[11.5px] font-semibold cursor-pointer shrink-0"
+              >
+                {bi('打开', 'Open', lang)}
+              </button>
+            </div>
+          ) : (
+            agyMachines.map((m) => (
+              <div
+                key={m.machineId}
+                data-testid={`computers-agy-node-${m.machineId}`}
+                className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        m.hubOnline ? 'bg-[var(--rok-success)]' : 'bg-[var(--rok-text-muted)]/50'
+                      }`}
+                    />
+                    <span className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                      {m.label}
+                    </span>
+                    <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold">
+                      {m.source === 'tunnel' ? bi('隧道', 'Tunnel', lang) : bi('本地', 'Local', lang)}
+                    </span>
+                    {typeof m.runningCount === 'number' && m.runningCount > 0 && (
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                        {bi(`${m.runningCount} 运行中`, `${m.runningCount} running`, lang)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 truncate">
+                    {[m.platform, m.machineId].filter(Boolean).join(' · ')}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={agyBusyId === m.machineId}
+                    onClick={() => void toggleAgyCaffeinate(m)}
+                    className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium cursor-pointer transition ${
+                      m.caffeinate?.enabled
+                        ? 'border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                        : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
+                    }`}
+                  >
+                    {m.caffeinate?.enabled
+                      ? bi('防休眠开', 'Awake On', lang)
+                      : bi('防休眠关', 'Awake Off', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openWorkbenchTab('agy-lan-ports', { machineId: m.machineId })}
+                    className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[11.5px] font-medium cursor-pointer"
+                  >
+                    {bi('端口', 'Ports', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openWorkbenchTab('agy-remote', { machineId: m.machineId })}
+                    className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold cursor-pointer"
+                  >
+                    {bi('打开', 'Open', lang)}
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </section>
 

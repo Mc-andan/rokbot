@@ -118,6 +118,14 @@ export type DesktopDeepLink =
   | { kind: 'agent'; agentId: string; title?: string }
   | { kind: 'settings'; anchor: string; query: Record<string, string> }
   | {
+      kind: 'plugin';
+      pluginId: string;
+      tabId?: string;
+      conversationId?: string;
+      machineId?: string;
+      query: Record<string, string>;
+    }
+  | {
       kind: 'oauth-callback';
       state: string;
       code?: string;
@@ -467,6 +475,7 @@ export interface RokBotDesktopBridge {
      * without attaching any Bearer token, so `<iframe src>` can upgrade to `ws://`/`wss://` directly.
      */
     resolveVncUrl?(path: string): Promise<string>;
+    resolvePluginUiUrl?(path: string): Promise<string>;
     resolveVoiceWsUrl?(rawUrl: string): Promise<string>;
     onAuthInvalid?(cb: (accountId: string) => void): Unsub;
   };

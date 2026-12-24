@@ -142,16 +142,20 @@ import { BrowserTransport } from './browser-transport';
 import { DesktopTransport } from './desktop-transport';
 import { TransportError, type RokBotTransport } from './transport';
 
+const LEGACY_MISSING_METHOD_RE =
+  /\b404\b|\b501\b|unknown(?:\s+gateway)?\s+method|unknown-method|unsupported(?:\s+gateway)?\s+method|not found/i;
+
 function isLegacyNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
   if (err instanceof TransportError) {
-    return err.status === 404 || err.status === 405 || err.status === 501;
+    if (err.status === 404 || err.status === 405 || err.status === 501) return true;
+    return LEGACY_MISSING_METHOD_RE.test(msg);
   }
   if (err && typeof err === 'object' && 'status' in err) {
     const s = Number((err as { status?: unknown }).status);
-    return s === 404 || s === 405 || s === 501;
+    if (s === 404 || s === 405 || s === 501) return true;
   }
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /\b404\b|\b501\b|unknown method|not found/i.test(msg);
+  return LEGACY_MISSING_METHOD_RE.test(msg);
 }
 
 export type ActivityInboxStatus = 'unread' | 'read' | 'resolved';
@@ -287,9 +291,50 @@ export type PluginSlotName =
   | 'chat.banner'
   | 'chat.header.actions'
   | 'chat.composer.actions'
+  | 'chat.message.actions'
   | 'botDetail.sections'
+  | 'computer.node.card'
   | 'settings.panel'
+  | 'workspace.workbench'
   | 'message.card';
+
+export interface PluginWorkbenchTabItem {
+  id: string;
+  pluginId: string;
+  pluginName?: I18nText;
+  title: I18nText;
+  icon?: string;
+  renderMode: 'native-component' | 'iframe' | 'ports-grid';
+  componentId?: string;
+  uiPath?: string;
+  keepAlive?: boolean;
+  order?: number;
+}
+
+export interface AgyMachineInfo {
+  machineId: string;
+  userId?: string | null;
+  label: string;
+  platform?: string;
+  source?: 'tunnel' | 'local';
+  hubOnline: boolean;
+  hubPid?: number | null;
+  hubPort?: number | null;
+  runningCount?: number;
+  tailcatLink?: string | null;
+  lanUrl?: string | null;
+  caffeinate?: { enabled: boolean; pid: number | null; since: number | null };
+  connectedAtMs?: number;
+  lastHeartbeatMs?: number;
+}
+
+export interface AgyLanPortItem {
+  port: number;
+  url?: string;
+  path?: string;
+  title?: string;
+  process?: string;
+}
 
 export interface StatGridWidget {
   type: 'stat_grid';
@@ -434,7 +479,8 @@ export interface InstalledPluginRecord {
 export interface PluginRuntimePayload {
   ok: true;
   themeTokens: Record<string, string>;
-  slots: Record<PluginSlotName, PluginRuntimeSlotItem[]>;
+  slots: Partial<Record<PluginSlotName, PluginRuntimeSlotItem[]>>;
+  workbenchTabs?: PluginWorkbenchTabItem[];
   slashCommands: Array<PluginSlashCommandDef & { pluginId: string; pluginName: I18nText }>;
   tools: Array<{ name: string; description: string; parameters: Record<string, unknown>; pluginId: string }>;
   plugins: InstalledPluginRecord[];
@@ -467,6 +513,13 @@ export interface PluginActionResult {
   toast?: I18nText;
   insertText?: string;
   openPanelUrl?: string;
+  openWorkbenchTab?: {
+    tabId: string;
+    pluginId: string;
+    machineId?: string;
+    conversationId?: string;
+    prompt?: string;
+  };
   widget?: PluginWidgetPayload;
   data?: unknown;
 }
@@ -899,19 +952,118 @@ export class RokBotApi {
       raw = await this.transport.rpc<Partial<SearchMessagesResponse>>('searchMessages', payload);
     } catch (err) {
       if (!isLegacyNotFoundError(err)) throw err;
+      let bots: SearchMessagesBotHit[] = [];
+      let fallbackMatches: SearchConversationItem[] = [];
+      let nextCursor: string | undefined;
+      let coverage: SearchMessagesResponse['coverage'];
+      let hadLegacySuccess = false;
       try {
-        const legacy = await this.searchAgents(payload.query, payload.limit ?? 50);
-        return {
-          ok: true,
+        const legacyRaw = await this.transport.rpc<
+          Partial<SearchAgentsResponse> & {
+            matches?: Array<Record<string, unknown>>;
+            coverage?: SearchMessagesResponse['coverage'];
+            nextCursor?: string;
+          }
+        >('searchAgents', {
           query: payload.query,
-          bots: legacy.bots ?? [],
-          matches: [],
-          items: [],
-        };
+          limit: payload.limit ?? 50,
+          ...(payload.cursor ? { cursor: payload.cursor, continuation: payload.cursor } : {}),
+        });
+        hadLegacySuccess = true;
+        if (Array.isArray(legacyRaw?.bots)) {
+          bots = legacyRaw.bots;
+        }
+        if (Array.isArray(legacyRaw?.matches)) {
+          for (const m of legacyRaw.matches) {
+            const aid = String(m.agentId ?? m.id ?? '');
+            if (!aid) continue;
+            if (payload.agentId && aid !== payload.agentId) continue;
+            const entryId = typeof m.entryId === 'string' ? m.entryId : '';
+            if (entryId) {
+              fallbackMatches.push({
+                agentId: aid,
+                entryId,
+                snippet: typeof m.snippet === 'string' ? m.snippet : '',
+                timestampMs: typeof m.timestampMs === 'number' ? m.timestampMs : 0,
+                ...(typeof m.seq === 'number' ? { seq: m.seq } : {}),
+                ...(m.role === 'user' || m.role === 'assistant' ? { role: m.role } : {}),
+              });
+            } else if (!Array.isArray(legacyRaw?.bots)) {
+              bots.push({
+                agentId: aid,
+                id: aid,
+                name: String(m.name ?? aid),
+                ...(typeof m.title === 'string' ? { title: m.title } : {}),
+                ...(typeof m.snippet === 'string' ? { snippet: m.snippet } : {}),
+              } as SearchMessagesBotHit);
+            }
+          }
+        }
+        if (typeof legacyRaw?.nextCursor === 'string' && legacyRaw.nextCursor) {
+          nextCursor = legacyRaw.nextCursor;
+        }
+        if (legacyRaw?.coverage) coverage = legacyRaw.coverage;
       } catch (innerErr) {
         if (!isLegacyNotFoundError(innerErr)) throw innerErr;
+      }
+
+      if (fallbackMatches.length === 0) {
+        try {
+          const trRes = await this.transport.request<{
+            messageMatches?: Array<{
+              agentId?: string;
+              entryId?: string;
+              seq?: number;
+              role?: string;
+              timestampMs?: number;
+              snippet?: string;
+            }>;
+          }>({
+            method: 'POST',
+            path: '/aiserver.v1.GrokBotService/SearchGrokBotTranscripts',
+            body: {
+              query: payload.query,
+              limit: payload.limit ?? 30,
+              ...(payload.agentId ? { agentId: payload.agentId } : {}),
+            },
+          });
+          hadLegacySuccess = true;
+          const trList = Array.isArray(trRes.data?.messageMatches) ? trRes.data.messageMatches : [];
+          fallbackMatches = trList
+            .filter((m): m is typeof m & { agentId: string } => typeof m.agentId === 'string' && m.agentId.length > 0)
+            .map((m) => ({
+              agentId: m.agentId,
+              entryId: m.entryId ?? '',
+              snippet: typeof m.snippet === 'string' ? m.snippet : '',
+              timestampMs: typeof m.timestampMs === 'number' ? m.timestampMs : 0,
+              ...(typeof m.seq === 'number' ? { seq: m.seq } : {}),
+              ...(m.role === 'user' || m.role === 'assistant' ? { role: m.role } : {}),
+            }));
+        } catch (trErr) {
+          const status =
+            trErr instanceof TransportError
+              ? trErr.status
+              : trErr && typeof trErr === 'object' && 'status' in trErr
+                ? Number((trErr as { status?: unknown }).status)
+                : NaN;
+          if (!isLegacyNotFoundError(trErr) && status !== 400 && status !== 404 && status !== 501) {
+            throw trErr;
+          }
+        }
+      }
+
+      if (!hadLegacySuccess) {
         return { ok: false, query: payload.query, bots: [], matches: [], items: [] };
       }
+      return {
+        ok: true,
+        query: payload.query,
+        bots,
+        matches: fallbackMatches,
+        items: fallbackMatches,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(coverage ? { coverage } : {}),
+      };
     }
     const matches = Array.isArray(raw?.matches)
       ? raw.matches
@@ -2277,6 +2429,31 @@ export class RokBotApi {
       body,
     });
     return r.data;
+  }
+
+  async listAgyMachines(): Promise<AgyMachineInfo[]> {
+    try {
+      const r = await this.transport.request<{ ok: boolean; machines?: AgyMachineInfo[] }>({
+        method: 'GET',
+        path: '/local/plugins/agy-remote/machines',
+      });
+      return Array.isArray(r.data?.machines) ? r.data.machines : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getAgyLanPorts(machineId?: string): Promise<AgyLanPortItem[]> {
+    try {
+      const r = await this.executePluginAction('agy-remote', {
+        actionId: 'lan.ports',
+        payload: machineId ? { machineId } : {},
+      });
+      const data = r.data as { ports?: AgyLanPortItem[] } | undefined;
+      return Array.isArray(data?.ports) ? data.ports : [];
+    } catch {
+      return [];
+    }
   }
 
   async issuePluginUiTicket(

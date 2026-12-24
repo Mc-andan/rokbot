@@ -248,8 +248,9 @@ describe('R60 desktop toast click-to-navigate', () => {
       query: {},
     });
     expect(parseDeepLink('rokbot://plugins/agy-remote?tab=config')).toEqual({
-      kind: 'settings',
-      anchor: 'plugins',
+      kind: 'plugin',
+      pluginId: 'agy-remote',
+      tabId: 'config',
       query: { tab: 'config' },
     });
   });

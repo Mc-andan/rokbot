@@ -21,6 +21,7 @@ import { AccountSwitcherModal } from '@/components/common/AccountSwitcherModal';
 import { isOnboardingCompleted, OnboardingTour } from '@/components/common/OnboardingTour';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { PluginSandboxedDrawer } from '@/components/plugins/PluginSlotRenderer';
+import { PluginWorkbenchHub } from '@/components/plugins/PluginWorkbenchHub';
 import { ChangelogModal } from '@/components/settings/ChangelogModal';
 import { StageViewerPane } from '@/components/stage/StageViewers';
 import { NewBotDialog } from './NewBotDialog';
@@ -107,6 +108,7 @@ export const WorkspacePage: React.FC = () => {
   const mobileView = useUiStore((s) => s.mobileView);
   const setMobileView = useUiStore((s) => s.setMobileView);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
+  const workspaceMode = useUiStore((s) => s.workspaceMode);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const toggleRightPanel = useUiStore((s) => s.toggleRightPanel);
   const rightPanelTab = useUiStore((s) => s.rightPanelTab);
@@ -816,6 +818,16 @@ export const WorkspacePage: React.FC = () => {
                   className="absolute left-0 top-0 bottom-0 w-[24px] z-40 pointer-events-none"
                 />
               )}
+
+              {/* Compact / mobile full-screen workbench hub overlay */}
+              {workspaceMode === 'workbench' && (
+                <div
+                  data-testid="mobile-workbench-overlay"
+                  className="fixed inset-0 z-35 flex flex-col bg-[var(--rok-bg-paper)]"
+                >
+                  <PluginWorkbenchHub />
+                </div>
+              )}
             </div>
           );
         })() : (
@@ -836,8 +848,11 @@ export const WorkspacePage: React.FC = () => {
               />
             )}
 
-            <div className="flex-1 min-w-[424px] h-full flex">
-              <ChatPane />
+            <div className="flex-1 min-w-[424px] h-full flex relative">
+              <div className={`flex-1 min-w-0 h-full flex ${workspaceMode === 'workbench' ? 'hidden' : 'flex'}`}>
+                <ChatPane />
+              </div>
+              <PluginWorkbenchHub />
             </div>
 
             {rightPanelOpen && selectedAgentId && (
@@ -885,7 +900,7 @@ export const WorkspacePage: React.FC = () => {
 
       {/* Modals & overlays */}
       {voiceCallAgentId && ((isCompact && mobileView !== 'chat') || !selectedAgentId) && (
-        <div className="pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-40">
+        <div className="rok-titlebar-no-drag pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-40">
           <HiddenCallButton />
         </div>
       )}

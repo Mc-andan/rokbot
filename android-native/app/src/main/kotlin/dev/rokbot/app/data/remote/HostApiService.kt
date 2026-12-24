@@ -665,7 +665,11 @@ class HostApiService(
         return try {
             rpc<SearchAgentsResponse>("searchMessages", payload).normalized()
         } catch (e: HostHttpException) {
-            if (e.statusCode == 404 || e.statusCode == 501) {
+            val msg = e.message.orEmpty()
+            val isMissingMethod = e.statusCode in setOf(404, 405, 501) ||
+                msg.contains("unknown gateway method", ignoreCase = true) ||
+                msg.contains("unknown-method", ignoreCase = true)
+            if (isMissingMethod) {
                 rpc<SearchAgentsResponse>("searchAgents", payload).normalized()
             } else {
                 throw e
@@ -679,15 +683,27 @@ class HostApiService(
         limit: Int = 40,
         continuation: String? = null
     ): SearchMediaResponse {
-        return rpc<SearchMediaResponse>("searchMedia", buildJsonObject {
-            if (!query.isNullOrBlank()) put("query", query)
-            if (!agentId.isNullOrBlank()) put("agentId", agentId)
-            put("limit", limit)
-            if (!continuation.isNullOrBlank()) {
-                put("continuation", continuation)
-                put("cursor", continuation)
+        return try {
+            rpc<SearchMediaResponse>("searchMedia", buildJsonObject {
+                if (!query.isNullOrBlank()) put("query", query)
+                if (!agentId.isNullOrBlank()) put("agentId", agentId)
+                put("limit", limit)
+                if (!continuation.isNullOrBlank()) {
+                    put("continuation", continuation)
+                    put("cursor", continuation)
+                }
+            }).normalized()
+        } catch (e: HostHttpException) {
+            val msg = e.message.orEmpty()
+            val isMissingMethod = e.statusCode in setOf(404, 405, 501) ||
+                msg.contains("unknown gateway method", ignoreCase = true) ||
+                msg.contains("unknown-method", ignoreCase = true)
+            if (isMissingMethod) {
+                SearchMediaResponse()
+            } else {
+                throw e
             }
-        }).normalized()
+        }
     }
 
     suspend fun searchConversation(
@@ -3067,6 +3083,22 @@ class HostApiService(
             put("manifest", manifest)
             put("enabled", enabled)
         })
+    }
+
+    suspend fun issuePluginUiTicket(pluginId: String): Pair<String, String>? {
+        val raw = runCatching {
+            postJsonRaw("/local/plugins/ui-ticket", buildJsonObject {
+                put("pluginId", pluginId)
+            })
+        }.getOrNull() ?: return null
+        return runCatching {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val ticket = obj["ticket"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val url = obj["uiUrl"]?.jsonPrimitive?.contentOrNull
+                ?: obj["url"]?.jsonPrimitive?.contentOrNull
+                ?: ""
+            if (ticket.isBlank() && url.isBlank()) null else ticket to url
+        }.getOrNull()
     }
 
     suspend fun executePluginAction(

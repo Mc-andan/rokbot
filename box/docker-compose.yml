@@ -66,10 +66,13 @@ services:
       ROKBOT_HOST_MEMORY_MOUNTS: "1"
       ROKBOT_BOX_CONTAINER: ${ROKBOT_BOX_CONTAINER:-rokbot-box}
       ROKBOT_BOX_UPSTREAM_IMAGE: ${ROKBOT_BOX_UPSTREAM_IMAGE:-}
+      ROKBOT_TAILCAT_EXTERNAL_DIR: ${ROKBOT_TAILCAT_EXTERNAL_DIR:-}
     volumes:
       - host-data:/data
       # Optional: uncomment to enable one-click Box image upgrades from the Admin Console
       # - /var/run/docker.sock:/var/run/docker.sock
+      # Optional: mount host-managed Tailcat public view (key-free status.json + link)
+      # - ${ROKBOT_TAILCAT_PUBLIC_DIR:-~/rokbot-tailcat/public}:/tailcat-public:ro
     restart: unless-stopped
 
 volumes:

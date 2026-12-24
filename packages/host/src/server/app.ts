@@ -70,6 +70,7 @@ import { handleLocalRoute } from './local-routes.js';
 import { handlePublicMigrationInbox } from './migrate.js';
 import { HOST_BOOT_ID, HOST_VERSION, RpcRouter } from './rpc.js';
 import { HostUpdatesService } from './updates.js';
+import { TailcatNetworkService } from './tailcat.js';
 import { VncProxy } from './vnc.js';
 import { VoiceGateway } from './voice.js';
 
@@ -146,6 +147,8 @@ export interface HostServerOptions {
   linkPreviewLookupFn?: DnsLookupFn;
   allowPrivateUpdateUpstream?: boolean;
   dockerSocketPath?: string;
+  tailcatExternalDir?: string;
+  tailcatBinaryPath?: string;
   onHostUpdatedRestart?: (info: {
     version: string;
     previousVersion: string | null;
@@ -195,6 +198,7 @@ export class HostServer {
   readonly linkPreview: LinkPreviewService;
   readonly updates: HostUpdatesService;
   readonly boxUpdater: BoxUpdaterService;
+  readonly tailcat: TailcatNetworkService;
   readonly agyRuntime: AgyRuntimeContext;
   private readonly agyBridge: AgyRemoteEventBridge;
   readonly rpc: RpcRouter;
@@ -338,6 +342,10 @@ export class HostServer {
     this.boxUpdater = new BoxUpdaterService(this.db, this.bus, this.boxManager, this.updates, {
       fetchImpl: opts.fetchImpl,
       dockerSocketPath: opts.dockerSocketPath,
+    });
+    this.tailcat = new TailcatNetworkService(opts.dataDir, {
+      externalDir: opts.tailcatExternalDir,
+      binaryPath: opts.tailcatBinaryPath,
     });
     this.agyRuntime = createAgyRuntimeContext({
       tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
@@ -493,6 +501,7 @@ export class HostServer {
       this.updates.start();
       this.agyBridge.start();
     }
+    await this.tailcat.start(`127.0.0.1:${this.actualPort}`).catch(() => {});
     if (!this.maintenanceTimer) {
       this.maintenanceTimer = setInterval(() => {
         try {
@@ -516,6 +525,7 @@ export class HostServer {
     this.kernel.backgroundWatchdog.stop();
     this.updates.stop();
     this.agyBridge.stop();
+    await this.tailcat.close().catch(() => {});
     this.modelOAuth.close();
     unregisterExternalOAuthResolver(this.db.dataDir);
     this.agyRuntime.tunnelHub.closeAll();
@@ -652,6 +662,7 @@ export class HostServer {
           cuaRelay: this.cuaRelay,
           updates: this.updates,
           boxUpdater: this.boxUpdater,
+          tailcat: this.tailcat,
           bootId: HOST_BOOT_ID,
           attachments: this.attachments,
           origin: publicOrigin,
@@ -738,10 +749,7 @@ export class HostServer {
             displayName: auth.user.displayName,
             role: auth.user.role,
           },
-          tailcat: {
-            enabled: Boolean(process.env.ROKBOT_TAILCAT_LINK?.trim()),
-            link: process.env.ROKBOT_TAILCAT_LINK?.trim() || null,
-          },
+          tailcat: this.tailcat.getClientSummary(),
         });
         return;
       }

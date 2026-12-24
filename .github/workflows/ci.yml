@@ -27,6 +27,7 @@ jobs:
       - run: pnpm --filter @rokbot/host build && pnpm --filter @rokbot/host test
       - run: pnpm --filter @rokbot/web-ui build && pnpm --filter @rokbot/web-ui test
       - run: pnpm --filter @rokbot/desktop build && pnpm --filter @rokbot/desktop test
+      - run: pnpm --filter ./packages/cli typecheck && pnpm --filter ./packages/cli test && (cd packages/cli && npm pack --dry-run)
 
   scripts-and-site-check:
     runs-on: ubuntu-latest

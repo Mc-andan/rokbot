@@ -85,6 +85,7 @@ import {
 import { HOST_BOOT_ID, HOST_VERSION } from './rpc.js';
 import type { HostUpdatesService } from './updates.js';
 import type { BoxUpdaterService } from '../box/updater.js';
+import type { TailcatNetworkService } from './tailcat.js';
 
 export interface AdminDeps {
   db: HostDatabase;
@@ -103,6 +104,7 @@ export interface AdminDeps {
   cuaRelay: CuaRelay;
   updates?: HostUpdatesService;
   boxUpdater?: BoxUpdaterService;
+  tailcat?: TailcatNetworkService;
   bootId?: string;
   attachments?: AttachmentService;
   origin?: string;
@@ -5761,6 +5763,41 @@ export async function handleAdminApi(
     const next = invites.map((i) => (i.id === targetId ? { ...i, revokedAtMs: Date.now() } : i));
     deps.db.setJsonScope('invite_tokens', next);
     sendJson(res, 200, { ok: true, id: targetId });
+    return true;
+  }
+
+  if (sub === '/network' && method === 'GET') {
+    if (!deps.tailcat) throw new HttpError(503, 'tailcat service unavailable');
+    sendJson(res, 200, { ok: true, ...deps.tailcat.getConfig() });
+    return true;
+  }
+
+  if (sub === '/network' && (method === 'PUT' || method === 'POST')) {
+    if (!deps.tailcat) throw new HttpError(503, 'tailcat service unavailable');
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const cfg = await deps.tailcat.saveConfig(body ?? {});
+    deps.db.recordSecurityAudit({
+      eventType: 'tailcat_network_update',
+      actorUserId: auth.user.id,
+      targetId: 'tailcat',
+      remoteIp: req.socket.remoteAddress ?? '127.0.0.1',
+      outcome: 'allowed',
+      detail: { enabled: cfg.enabled, external: cfg.external, relay: cfg.relay || null, rotate: body.rotate === true },
+    });
+    sendJson(res, 200, { ok: true, ...cfg });
+    return true;
+  }
+
+  if (sub === '/network/link' && method === 'POST') {
+    if (!deps.tailcat) throw new HttpError(503, 'tailcat service unavailable');
+    sendJson(res, 200, deps.tailcat.getLink());
+    return true;
+  }
+
+  if (sub === '/network/test' && method === 'POST') {
+    if (!deps.tailcat) throw new HttpError(503, 'tailcat service unavailable');
+    const result = await deps.tailcat.testConnection();
+    sendJson(res, 200, result);
     return true;
   }
 

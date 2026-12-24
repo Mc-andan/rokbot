@@ -117,12 +117,12 @@ describe('@rokbot/protocol schemas and golden fixtures', () => {
     }
   });
 
-  it('validates model routing config and rejects >8 fallbacks', () => {
+  it('validates model routing config and rejects >12 fallbacks', () => {
     const cfg = ModelRoutingConfigSchema.parse(GOLDEN_MODEL_ROUTING.config);
     expect(cfg.defaultRoute?.profileId).toBe('prof-claude');
     expect(() => LocalModelResponseSchema.parse(GOLDEN_MODEL_ROUTING.response)).not.toThrow();
 
-    const tooManyFallbacks = Array.from({ length: 9 }, (_, i) => ({
+    const tooManyFallbacks = Array.from({ length: 13 }, (_, i) => ({
       profileId: `p-${i}`,
       effort: 'default' as const,
     }));

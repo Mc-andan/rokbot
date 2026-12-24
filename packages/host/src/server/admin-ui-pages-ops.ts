@@ -1377,12 +1377,23 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     var res = await Promise.all([
       api('/devices'),
       api('/users').catch(function () { return { users: [] }; }),
-      api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); })
+      api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); }),
+      api('/network').catch(function () { return null; })
     ]);
     state.devices = res[0].devices || [];
     state.devicesSummary = res[0].summary || null;
     state.users = res[1].users || [];
     state.computers = res[2].computers || [];
+    state.tailcatNet = res[3] || null;
+    state.tailcatLink = '';
+    if (state.tailcatNet && state.tailcatNet.hasLink) {
+      try {
+        var lk = await api('/network/link', { method: 'POST', body: '{}' });
+        state.tailcatLink = (lk && lk.link) || '';
+      } catch (e) {
+        state.tailcatLink = '';
+      }
+    }
   }
 
   function renderDevicesPage() {
@@ -1531,6 +1542,70 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '</div>' +
       '</div>' +
 
+      (function () {
+        var tc = state.tailcatNet;
+        if (!tc) return '';
+        var tcLink = state.tailcatLink || '';
+        var tcReady = tc.state === 'ready';
+        var tcBadgeCls = tcReady ? 'badge-success' : (tc.state === 'reconnecting' || tc.state === 'error' ? 'badge-danger' : 'badge-warning');
+        var tcStateLabel = tcReady ? t('已就绪', 'Ready') : (tc.state === 'disabled' ? t('已停用', 'Disabled') : (tc.state === 'unavailable' ? t('未安装', 'Unavailable') : (tc.state === 'reconnecting' ? t('重连中 / 心跳超时', 'Reconnecting') : String(tc.state || 'connecting'))));
+        var tcModeBadge = tc.external
+          ? '<span class="badge badge-info">' + t('外部宿主机托管', 'External Node') + '</span>'
+          : '<span class="badge">' + t('内嵌模式', 'Embedded') + '</span>';
+        var epList = Array.isArray(tc.endpoints) && tc.endpoints.length > 0
+          ? '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' + tc.endpoints.slice(0, 8).map(function (ep) { return '<span class="badge mono" style="font-size:11px" data-private>' + esc(ep) + '</span>'; }).join('') + '</div>'
+          : '';
+        var linkBlock = tcLink
+          ? '<div class="grid-2" style="gap:16px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle)">' +
+            '<div>' +
+            '<div class="field-group" style="margin-bottom:8px"><label class="field-label">' + t('Tailcat 直连链接', 'Tailcat Link') + '</label>' +
+            '<div class="row" style="gap:6px;flex-wrap:nowrap">' +
+            '<input class="input mono" type="password" readonly id="tailcatLinkInput" style="flex:1;font-size:12px" value="' + esc(tcLink) + '" />' +
+            '<button type="button" class="btn btn-secondary btn-xs" id="toggleTailcatLinkBtn">' + t('显示', 'Show') + '</button>' +
+            '<button type="button" class="btn btn-secondary btn-xs" id="copyTailcatLinkBtn">' + t('复制', 'Copy') + '</button>' +
+            '</div></div>' +
+            (tc.publicKey ? '<div class="mono" style="font-size:11px;color:var(--text-muted)" data-private>PublicKey: ' + esc(tc.publicKey) + '</div>' : '') +
+            epList +
+            (tc.netcheck ? '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:6px;word-break:break-all">' + esc(tc.netcheck) + '</div>' : '') +
+            '</div>' +
+            '<div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div class="qr-box">' + opsRenderQrSafe(tcLink, hostOrigin, 132) + '</div><span style="font-size:11.5px;color:var(--text-secondary)">' + t('扫码通过 Tailcat 直连', 'Scan for Tailcat P2P') + '</span></div>' +
+            '</div>'
+          : (tc.error ? '<div style="margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--warning-bg);color:var(--warning);font-size:12px">' + esc(tc.error) + '</div>' : '');
+        var ctrlBlock = tc.external
+          ? '<div style="margin-top:10px;font-size:12px;color:var(--text-secondary);line-height:1.5">' +
+            t('当前为宿主机外部 Tailcat 托管模式（推荐用于 macOS / Docker，获得稳定 EIM UDP 打洞）。请在宿主机终端使用 ', 'Managed externally on the host machine for optimal UDP hole-punching. Use ') +
+            '<code class="mono">rokbot tailcat status / probe / config / rotate</code>' +
+            t(' 进行管理。', ' to manage relay, identity & diagnostics.') +
+            '</div>'
+          : '<div class="grid-2" style="gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle)">' +
+            '<div class="field-group" style="margin-bottom:0"><label class="field-label">' + t('自定义 Relay (可选，host[:port])', 'Custom Relay (optional)') + '</label><input class="input mono" id="tailcatRelayInput" value="' + esc(tc.relay || '') + '" placeholder="derp.example.com:443" /></div>' +
+            '<div class="field-group" style="margin-bottom:0"><label class="field-label">' + t('自定义 DERP Map URL (HTTPS，可选)', 'Custom DERP Map URL (HTTPS)') + '</label><input class="input mono" id="tailcatDerpInput" value="' + esc(tc.derpMapURL || '') + '" placeholder="https://..." /></div>' +
+            '</div>' +
+            '<div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap">' +
+            '<span style="font-size:11.5px;color:var(--text-muted)">' + t('提示：macOS / Docker 部署建议在宿主机运行 ', 'Tip: on macOS/Docker run ') + '<code class="mono">rokbot tailcat install</code>' + t(' 启用外部直连节点。', ' for host-native NAT traversal.') + '</span>' +
+            '<div class="row" style="gap:6px">' +
+            '<button type="button" class="btn btn-secondary btn-xs" id="tailcatRotateBtn">' + t('轮换链接', 'Rotate') + '</button>' +
+            '<button type="button" class="btn btn-sm" id="tailcatSaveBtn">' + t('保存配置', 'Save') + '</button>' +
+            '</div></div>';
+        return (
+          '<div class="card" id="tailcatNetworkCard" style="margin-bottom:16px">' +
+          '<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+          '<div class="row" style="gap:8px;align-items:center">' +
+          '<strong style="font-size:15.5px">' + t('Tailcat P2P 直连网络', 'Tailcat P2P Direct Network') + '</strong>' +
+          tcModeBadge +
+          '<span class="badge ' + tcBadgeCls + '">' + esc(tcStateLabel) + '</span>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;align-items:center">' +
+          (tcLink ? '<button type="button" class="btn btn-secondary btn-xs" id="tailcatTestBtn">' + t('测试直连', 'Test P2P') + '</button>' : '') +
+          switchHtml('tailcatEnabledToggle', Boolean(tc.enabled)) +
+          '<button type="button" class="btn btn-ghost btn-xs" id="tailcatRefreshBtn">' + t('刷新', 'Refresh') + '</button>' +
+          '</div></div>' +
+          linkBlock +
+          ctrlBlock +
+          '</div>'
+        );
+      })() +
+
       '<div class="section-head" style="flex-wrap:wrap;gap:10px;align-items:center">' +
       '<span class="section-title">' + t('已登录设备与会话', 'Logged-in Devices & Sessions') + '</span>' +
       cleanupBtnsHtml +
@@ -1567,6 +1642,79 @@ export const ADMIN_UI_PAGES_OPS_JS = `
 
     var goExec = document.getElementById('devGoExecBtn');
     if (goExec) goExec.onclick = function () { navigate('execution'); };
+
+    var tcRefresh = document.getElementById('tailcatRefreshBtn');
+    if (tcRefresh) tcRefresh.onclick = async function () {
+      await loadDevices();
+      renderPartial();
+    };
+    var tcToggleLink = document.getElementById('toggleTailcatLinkBtn');
+    if (tcToggleLink) tcToggleLink.onclick = function () {
+      var inp = document.getElementById('tailcatLinkInput');
+      if (!inp) return;
+      var show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      tcToggleLink.textContent = show ? t('隐藏', 'Hide') : t('显示', 'Show');
+    };
+    var tcCopyLink = document.getElementById('copyTailcatLinkBtn');
+    if (tcCopyLink) tcCopyLink.onclick = function () {
+      var inp = document.getElementById('tailcatLinkInput');
+      if (inp) copyText(inp.value);
+    };
+    var tcToggle = document.getElementById('tailcatEnabledToggle');
+    if (tcToggle) tcToggle.onchange = async function () {
+      try {
+        await api('/network', { method: 'PUT', body: JSON.stringify({ enabled: Boolean(tcToggle.checked) }) });
+        toast(tcToggle.checked ? t('Tailcat 已启用', 'Tailcat enabled') : t('Tailcat 已停用', 'Tailcat disabled'), 'success');
+        await loadDevices();
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); await loadDevices(); renderPartial(); }
+    };
+    var tcSave = document.getElementById('tailcatSaveBtn');
+    if (tcSave) tcSave.onclick = async function () {
+      var relayEl = document.getElementById('tailcatRelayInput');
+      var derpEl = document.getElementById('tailcatDerpInput');
+      var enEl = document.getElementById('tailcatEnabledToggle');
+      tcSave.disabled = true;
+      try {
+        await api('/network', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: enEl ? Boolean(enEl.checked) : true,
+            relay: relayEl ? relayEl.value.trim() : '',
+            derpMapURL: derpEl ? derpEl.value.trim() : ''
+          })
+        });
+        toast(t('Tailcat 配置已保存', 'Tailcat config saved'), 'success');
+        await loadDevices();
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); tcSave.disabled = false; }
+    };
+    var tcRotate = document.getElementById('tailcatRotateBtn');
+    if (tcRotate) tcRotate.onclick = function () {
+      confirmModal(
+        t('轮换 Tailcat 身份与链接', 'Rotate Tailcat Link'),
+        t('轮换后旧的 tailcat:// 链接将失效，已使用该链接的客户端需重新扫码。确认继续？', 'Rotating invalidates the current tailcat:// link. Continue?'),
+        async function () {
+          try {
+            await api('/network', { method: 'PUT', body: JSON.stringify({ enabled: true, rotate: true }) });
+            toast(t('已轮换 Tailcat 身份', 'Tailcat identity rotated'), 'success');
+            await loadDevices();
+            renderPartial();
+          } catch (e) { toast(e.message, 'danger'); }
+        },
+        { danger: true, confirmLabel: t('确认轮换', 'Rotate') }
+      );
+    };
+    var tcTest = document.getElementById('tailcatTestBtn');
+    if (tcTest) tcTest.onclick = async function () {
+      tcTest.disabled = true;
+      try {
+        var r = await api('/network/test', { method: 'POST', body: '{}' });
+        toast(t('Tailcat 探测成功', 'Tailcat probe OK') + ' (' + (r.path || 'ok') + ', ' + (r.latencyMs || 0) + 'ms)', 'success');
+      } catch (e) { toast(e.message, 'danger'); }
+      finally { tcTest.disabled = false; }
+    };
 
     var filterBtns = document.querySelectorAll('[data-dev-filter]');
     for (var fi = 0; fi < filterBtns.length; fi++) {

@@ -350,13 +350,26 @@ export function rewriteBoxDesktopForReply(value, requestedAgentId, boxRouter) {
           if (dest.searchParams.has('path')) return dest.href;
           const orig = new URL(originalUrl);
           const rawPath = orig.searchParams.get('path');
-          if (!rawPath) return dest.href;
+          if (!rawPath) {
+            if (orig.port === '6080' && dest.port === '6081') {
+              dest.port = '6080';
+            }
+            return dest.href;
+          }
           const socket = new URL(rawPath, 'http://vnc.invalid/');
           if (socket.origin !== 'http://vnc.invalid' || socket.pathname !== '/websockify') {
+            if (orig.port === '6080' && dest.port === '6081') {
+              dest.port = '6080';
+            }
             return dest.href;
           }
           const display = windowToken(socket.searchParams.get('token'));
-          if (!display) return dest.href;
+          if (!display) {
+            if (orig.port === '6080' && dest.port === '6081') {
+              dest.port = '6080';
+            }
+            return dest.href;
+          }
           dest.searchParams.set('path', `websockify?token=${display}`);
           return dest.href;
         } catch {
@@ -427,6 +440,9 @@ function withDisplayPath(targetUrl, display) {
   const selected = windowToken(display);
   try {
     const url = new URL(targetUrl);
+    if (selected && url.port === '6080') {
+      url.port = '6081';
+    }
     url.searchParams.set('path', selected ? `websockify?token=${selected}` : 'websockify');
     return url.href;
   } catch {
@@ -1260,6 +1276,16 @@ export async function createSelfHostServer(options = {}) {
         return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
       }
       displayQuery = new URLSearchParams(upstream.search).get('token') ? upstream.search.replace(/^\?/, '') : '';
+    }
+    if (
+      !execution?.isRemoteBox &&
+      !ticketDisplay &&
+      !displayQuery &&
+      upstream?.port === '6081' &&
+      targets.desktop?.port === '6080' &&
+      upstream.hostname === targets.desktop.hostname
+    ) {
+      upstream = new URL(targets.desktop.href);
     }
     const { isRemoteBox: _isRemoteBox, isBotLocalBox: _isBotLocalBox, ...executionProps } = execution ?? {};
     return {

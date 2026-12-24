@@ -525,3 +525,36 @@ test('keeps the reported token when a Bot-specific window index is unavailable',
   const refreshed = rewriteBoxDesktopForReplyWithBotWindow(value, 'bot-1', boxRouter);
   assert.equal(new URL(refreshed.vncUrl).searchParams.get('path'), 'websockify?token=2');
 });
+
+test('keeps primary :1 desktop on port 6080 when built-in box defaults to token-only 6081 without a fork token', () => {
+  const boxRouter = {
+    inspectBot: () => ({ mode: 'box', available: true, box: { id: 'env-local-box', status: 'running', enabled: true } }),
+    desktopUrlForBot: () => 'http://box:6081/vnc.html',
+    createBotSandBoxProxy: () => ({ getAgentWindowIndex: () => 1 }),
+  };
+  const value = {
+    agentId: 'bot-primary',
+    state: 'running',
+    vncUrl: 'http://box:6080/vnc.html',
+    windows: [{ windowIndex: 1, vncUrl: 'http://box:6080/vnc.html' }],
+  };
+
+  const out = rewriteBoxDesktopForReplyWithBotWindow(value, 'bot-primary', boxRouter);
+  assert.equal(out.vncUrl, 'http://box:6080/vnc.html');
+});
+
+test('upgrades primary port 6080 to token-selecting port 6081 when Bot owns a fork window (>= 2)', () => {
+  const boxRouter = {
+    inspectBot: () => ({ mode: 'box', available: true, box: { id: 'env-local-box', status: 'running', enabled: true } }),
+    desktopUrlForBot: () => 'http://box:6081/vnc.html',
+    createBotSandBoxProxy: () => ({ getAgentWindowIndex: () => 3 }),
+  };
+  const value = {
+    agentId: 'bot-fork',
+    state: 'running',
+    vncUrl: 'http://box:6080/vnc.html',
+  };
+
+  const out = rewriteBoxDesktopForReplyWithBotWindow(value, 'bot-fork', boxRouter);
+  assert.equal(out.vncUrl, 'http://box:6081/vnc.html?path=websockify%3Ftoken%3D3');
+});

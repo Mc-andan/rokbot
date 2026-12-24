@@ -47,10 +47,10 @@
       {
         "@type": "VideoObject",
         "name": "RokBot 1080p 产品介绍片（中文版）",
-        "description": "十幕中文宣传片，演示智能输入建议、主动提醒、群聊、交互画布、boxd 云电脑、模型路由、多端联动、实时语音与 Tailcat。",
+        "description": "九幕中文宣传片，演示交互画布/卡片、群聊、boxd 云电脑与审批、语音通话记录与路由热切、用量统计、上下文统计、主动关怀、插件工作台与移动端。",
         "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster-zh.png",
         "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4",
-        "duration": "PT2M9S",
+        "duration": "PT1M33S",
         "inLanguage": "zh-CN"
       }
     ]
@@ -160,275 +160,73 @@
     </section>
 
     <section class="section" id="showcase">
-      <div class="container">
+      <div class="container container-wide">
         <div class="section-head reveal">
-          <h2>拟真互动工作台 · 直接上手体验</h2>
-          <p>点击左侧 Bot、批准云电脑命令、切换画布统计周期、展开语音转写或热切模型，直观感受 RokBot 的全部核心能力。</p>
+          <h2>原版 Web UI 实时互动 · 桌面端与移动端双端同屏</h2>
+          <p>直接运行真实 <code>@rokbot/web-ui</code> 代码与样式（浏览器本地内存驱动）。在任意一侧发消息、批准云电脑命令、打开交互画布、展开语音通话记录或热切模型，另一侧将实时双向同步。</p>
         </div>
 
-        <div class="sim-toolbar" role="tablist" aria-label="互动场景切换">
-          <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-sim-tab="nova">多 Bot 与交互画布</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="atlas">云电脑 &amp; 权限审批</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="echo">实时语音 &amp; 模型热切</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="forge">插件工作台 &amp; 远程开发</button>
-          <button class="sim-tour-btn is-playing" type="button" id="simTourBtn"><span class="sim-dot"></span> 自动演示中 (点击暂停)</button>
-        </div>
-
-        <div class="sim-shell reveal" id="rokbotSim">
-          <div class="sim-titlebar">
-            <div class="sim-window-dots">
-              <span class="device-dot r"></span>
-              <span class="device-dot y"></span>
-              <span class="device-dot g"></span>
+        <div class="live-demo-toolbar reveal" id="rokbotLiveDemoToolbar">
+          <div class="live-demo-scenarios" role="tablist" aria-label="互动场景快捷切换">
+            <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-demo-scenario="nova">多 Bot &amp; 交互画布</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="atlas">云电脑 &amp; 权限审批</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="echo">语音记录 &amp; 模型热切</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="forge" data-demo-mode-target="workbench">插件工作台</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="squad">多 Bot 群聊</button>
+            <button class="live-demo-reset" type="button" id="demoResetBtn" title="重置演示会话">重置</button>
+          </div>
+          <div class="live-demo-right">
+            <span class="live-sync-pill"><span class="live-sync-dot"></span>双向同步 · 原版 Web UI</span>
+            <div class="live-viewport-seg" role="group" aria-label="预览视口模式">
+              <button type="button" class="is-active" data-demo-viewport="split">双端同屏</button>
+              <button type="button" data-demo-viewport="desktop">桌面端</button>
+              <button type="button" data-demo-viewport="mobile">移动端</button>
             </div>
-            <div class="sim-titlebar-status">
-              <span class="sim-live-pill">Host Online · v0.1.13</span>
-              <span>rokbot://workspace · Tailcat P2P 18ms</span>
+          </div>
+        </div>
+
+        <div class="live-demo-stage reveal" id="rokbotLiveDemo" data-mode="split">
+          <div class="live-desktop-frame">
+            <div class="live-desktop-bar">
+              <div class="live-win-dots">
+                <span class="device-dot r"></span>
+                <span class="device-dot y"></span>
+                <span class="device-dot g"></span>
+              </div>
+              <div class="live-desktop-url">rokbot://workspace · Live Web UI v0.1.22</div>
+              <button type="button" class="live-bar-btn" id="demoToggleDetailBtn">详情面板</button>
+            </div>
+            <div class="live-iframe-wrap live-desktop-wrap">
+              <div class="live-iframe-loader" aria-hidden="true"><span></span>正在加载原版桌面端界面…</div>
+              <iframe
+                id="demoDesktopFrame"
+                title="RokBot 原版桌面端工作台实时演示"
+                src="/demo/index.html?view=desktop&amp;lang=zh-CN&amp;bot=nova&amp;rightPanel=0"
+                loading="lazy"
+                allow="clipboard-write"
+              ></iframe>
             </div>
           </div>
 
-          <div class="sim-body">
-            <aside class="sim-sidebar" aria-label="Bot 列表">
-              <div class="sim-sidebar-label">
-                <span>Bots</span>
-                <span>4 online</span>
+          <div class="live-mobile-col">
+            <div class="live-phone-bezel">
+              <div class="live-phone-island" aria-hidden="true"></div>
+              <div class="live-iframe-wrap live-mobile-wrap">
+                <div class="live-iframe-loader" aria-hidden="true"><span></span>正在加载移动端界面…</div>
+                <iframe
+                  id="demoMobileFrame"
+                  title="RokBot 原版移动端界面实时演示"
+                  src="/demo/index.html?view=mobile&amp;lang=zh-CN&amp;bot=nova&amp;mobileView=list"
+                  loading="lazy"
+                  allow="clipboard-write"
+                ></iframe>
               </div>
-
-              <button type="button" class="sim-bot-row is-active" data-sim-bot="nova">
-                <span class="sim-orb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Nova</span></span>
-                  <span class="sim-bot-preview">已生成可交互看板画布</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="atlas">
-                <span class="sim-orb" style="--orb-color:#10B981;--orb-sat:#86EFAC;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Atlas</span><span class="sim-bot-badge"></span></span>
-                  <span class="sim-bot-preview">等待批准：boxd 命令</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="echo">
-                <span class="sim-orb" style="--orb-color:#8B5CF6;--orb-sat:#C4B5FD;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Echo</span><span class="sim-bot-badge"></span></span>
-                  <span class="sim-bot-preview">语音通话中 · 01:17</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="forge">
-                <span class="sim-orb" style="--orb-color:#F59E0B;--orb-sat:#FDE68A;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Forge</span></span>
-                  <span class="sim-bot-preview">3 个本地端口已就绪</span>
-                </span>
-              </button>
-
-              <div class="sim-sidebar-footer">
-                <span>60fps · Keep-Alive</span>
-                <span>v0.1.22</span>
-              </div>
-            </aside>
-
-            <div class="sim-main">
-              <div class="sim-chat-head">
-                <div class="sim-chat-head-left">
-                  <span class="sim-orb is-sm" id="simHeadOrb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
-                    <span class="sim-orb-orbit"></span>
-                    <span class="sim-orb-eyes"><span></span><span></span></span>
-                  </span>
-                  <div>
-                    <div class="sim-chat-title" id="simHeadTitle">Nova</div>
-                    <div class="sim-chat-sub" id="simHeadSub">交互画布与分析 · GPT-5.4</div>
-                  </div>
-                </div>
-                <div class="sim-head-pills">
-                  <span class="sim-chip">Tailcat</span>
-                  <span class="sim-chip">Markdown Memory</span>
-                </div>
-              </div>
-
-              <div class="sim-stream" id="simStream">
-                <!-- Pane 1: Nova (Multi-Bot & Interactive Canvas) -->
-                <div class="sim-pane is-active" data-sim-pane="nova">
-                  <div class="sim-msg is-user">
-                    <div class="sim-bubble">帮我整理本周各模型调用量，生成一个可直接分享的交互式画布。</div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      好的，已经为你生成了安全沙箱隔离的交互式画布。你可以直接切换统计周期、控制可见权限或复制分享链接：
-                      <div class="sim-canvas-card">
-                        <div class="sim-canvas-head">
-                          <span class="sim-canvas-title">📊 用量分析交互画布</span>
-                          <div class="sim-seg">
-                            <button type="button" class="is-active" data-canvas-range="today">今日</button>
-                            <button type="button" data-canvas-range="7d">7 天</button>
-                            <button type="button" data-canvas-range="30d">30 天</button>
-                          </div>
-                        </div>
-                        <div class="sim-kpis">
-                          <div class="sim-kpi"><div class="sim-kpi-label">请求次数</div><div class="sim-kpi-val" id="simKpiReq">1,284</div></div>
-                          <div class="sim-kpi"><div class="sim-kpi-label">总 Token</div><div class="sim-kpi-val" id="simKpiTok">4.1M</div></div>
-                          <div class="sim-kpi"><div class="sim-kpi-label">首字延迟</div><div class="sim-kpi-val" id="simKpiTtft">0.42s</div></div>
-                        </div>
-                        <div class="sim-bars" aria-hidden="true">
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:42%"></div><span class="sim-bar-lbl">Mon</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:68%"></div><span class="sim-bar-lbl">Tue</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:55%"></div><span class="sim-bar-lbl">Wed</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:86%"></div><span class="sim-bar-lbl">Thu</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:72%"></div><span class="sim-bar-lbl">Fri</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:94%"></div><span class="sim-bar-lbl">Sat</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:62%"></div><span class="sim-bar-lbl">Sun</span></div>
-                        </div>
-                        <div class="sim-canvas-foot">
-                          <span>沙箱 iframe 隔离渲染</span>
-                          <div class="sim-btn-row">
-                            <button type="button" class="sim-chip" id="simCanvasVisBtn">仅自己可见</button>
-                            <button type="button" class="sim-chip" id="simCanvasCopyBtn">复制分享链接</button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 2: Atlas (boxd Cloud Computer + Approval) -->
-                <div class="sim-pane" data-sim-pane="atlas">
-                  <div class="sim-msg is-user">
-                    <div class="sim-bubble">检查一下隔离云电脑里 rokbot-host 和 boxd 容器是不是都健康运行。</div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      准备在 <code>boxd-primary</code> 执行只读状态检查，请确认权限审批：
-                      <div class="sim-approval" style="margin-top:8px;">
-                        <div class="sim-approval-head">
-                          <span>🛡 权限审批 · Run bash on boxd-primary</span>
-                          <span id="simApprovalStatus" style="font-size:11.5px;color:var(--accent-2);">待确认</span>
-                        </div>
-                        <div class="sim-code-line">docker ps --format "table {{.Names}}\t{{.Status}}"</div>
-                        <div class="sim-btn-row">
-                          <button type="button" class="sim-action-btn is-primary" id="simAllowBtn">允许执行</button>
-                          <button type="button" class="sim-action-btn is-danger" id="simDenyBtn">拒绝</button>
-                        </div>
-                      </div>
-                      <div class="sim-vnc" id="simVncBox" style="margin-top:8px;">
-                        <span class="sim-cursor" aria-hidden="true"></span>
-                        <div class="sim-vnc-top">
-                          <span>noVNC · boxd-primary (:6080)</span>
-                          <button type="button" class="sim-chip" id="simVncCtrlBtn">接管桌面</button>
-                        </div>
-                        <div class="sim-vnc-term" id="simVncTerm">$ waiting for approval decision...</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 3: Echo (Realtime Voice + Memo + Model Hot-Switch) -->
-                <div class="sim-pane" data-sim-pane="echo">
-                  <div class="sim-call-bar">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                      <div class="sim-wave" id="simWave"><span></span><span></span><span></span><span></span><span></span></div>
-                      <span style="font-size:12.5px;font-weight:700;">实时语音通话 · <span id="simCallTimer" style="font-family:var(--mono);">01:17</span></span>
-                    </div>
-                    <div class="sim-btn-row">
-                      <button type="button" class="sim-chip" id="simMuteBtn">静音</button>
-                      <button type="button" class="sim-action-btn is-danger" id="simEndCallBtn">挂断</button>
-                    </div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      点击下方语音条可就地展开实时转写文本：
-                      <div class="sim-memo" id="simMemoCard" style="margin-top:8px;">
-                        <div class="sim-memo-top">
-                          <span>🎙 语音消息 · 0:18</span>
-                          <span id="simMemoToggle" style="font-size:11px;color:var(--accent-2);">展开转写 ▾</span>
-                        </div>
-                        <div class="sim-memo-transcript">
-                          “今天已经完成全部 6 端打包和 Cloudflare R2 增量发布，Android 差分补丁节省了 75% 流量，桌面端切换 Bot 现在已经完全秒开无白屏。”
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      <div style="font-size:12px;color:var(--ink-2);margin-bottom:7px;">单 Bot 模型热切换（API Key / OAuth 即时生效）：</div>
-                      <div class="sim-models">
-                        <button type="button" class="sim-model-pill" data-sim-model="GPT-5.4">GPT-5.4 · OAuth</button>
-                        <button type="button" class="sim-model-pill is-active" data-sim-model="Gemini 3.1 Pro">Gemini 3.1 Pro</button>
-                        <button type="button" class="sim-model-pill" data-sim-model="DeepSeek V4">DeepSeek V4</button>
-                        <button type="button" class="sim-model-pill" data-sim-model="Qwen3">Qwen3</button>
-                      </div>
-                      <div id="simModelBadge" style="margin-top:7px;font-size:11.5px;color:var(--accent-2);font-family:var(--mono);">当前激活：Gemini 3.1 Pro（无需重启 Host）</div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 4: Forge (Plugin Workbench Hub & Tailcat P2P) -->
-                <div class="sim-pane" data-sim-pane="forge">
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      插件化工作台采用严格按需启用机制（未安装不显示），并通过 Tailcat P2P 加密隧道直连你的开发机：
-                      <div class="sim-wb" style="margin-top:8px;">
-                        <div class="sim-wb-tabs">
-                          <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                            <button type="button" class="sim-wb-tab is-active" data-wb-tab="agy">Antigravity 远程</button>
-                            <button type="button" class="sim-wb-tab" data-wb-tab="code">编码工作台</button>
-                            <button type="button" class="sim-wb-tab" data-wb-tab="ports">本地端口预览</button>
-                          </div>
-                          <button type="button" class="sim-chip" id="simAwakeBtn">防休眠</button>
-                        </div>
-                        <div class="sim-wb-body">
-                          <div class="sim-wb-panel is-active" data-wb-panel="agy">
-                            <div class="sim-code-line">✓ MacBook Pro (darwin) · Tailcat P2P 18ms · 2 个会话保活中</div>
-                          </div>
-                          <div class="sim-wb-panel" data-wb-panel="code">
-                            <div class="sim-code-line">+ feat(site): interactive workspace simulator<br>+ fix(plugins): strict opt-in gating &amp; Desktop Plugin SDK<br>Tests: 924 passed, 0 failed</div>
-                          </div>
-                          <div class="sim-wb-panel" data-wb-panel="ports">
-                            <div class="sim-port-grid">
-                              <button type="button" class="sim-port-card is-selected" data-sim-port="3000" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:3000 (Next.js dev)">
-                                <div class="sim-port-num">:3000</div>
-                                <div class="sim-port-name">Next.js Web</div>
-                              </button>
-                              <button type="button" class="sim-port-card" data-sim-port="5173" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:5173 (Vite HMR)">
-                                <div class="sim-port-num">:5173</div>
-                                <div class="sim-port-name">Vite Dev</div>
-                              </button>
-                              <button type="button" class="sim-port-card" data-sim-port="18990" data-sim-port-msg="已通过安全隧道连接 http://127.0.0.1:18990 (RokBot Host)">
-                                <div class="sim-port-num">:18990</div>
-                                <div class="sim-port-name">RokBot Host</div>
-                              </button>
-                            </div>
-                            <div id="simPortStatus" style="margin-top:8px;font-size:11.5px;font-family:var(--mono);color:var(--accent-2);">已通过安全隧道连接 http://127.0.0.1:3000 (Next.js dev)</div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="sim-composer-wrap">
-                <div class="sim-suggestions" id="simSuggestions"></div>
-                <div class="sim-composer">
-                  <input id="simInput" type="text" placeholder="让 Nova 调整画布指标或生成分享报告…" aria-label="模拟发送消息" />
-                  <button type="button" class="sim-send-btn" id="simSendBtn">发送</button>
-                </div>
-              </div>
+              <div class="live-phone-home" aria-hidden="true"></div>
+            </div>
+            <div class="live-mobile-pills" role="group" aria-label="移动端视图快速切换">
+              <button type="button" class="is-active" data-demo-mobile-view="list">Bot 列表</button>
+              <button type="button" data-demo-mobile-view="chat">对话界面</button>
+              <button type="button" data-demo-mobile-view="detail">Bot 详情</button>
             </div>
           </div>
         </div>
@@ -480,7 +278,7 @@
       <div class="container">
         <div class="section-head reveal">
           <h2>1080p 产品宣传片</h2>
-          <p>2 分 09 秒十幕中文介绍片，完整演示智能建议、主动提醒、群聊、画布、云电脑与多端联动。</p>
+          <p>1 分 33 秒九幕中文介绍片，完整演示交互画布、群聊、boxd 云电脑、语音通话、用量与上下文统计、主动关怀及插件工作台。</p>
         </div>
         <div class="video-box reveal" id="videoBox">
           <img src="/img/intro-poster-zh.png" alt="RokBot 中文 1080p 产品宣传片封面" />
@@ -491,7 +289,7 @@
             <span class="play-circle">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </span>
-            <span class="play-label">播放 1080p 中文宣传片 (2:09)</span>
+            <span class="play-label">播放 1080p 中文宣传片 (1:33)</span>
           </button>
         </div>
       </div>

@@ -47,10 +47,10 @@
       {
         "@type": "VideoObject",
         "name": "RokBot 1080p Launch Film",
-        "description": "10-act product walkthrough covering smart suggestions, proactive check-ins, group chat, Canvas, boxd cloud computers, model routing, multi-device sync, voice, and Tailcat.",
+        "description": "9-act product walkthrough covering interactive Canvas/cards, group chat, boxd cloud computers & approvals, voice call receipt & routing, usage analytics, context window breakdown, proactive care, plugin workbench, and mobile.",
         "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster.png",
         "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro.mp4",
-        "duration": "PT2M31S",
+        "duration": "PT1M42S",
         "inLanguage": "en"
       }
     ]
@@ -160,275 +160,73 @@
     </section>
 
     <section class="section" id="showcase">
-      <div class="container">
+      <div class="container container-wide">
         <div class="section-head reveal">
-          <h2>Interactive Workspace Simulator</h2>
-          <p>Switch bots, approve sandboxed cloud PC commands, toggle Canvas date ranges, expand voice transcripts, or hot-swap models live right in your browser.</p>
+          <h2>Live @rokbot/web-ui · Desktop &amp; Mobile Side-by-Side</h2>
+          <p>Powered directly by the real <code>@rokbot/web-ui</code> React app and styles running in-memory in your browser. Message a Bot, approve sandboxed commands, open interactive Canvas, expand voice transcripts, or hot-swap models — both panes stay live-synced.</p>
         </div>
 
-        <div class="sim-toolbar" role="tablist" aria-label="Interactive scenarios">
-          <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-sim-tab="nova">Multi-Bot &amp; Canvas</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="atlas">Cloud PC &amp; Approvals</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="echo">Voice &amp; Model Routing</button>
-          <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-sim-tab="forge">Workbench &amp; Tailcat</button>
-          <button class="sim-tour-btn is-playing" type="button" id="simTourBtn"><span class="sim-dot"></span> Touring… (Pause)</button>
-        </div>
-
-        <div class="sim-shell reveal" id="rokbotSim">
-          <div class="sim-titlebar">
-            <div class="sim-window-dots">
-              <span class="device-dot r"></span>
-              <span class="device-dot y"></span>
-              <span class="device-dot g"></span>
+        <div class="live-demo-toolbar reveal" id="rokbotLiveDemoToolbar">
+          <div class="live-demo-scenarios" role="tablist" aria-label="Interactive scenarios">
+            <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-demo-scenario="nova">Multi-Bot &amp; Canvas</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="atlas">Cloud PC &amp; Approval</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="echo">Voice &amp; Routing</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="forge" data-demo-mode-target="workbench">Workbench</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="squad">Group Chat</button>
+            <button class="live-demo-reset" type="button" id="demoResetBtn" title="Reset demo workspace">Reset</button>
+          </div>
+          <div class="live-demo-right">
+            <span class="live-sync-pill"><span class="live-sync-dot"></span>Live Sync · Real Web UI</span>
+            <div class="live-viewport-seg" role="group" aria-label="Viewport mode">
+              <button type="button" class="is-active" data-demo-viewport="split">Desktop + Mobile</button>
+              <button type="button" data-demo-viewport="desktop">Desktop</button>
+              <button type="button" data-demo-viewport="mobile">Mobile</button>
             </div>
-            <div class="sim-titlebar-status">
-              <span class="sim-live-pill">Host Online · v0.1.13</span>
-              <span>rokbot://workspace · Tailcat P2P 18ms</span>
+          </div>
+        </div>
+
+        <div class="live-demo-stage reveal" id="rokbotLiveDemo" data-mode="split">
+          <div class="live-desktop-frame">
+            <div class="live-desktop-bar">
+              <div class="live-win-dots">
+                <span class="device-dot r"></span>
+                <span class="device-dot y"></span>
+                <span class="device-dot g"></span>
+              </div>
+              <div class="live-desktop-url">rokbot://workspace · Live Web UI v0.1.22</div>
+              <button type="button" class="live-bar-btn" id="demoToggleDetailBtn">Details</button>
+            </div>
+            <div class="live-iframe-wrap live-desktop-wrap">
+              <div class="live-iframe-loader" aria-hidden="true"><span></span>Loading real desktop workspace…</div>
+              <iframe
+                id="demoDesktopFrame"
+                title="RokBot Live Desktop Workspace Demo"
+                src="/demo/index.html?view=desktop&amp;lang=en&amp;bot=nova&amp;rightPanel=0"
+                loading="lazy"
+                allow="clipboard-write"
+              ></iframe>
             </div>
           </div>
 
-          <div class="sim-body">
-            <aside class="sim-sidebar" aria-label="Bot Roster">
-              <div class="sim-sidebar-label">
-                <span>Bots</span>
-                <span>4 online</span>
+          <div class="live-mobile-col">
+            <div class="live-phone-bezel">
+              <div class="live-phone-island" aria-hidden="true"></div>
+              <div class="live-iframe-wrap live-mobile-wrap">
+                <div class="live-iframe-loader" aria-hidden="true"><span></span>Loading mobile workspace…</div>
+                <iframe
+                  id="demoMobileFrame"
+                  title="RokBot Live Mobile Workspace Demo"
+                  src="/demo/index.html?view=mobile&amp;lang=en&amp;bot=nova&amp;mobileView=list"
+                  loading="lazy"
+                  allow="clipboard-write"
+                ></iframe>
               </div>
-
-              <button type="button" class="sim-bot-row is-active" data-sim-bot="nova">
-                <span class="sim-orb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Nova</span></span>
-                  <span class="sim-bot-preview">Interactive Canvas ready</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="atlas">
-                <span class="sim-orb" style="--orb-color:#10B981;--orb-sat:#86EFAC;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Atlas</span><span class="sim-bot-badge"></span></span>
-                  <span class="sim-bot-preview">Approval needed: boxd</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="echo">
-                <span class="sim-orb" style="--orb-color:#8B5CF6;--orb-sat:#C4B5FD;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Echo</span><span class="sim-bot-badge"></span></span>
-                  <span class="sim-bot-preview">Live voice · 01:17</span>
-                </span>
-              </button>
-
-              <button type="button" class="sim-bot-row" data-sim-bot="forge">
-                <span class="sim-orb" style="--orb-color:#F59E0B;--orb-sat:#FDE68A;">
-                  <span class="sim-orb-orbit"></span>
-                  <span class="sim-orb-eyes"><span></span><span></span></span>
-                </span>
-                <span class="sim-bot-meta">
-                  <span class="sim-bot-name"><span>Forge</span></span>
-                  <span class="sim-bot-preview">3 local ports discovered</span>
-                </span>
-              </button>
-
-              <div class="sim-sidebar-footer">
-                <span>60fps · Keep-Alive</span>
-                <span>v0.1.22</span>
-              </div>
-            </aside>
-
-            <div class="sim-main">
-              <div class="sim-chat-head">
-                <div class="sim-chat-head-left">
-                  <span class="sim-orb is-sm" id="simHeadOrb" style="--orb-color:#2563EB;--orb-sat:#93C5FD;">
-                    <span class="sim-orb-orbit"></span>
-                    <span class="sim-orb-eyes"><span></span><span></span></span>
-                  </span>
-                  <div>
-                    <div class="sim-chat-title" id="simHeadTitle">Nova</div>
-                    <div class="sim-chat-sub" id="simHeadSub">Canvas &amp; Data · GPT-5.4</div>
-                  </div>
-                </div>
-                <div class="sim-head-pills">
-                  <span class="sim-chip">Tailcat</span>
-                  <span class="sim-chip">Markdown Memory</span>
-                </div>
-              </div>
-
-              <div class="sim-stream" id="simStream">
-                <!-- Pane 1: Nova -->
-                <div class="sim-pane is-active" data-sim-pane="nova">
-                  <div class="sim-msg is-user">
-                    <div class="sim-bubble">Summarize our model usage this week and build an interactive Canvas I can share.</div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      Done — here is a live sandboxed Canvas mini-app. Switch ranges, toggle visibility, or copy a share link:
-                      <div class="sim-canvas-card">
-                        <div class="sim-canvas-head">
-                          <span class="sim-canvas-title">📊 Usage Analytics Canvas</span>
-                          <div class="sim-seg">
-                            <button type="button" class="is-active" data-canvas-range="today">Today</button>
-                            <button type="button" data-canvas-range="7d">7d</button>
-                            <button type="button" data-canvas-range="30d">30d</button>
-                          </div>
-                        </div>
-                        <div class="sim-kpis">
-                          <div class="sim-kpi"><div class="sim-kpi-label">Requests</div><div class="sim-kpi-val" id="simKpiReq">1,284</div></div>
-                          <div class="sim-kpi"><div class="sim-kpi-label">Total Tokens</div><div class="sim-kpi-val" id="simKpiTok">4.1M</div></div>
-                          <div class="sim-kpi"><div class="sim-kpi-label">TTFT</div><div class="sim-kpi-val" id="simKpiTtft">0.42s</div></div>
-                        </div>
-                        <div class="sim-bars" aria-hidden="true">
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:42%"></div><span class="sim-bar-lbl">Mon</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:68%"></div><span class="sim-bar-lbl">Tue</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:55%"></div><span class="sim-bar-lbl">Wed</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:86%"></div><span class="sim-bar-lbl">Thu</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:72%"></div><span class="sim-bar-lbl">Fri</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:94%"></div><span class="sim-bar-lbl">Sat</span></div>
-                          <div class="sim-bar-col"><div class="sim-bar-fill" data-sim-bar style="--bar-h:62%"></div><span class="sim-bar-lbl">Sun</span></div>
-                        </div>
-                        <div class="sim-canvas-foot">
-                          <span>Isolated iframe sandbox</span>
-                          <div class="sim-btn-row">
-                            <button type="button" class="sim-chip" id="simCanvasVisBtn">Private Only</button>
-                            <button type="button" class="sim-chip" id="simCanvasCopyBtn">Copy Share Link</button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 2: Atlas -->
-                <div class="sim-pane" data-sim-pane="atlas">
-                  <div class="sim-msg is-user">
-                    <div class="sim-bubble">Check whether rokbot-host and boxd containers are healthy on my cloud PC.</div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      Ready to run a read-only check on <code>boxd-primary</code>. Approve to execute:
-                      <div class="sim-approval" style="margin-top:8px;">
-                        <div class="sim-approval-head">
-                          <span>🛡 Approval · Run bash on boxd-primary</span>
-                          <span id="simApprovalStatus" style="font-size:11.5px;color:var(--accent-2);">Pending</span>
-                        </div>
-                        <div class="sim-code-line">docker ps --format "table {{.Names}}\t{{.Status}}"</div>
-                        <div class="sim-btn-row">
-                          <button type="button" class="sim-action-btn is-primary" id="simAllowBtn">Allow</button>
-                          <button type="button" class="sim-action-btn is-danger" id="simDenyBtn">Deny</button>
-                        </div>
-                      </div>
-                      <div class="sim-vnc" id="simVncBox" style="margin-top:8px;">
-                        <span class="sim-cursor" aria-hidden="true"></span>
-                        <div class="sim-vnc-top">
-                          <span>noVNC · boxd-primary (:6080)</span>
-                          <button type="button" class="sim-chip" id="simVncCtrlBtn">Take Control</button>
-                        </div>
-                        <div class="sim-vnc-term" id="simVncTerm">$ waiting for approval decision...</div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 3: Echo -->
-                <div class="sim-pane" data-sim-pane="echo">
-                  <div class="sim-call-bar">
-                    <div style="display:flex;align-items:center;gap:10px;">
-                      <div class="sim-wave" id="simWave"><span></span><span></span><span></span><span></span><span></span></div>
-                      <span style="font-size:12.5px;font-weight:700;">Live Voice Call · <span id="simCallTimer" style="font-family:var(--mono);">01:17</span></span>
-                    </div>
-                    <div class="sim-btn-row">
-                      <button type="button" class="sim-chip" id="simMuteBtn">Mute</button>
-                      <button type="button" class="sim-action-btn is-danger" id="simEndCallBtn">End</button>
-                    </div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      Click the voice memo below to expand its inline transcript:
-                      <div class="sim-memo" id="simMemoCard" style="margin-top:8px;">
-                        <div class="sim-memo-top">
-                          <span>🎙 Voice Memo · 0:18</span>
-                          <span id="simMemoToggle" style="font-size:11px;color:var(--accent-2);">Expand transcript ▾</span>
-                        </div>
-                        <div class="sim-memo-transcript">
-                          “All 6 platforms are built and live on Cloudflare R2. Android delta OTA saved 75%, and Desktop/Web bot switching now opens instantly with zero blank flash.”
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      <div style="font-size:12px;color:var(--ink-2);margin-bottom:7px;">Per-bot model hot-switch (API key or OAuth, zero restart):</div>
-                      <div class="sim-models">
-                        <button type="button" class="sim-model-pill" data-sim-model="GPT-5.4">GPT-5.4 · OAuth</button>
-                        <button type="button" class="sim-model-pill is-active" data-sim-model="Gemini 3.1 Pro">Gemini 3.1 Pro</button>
-                        <button type="button" class="sim-model-pill" data-sim-model="DeepSeek V4">DeepSeek V4</button>
-                        <button type="button" class="sim-model-pill" data-sim-model="Qwen3">Qwen3</button>
-                      </div>
-                      <div id="simModelBadge" style="margin-top:7px;font-size:11.5px;color:var(--accent-2);font-family:var(--mono);">Active: Gemini 3.1 Pro (zero Host restart)</div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Pane 4: Forge -->
-                <div class="sim-pane" data-sim-pane="forge">
-                  <div class="sim-msg">
-                    <div class="sim-bubble">
-                      Strictly opt-in plugin workbench (hidden when uninstalled) connected to your dev machine over encrypted Tailcat P2P:
-                      <div class="sim-wb" style="margin-top:8px;">
-                        <div class="sim-wb-tabs">
-                          <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                            <button type="button" class="sim-wb-tab is-active" data-wb-tab="agy">AGY Remote</button>
-                            <button type="button" class="sim-wb-tab" data-wb-tab="code">Coding Workbench</button>
-                            <button type="button" class="sim-wb-tab" data-wb-tab="ports">Local Ports</button>
-                          </div>
-                          <button type="button" class="sim-chip" id="simAwakeBtn">Keep Awake</button>
-                        </div>
-                        <div class="sim-wb-body">
-                          <div class="sim-wb-panel is-active" data-wb-panel="agy">
-                            <div class="sim-code-line">✓ MacBook Pro (darwin) · Tailcat P2P 18ms · 2 keep-alive sessions</div>
-                          </div>
-                          <div class="sim-wb-panel" data-wb-panel="code">
-                            <div class="sim-code-line">+ feat(site): interactive workspace simulator<br>+ fix(plugins): strict opt-in gating &amp; Desktop Plugin SDK<br>Tests: 924 passed, 0 failed</div>
-                          </div>
-                          <div class="sim-wb-panel" data-wb-panel="ports">
-                            <div class="sim-port-grid">
-                              <button type="button" class="sim-port-card is-selected" data-sim-port="3000" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:3000 (Next.js dev)">
-                                <div class="sim-port-num">:3000</div>
-                                <div class="sim-port-name">Next.js Web</div>
-                              </button>
-                              <button type="button" class="sim-port-card" data-sim-port="5173" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:5173 (Vite HMR)">
-                                <div class="sim-port-num">:5173</div>
-                                <div class="sim-port-name">Vite Dev</div>
-                              </button>
-                              <button type="button" class="sim-port-card" data-sim-port="18990" data-sim-port-msg="Connected over tunnel to http://127.0.0.1:18990 (RokBot Host)">
-                                <div class="sim-port-num">:18990</div>
-                                <div class="sim-port-name">RokBot Host</div>
-                              </button>
-                            </div>
-                            <div id="simPortStatus" style="margin-top:8px;font-size:11.5px;font-family:var(--mono);color:var(--accent-2);">Connected over tunnel to http://127.0.0.1:3000 (Next.js dev)</div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="sim-composer-wrap">
-                <div class="sim-suggestions" id="simSuggestions"></div>
-                <div class="sim-composer">
-                  <input id="simInput" type="text" placeholder="Ask Nova to update the Canvas or summarize metrics…" aria-label="Try sending a message" />
-                  <button type="button" class="sim-send-btn" id="simSendBtn">Send</button>
-                </div>
-              </div>
+              <div class="live-phone-home" aria-hidden="true"></div>
+            </div>
+            <div class="live-mobile-pills" role="group" aria-label="Mobile view switcher">
+              <button type="button" class="is-active" data-demo-mobile-view="list">Bots</button>
+              <button type="button" data-demo-mobile-view="chat">Chat</button>
+              <button type="button" data-demo-mobile-view="detail">Details</button>
             </div>
           </div>
         </div>
@@ -480,7 +278,7 @@
       <div class="container">
         <div class="section-head reveal">
           <h2>1080p Launch Film</h2>
-          <p>Watch the 2:31 ten-act walkthrough featuring smart suggestions, proactive check-ins, Canvas, live boxd Cloud PC, voice, and Tailcat.</p>
+          <p>Watch the 1:42 9-act walkthrough featuring interactive Canvas, group chat, live boxd Cloud PC, voice calls, usage &amp; context analytics, proactive care, and plugins.</p>
         </div>
         <div class="video-box reveal" id="videoBox">
           <img src="/img/intro-poster.png" alt="Watch the RokBot 1080p Launch Film" />
@@ -491,7 +289,7 @@
             <span class="play-circle">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </span>
-            <span class="play-label">Play 1080p Launch Film (2:31)</span>
+            <span class="play-label">Play 1080p Launch Film (1:42)</span>
           </button>
         </div>
       </div>

@@ -33,9 +33,9 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro-zh.mp4">
-    <img src="docs/assets/intro-poster-zh.png" alt="觀看 RokBot 中文 1080p 產品宣傳片（2:09 · 1.25× 科技旁白與配樂）" width="90%" />
+    <img src="docs/assets/intro-poster-zh.png" alt="觀看 RokBot 中文 1080p 產品宣傳片（1:33 · 旁白、音效與配樂）" width="90%" />
   </a>
-  <p><sub>點擊封面觀看 <strong>1080p HD 十幕中文宣傳片</strong>（2:09 · 1.25× 科技男聲旁白 · 智慧輸入建議、主動提醒關懷、群聊、互動畫布、實機 <code>boxd</code> 雲端電腦與 CUA、分場景與單 Bot 模型路由、多端聯動、即時語音與 Tailcat）— <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4)</a> · <a href="docs/assets/rokbot-intro.mp4">English Version (rokbot-intro.mp4, 2:31)</a></sub></p>
+  <p><sub>點擊封面觀看 <strong>1080p HD 九幕中文宣傳片</strong>（1:33 · 自然人聲旁白、客製音效與配樂 · 互動畫布/卡片、群聊、<code>boxd</code> 雲端電腦與審批、語音通話紀錄與路由熱切換、用量統計、上下文統計、主動關懷與外掛工作台）— <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (rokbot-intro-zh.mp4)</a> · <a href="docs/assets/rokbot-intro.mp4">English Version (rokbot-intro.mp4, 1:42)</a></sub></p>
 </div>
 
 ## 實機動態展示

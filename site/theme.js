@@ -21,6 +21,11 @@
       btns[i].setAttribute('data-mode', mode);
       btns[i].setAttribute('aria-label', 'Theme: ' + mode);
     }
+    try {
+      window.dispatchEvent(
+        new CustomEvent('rokbot-site-theme-change', { detail: { mode: mode, effective: effective } })
+      );
+    } catch (e) {}
   }
 
   var stored = 'auto';

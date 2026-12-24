@@ -41,10 +41,10 @@ const LOCALE_CONTENT = {
       ],
       rowsTitle: 'Active Release Tracks',
       rows: [
-        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.12', status: 'Live' },
-        { name: 'Web Workspace', ver: 'v0.1.12', status: 'Live' },
-        { name: 'Android Native (Compose)', ver: 'v0.1.53', status: 'Live' },
-        { name: 'iOS Native (SwiftUI)', ver: 'v0.1.41', status: 'Live' },
+        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.22', status: 'Live' },
+        { name: 'Web Workspace', ver: 'v0.1.22', status: 'Live' },
+        { name: 'Android Native (Compose)', ver: 'v0.1.61', status: 'Live' },
+        { name: 'iOS Native (SwiftUI)', ver: 'v0.1.49', status: 'Live' },
       ],
     },
     bots: [
@@ -59,10 +59,10 @@ const LOCALE_CONTENT = {
 
 | Platform | Status | Version | Update Mode |
 | :--- | :---: | :---: | :---: |
-| **Web Workspace** | Ready | \`v0.1.12\` | Instant |
-| **Desktop** | Ready | \`v0.1.12\` | \`RBDELTA1\` |
-| **Android Native** | Ready | \`v0.1.53\` | \`4.9 MB\` patch |
-| **iOS Native** | Ready | \`v0.1.41\` | Signed OTA |
+| **Web Workspace** | Ready | \`v0.1.22\` | Instant |
+| **Desktop** | Ready | \`v0.1.22\` | \`RBDELTA1\` |
+| **Android Native** | Ready | \`v0.1.61\` | \`4.9 MB\` patch |
+| **iOS Native** | Ready | \`v0.1.49\` | Signed OTA |
 
 - All health checks pass across **Host** and **boxd** sandboxes.
 - Open the interactive dashboard below: {{CANVAS_LINK}}`,
@@ -133,10 +133,10 @@ docker compose up -d --build
       ],
       rowsTitle: '活跃发布通道',
       rows: [
-        { name: '桌面端 (macOS / Win / Linux)', ver: 'v0.1.12', status: '已上线' },
-        { name: 'Web 工作台', ver: 'v0.1.12', status: '已上线' },
-        { name: 'Android 原生 (Compose)', ver: 'v0.1.53', status: '已上线' },
-        { name: 'iOS 原生 (SwiftUI)', ver: 'v0.1.41', status: '已上线' },
+        { name: '桌面端 (macOS / Win / Linux)', ver: 'v0.1.22', status: '已上线' },
+        { name: 'Web 工作台', ver: 'v0.1.22', status: '已上线' },
+        { name: 'Android 原生 (Compose)', ver: 'v0.1.61', status: '已上线' },
+        { name: 'iOS 原生 (SwiftUI)', ver: 'v0.1.49', status: '已上线' },
       ],
     },
     bots: [
@@ -151,10 +151,10 @@ docker compose up -d --build
 
 | 平台 | 状态 | 版本 | 更新方式 |
 | :--- | :---: | :---: | :---: |
-| **Web 工作台** | 已就绪 | \`v0.1.12\` | 即时生效 |
-| **桌面端** | 已就绪 | \`v0.1.12\` | \`RBDELTA1\` |
-| **Android 原生** | 已就绪 | \`v0.1.53\` | \`4.9 MB\` 差分 |
-| **iOS 原生** | 已就绪 | \`v0.1.41\` | 签名 OTA |
+| **Web 工作台** | 已就绪 | \`v0.1.22\` | 即时生效 |
+| **桌面端** | 已就绪 | \`v0.1.22\` | \`RBDELTA1\` |
+| **Android 原生** | 已就绪 | \`v0.1.61\` | \`4.9 MB\` 差分 |
+| **iOS 原生** | 已就绪 | \`v0.1.49\` | 签名 OTA |
 
 - **Host** 与 **boxd** 云电脑健康检查全部通过。
 - 点击下方卡片打开交互看板：{{CANVAS_LINK}}`,
@@ -225,10 +225,10 @@ docker compose up -d --build
       ],
       rowsTitle: '活躍發佈通道',
       rows: [
-        { name: '桌面端 (macOS / Win / Linux)', ver: 'v0.1.12', status: '已上線' },
-        { name: 'Web 工作台', ver: 'v0.1.12', status: '已上線' },
-        { name: 'Android 原生 (Compose)', ver: 'v0.1.53', status: '已上線' },
-        { name: 'iOS 原生 (SwiftUI)', ver: 'v0.1.41', status: '已上線' },
+        { name: '桌面端 (macOS / Win / Linux)', ver: 'v0.1.22', status: '已上線' },
+        { name: 'Web 工作台', ver: 'v0.1.22', status: '已上線' },
+        { name: 'Android 原生 (Compose)', ver: 'v0.1.61', status: '已上線' },
+        { name: 'iOS 原生 (SwiftUI)', ver: 'v0.1.49', status: '已上線' },
       ],
     },
     bots: [
@@ -243,10 +243,10 @@ docker compose up -d --build
 
 | 平台 | 狀態 | 版本 | 更新方式 |
 | :--- | :---: | :---: | :---: |
-| **Web 工作台** | 已就緒 | \`v0.1.12\` | 即時生效 |
-| **桌面端** | 已就緒 | \`v0.1.12\` | \`RBDELTA1\` |
-| **Android 原生** | 已就緒 | \`v0.1.53\` | \`4.9 MB\` 差分 |
-| **iOS 原生** | 已就緒 | \`v0.1.41\` | 簽名 OTA |
+| **Web 工作台** | 已就緒 | \`v0.1.22\` | 即時生效 |
+| **桌面端** | 已就緒 | \`v0.1.22\` | \`RBDELTA1\` |
+| **Android 原生** | 已就緒 | \`v0.1.61\` | \`4.9 MB\` 差分 |
+| **iOS 原生** | 已就緒 | \`v0.1.49\` | 簽名 OTA |
 
 - **Host** 與 **boxd** 雲端電腦健康檢查全部通過。
 - 點擊下方卡片開啟互動看板：{{CANVAS_LINK}}`,
@@ -317,10 +317,10 @@ docker compose up -d --build
       ],
       rowsTitle: 'アクティブリリース',
       rows: [
-        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.12', status: '公開中' },
-        { name: 'Web ワークスペース', ver: 'v0.1.12', status: '公開中' },
-        { name: 'Android ネイティブ (Compose)', ver: 'v0.1.53', status: '公開中' },
-        { name: 'iOS ネイティブ (SwiftUI)', ver: 'v0.1.41', status: '公開中' },
+        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.22', status: '公開中' },
+        { name: 'Web ワークスペース', ver: 'v0.1.22', status: '公開中' },
+        { name: 'Android ネイティブ (Compose)', ver: 'v0.1.61', status: '公開中' },
+        { name: 'iOS ネイティブ (SwiftUI)', ver: 'v0.1.49', status: '公開中' },
       ],
     },
     bots: [
@@ -335,10 +335,10 @@ docker compose up -d --build
 
 | 環境 | 状態 | バージョン | 更新方式 |
 | :--- | :---: | :---: | :---: |
-| **Web ワークスペース** | 準備完了 | \`v0.1.12\` | 即時反映 |
-| **デスクトップ** | 準備完了 | \`v0.1.12\` | \`RBDELTA1\` |
-| **Android ネイティブ** | 準備完了 | \`v0.1.53\` | \`4.9 MB\` 差分 |
-| **iOS ネイティブ** | 準備完了 | \`v0.1.41\` | 署名 OTA |
+| **Web ワークスペース** | 準備完了 | \`v0.1.22\` | 即時反映 |
+| **デスクトップ** | 準備完了 | \`v0.1.22\` | \`RBDELTA1\` |
+| **Android ネイティブ** | 準備完了 | \`v0.1.61\` | \`4.9 MB\` 差分 |
+| **iOS ネイティブ** | 準備完了 | \`v0.1.49\` | 署名 OTA |
 
 - **Host** と **boxd** 仮想 PC のヘルスチェックはすべて正常です。
 - 下のカードからボードを開けます：{{CANVAS_LINK}}`,
@@ -409,10 +409,10 @@ docker compose up -d --build
       ],
       rowsTitle: '활성 릴리스 트랙',
       rows: [
-        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.12', status: '배포됨' },
-        { name: '웹 워크스페이스', ver: 'v0.1.12', status: '배포됨' },
-        { name: 'Android 네이티브 (Compose)', ver: 'v0.1.53', status: '배포됨' },
-        { name: 'iOS 네이티브 (SwiftUI)', ver: 'v0.1.41', status: '배포됨' },
+        { name: 'Desktop (macOS / Win / Linux)', ver: 'v0.1.22', status: '배포됨' },
+        { name: '웹 워크스페이스', ver: 'v0.1.22', status: '배포됨' },
+        { name: 'Android 네이티브 (Compose)', ver: 'v0.1.61', status: '배포됨' },
+        { name: 'iOS 네이티브 (SwiftUI)', ver: 'v0.1.49', status: '배포됨' },
       ],
     },
     bots: [
@@ -427,10 +427,10 @@ docker compose up -d --build
 
 | 플랫폼 | 상태 | 버전 | 업데이트 방식 |
 | :--- | :---: | :---: | :---: |
-| **웹 워크스페이스** | 준비 완료 | \`v0.1.12\` | 즉시 반영 |
-| **데스크톱** | 준비 완료 | \`v0.1.12\` | \`RBDELTA1\` |
-| **Android 네이티브** | 준비 완료 | \`v0.1.53\` | \`4.9 MB\` 패치 |
-| **iOS 네이티브** | 준비 완료 | \`v0.1.41\` | 서명 OTA |
+| **웹 워크스페이스** | 준비 완료 | \`v0.1.22\` | 즉시 반영 |
+| **데스크톱** | 준비 완료 | \`v0.1.22\` | \`RBDELTA1\` |
+| **Android 네이티브** | 준비 완료 | \`v0.1.61\` | \`4.9 MB\` 패치 |
+| **iOS 네이티브** | 준비 완료 | \`v0.1.49\` | 서명 OTA |
 
 - **Host** 및 **boxd** 클라우드 PC 상태 점검을 모두 통과했습니다.
 - 아래 카드에서 보드를 열어보세요: {{CANVAS_LINK}}`,
@@ -669,9 +669,10 @@ for db_path in dbs:
         cols = [r[1] for r in cur.execute("PRAGMA table_info(token_usage_events)").fetchall()]
         now_ms = int(time.time() * 1000)
         models = [
-            ("anthropic", "claude-sonnet-4-5", 0.018),
-            ("openai", "gpt-5.2", 0.022),
-            ("google", "gemini-2.5-pro", 0.011),
+            ("openai", "gpt-5.4", 0.020),
+            ("google", "gemini-3.1-pro", 0.012),
+            ("deepseek", "deepseek-v4", 0.006),
+            ("qwen", "qwen3-coder-plus", 0.005),
         ]
         kinds = ["chat", "chat", "tool", "voice", "proactive"]
         agent_ids = list(bot_replies.keys()) or [default_agent_id]
@@ -984,6 +985,7 @@ async function captureLocale(locale, idx) {
         try {
           localStorage.setItem('rb:global:locale', ${JSON.stringify(locale)});
           localStorage.setItem('rb:global:appearance', 'light');
+          localStorage.setItem('rokbot.defaultAvatarStyle', 'orb');
           localStorage.setItem('rokbot.onboardingDone', '1');
         } catch {}
       `,
@@ -1045,7 +1047,7 @@ async function captureLocale(locale, idx) {
 
     // 2. canvas-share.webp
     const openedCanvas = await cdp.eval(`(() => {
-      const card = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes(${JSON.stringify(spec.canvas.title)}) || /open|打开|開啟|開く|열기/i.test((b.textContent || '').trim()) && b.getBoundingClientRect().left > 280 && b.getBoundingClientRect().right < 1150);
+      const card = document.querySelector('[data-testid="canvas-preview-card"]') || Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes(${JSON.stringify(spec.canvas.title)}) || /open|打开|開啟|開く|열기/i.test((b.textContent || '').trim()) && b.getBoundingClientRect().left > 280 && b.getBoundingClientRect().right < 1150);
       if (card) { card.click(); return true; }
       return false;
     })()`);
@@ -1176,6 +1178,25 @@ async function main() {
     fs.copyFileSync(path.join(OUT_ROOT, 'en/banner-light.png'), path.join(REPO, 'docs/assets/banner-light.png'));
     fs.copyFileSync(path.join(OUT_ROOT, 'en/banner-dark.png'), path.join(REPO, 'docs/assets/banner-dark.png'));
     renderOgImage();
+  }
+  const webpNames = [
+    'desktop-chat.webp',
+    'mobile-chat.webp',
+    'mobile-workspace.webp',
+    'canvas-share.webp',
+    'usage-analytics.webp',
+    'plugins-marketplace.webp',
+  ];
+  for (const [srcLocale, siteSub] of [['zh-CN', 'zh'], ['en', 'en']]) {
+    const srcDir = path.join(OUT_ROOT, srcLocale);
+    const dstDir = path.join(REPO, 'site/img', siteSub);
+    if (!fs.existsSync(srcDir)) continue;
+    fs.mkdirSync(dstDir, { recursive: true });
+    for (const name of webpNames) {
+      const s = path.join(srcDir, name);
+      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(dstDir, name));
+    }
+    console.log(`Synced ${srcLocale} webp screenshots -> site/img/${siteSub}/`);
   }
   console.log('\nAll localized screenshots and banners captured successfully.');
 }

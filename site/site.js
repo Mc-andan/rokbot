@@ -40,467 +40,153 @@
     reveals.forEach(function (el) { el.classList.add('is-visible'); });
   }
 
-  // 3. Interactive Realistic RokBot Workspace Simulator
-  (function initSimulator() {
-    var shell = $('#rokbotSim');
-    if (!shell) return;
+  // 3. Live @rokbot/web-ui Desktop + Mobile side-by-side demo
+  (function initLiveDemo() {
+    var stage = $('#rokbotLiveDemo');
+    if (!stage) return;
 
-    var scenarios = ['nova', 'atlas', 'echo', 'forge'];
-    var meta = {
-      nova: {
-        title: 'Nova',
-        sub: isEn ? 'Canvas & Data · GPT-5.4' : '交互画布与分析 · GPT-5.4',
-        placeholder: isEn ? 'Ask Nova to update the Canvas or summarize metrics…' : '让 Nova 调整画布指标或生成分享报告…',
-        sugg: isEn
-          ? ['Switch to 30-day metrics', 'Make Canvas public', 'Summarize weekly growth']
-          : ['切换到 30 天数据', '将画布设为公开分享', '总结本周增长趋势'],
-        reply: isEn
-          ? 'Updated the Canvas snapshot and synced the latest chart data across Desktop, Web, and Mobile.'
-          : '已更新交互式画布快照，并实时同步最新图表数据到桌面端、Web 端与移动端。'
-      },
-      atlas: {
-        title: 'Atlas',
-        sub: isEn ? 'boxd Cloud PC · Linux Desktop' : 'boxd 沙箱云电脑 · Linux 桌面',
-        placeholder: isEn ? 'Ask Atlas to run a command or open a window…' : '让 Atlas 在云电脑执行命令或操作窗口…',
-        sugg: isEn
-          ? ['Check running services', 'Take screenshot', 'List /workspace files']
-          : ['检查运行中的服务', '截取当前云电脑画面', '列出 /workspace 文件'],
-        reply: isEn
-          ? 'Executed safely inside isolated boxd container. Live noVNC preview and output log are ready above.'
-          : '已在隔离 boxd 容器中安全执行完毕，上方 noVNC 实时画面与日志已更新。'
-      },
-      echo: {
-        title: 'Echo',
-        sub: isEn ? 'Voice & Routing · Gemini 3.1 Pro' : '实时语音与模型热切 · Gemini 3.1 Pro',
-        placeholder: isEn ? 'Type or send a voice follow-up to Echo…' : '输入文字或语音指令给 Echo…',
-        sugg: isEn
-          ? ['Switch to DeepSeek V4', 'Read action items aloud', 'Save summary to memory']
-          : ['热切到 DeepSeek V4', '朗读待办事项', '将摘要写入 Bot 记忆'],
-        reply: isEn
-          ? 'Got it — routed on the active model with zero Host restart and queued TTS playback.'
-          : '已收到，已通过当前激活模型即时响应（无需重启 Host），并已同步语音播报队列。'
-      },
-      forge: {
-        title: 'Forge',
-        sub: isEn ? 'Workbench Hub · Tailcat P2P 18ms' : '插件工作台 · Tailcat P2P 18ms',
-        placeholder: isEn ? 'Ask Forge to inspect ports or open a worktree…' : '让 Forge 检查本机端口或切换工作区…',
-        sugg: isEn
-          ? ['Inspect port :5173', 'Toggle keep-awake', 'Open Git diff review']
-          : ['查看 :5173 本地服务', '切换防休眠状态', '打开 Git Diff 审查'],
-        reply: isEn
-          ? 'Forwarded safely via Tailcat encrypted tunnel. Keep-alive workbench tab remains mounted with zero reload.'
-          : '已通过 Tailcat 加密隧道安全转发，常驻保活工作台标签页无白屏秒开。'
-      }
-    };
+    var desktopFrame = $('#demoDesktopFrame');
+    var mobileFrame = $('#demoMobileFrame');
+    var scenarioBtns = $$('[data-demo-scenario]');
+    var viewportBtns = $$('[data-demo-viewport]');
+    var mobileViewBtns = $$('[data-demo-mobile-view]');
+    var resetBtn = $('#demoResetBtn');
+    var detailToggleBtn = $('#demoToggleDetailBtn');
+    var detailOpen = false;
+    var userChoseViewport = false;
 
-    var activeBot = 'nova';
-    var tourTimer = null;
-    var callTimer = null;
-    var callSeconds = 77;
-    var callMuted = false;
-    var callLive = true;
-
-    var tabBtns = $$('[data-sim-tab]', shell);
-    var botRows = $$('[data-sim-bot]', shell);
-    var panes = $$('[data-sim-pane]', shell);
-    var headTitle = $('#simHeadTitle');
-    var headSub = $('#simHeadSub');
-    var headOrb = $('#simHeadOrb');
-    var suggWrap = $('#simSuggestions');
-    var inputEl = $('#simInput');
-    var sendBtn = $('#simSendBtn');
-    var tourBtn = $('#simTourBtn');
-    var streamEl = $('#simStream');
-
-    var orbColors = {
-      nova: ['#2563EB', '#93C5FD'],
-      atlas: ['#10B981', '#86EFAC'],
-      echo: ['#8B5CF6', '#C4B5FD'],
-      forge: ['#F59E0B', '#FDE68A']
-    };
-
-    function stopTour() {
-      if (tourTimer) {
-        clearInterval(tourTimer);
-        tourTimer = null;
-      }
-      if (tourBtn) {
-        tourBtn.classList.remove('is-playing');
-        tourBtn.textContent = '';
-        var d = document.createElement('span');
-        d.className = 'sim-dot';
-        tourBtn.appendChild(d);
-        tourBtn.appendChild(document.createTextNode(isEn ? ' Auto Tour' : ' 自动演示'));
-      }
+    function currentEffectiveTheme() {
+      return root.dataset.theme === 'dark' ? 'dark' : 'light';
     }
 
-    function startTour() {
-      stopTour();
-      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      if (tourBtn) {
-        tourBtn.classList.add('is-playing');
-        tourBtn.textContent = '';
-        var d = document.createElement('span');
-        d.className = 'sim-dot';
-        tourBtn.appendChild(d);
-        tourBtn.appendChild(document.createTextNode(isEn ? ' Touring… (Pause)' : ' 自动演示中 (点击暂停)'));
-      }
-      tourTimer = setInterval(function () {
-        var idx = scenarios.indexOf(activeBot);
-        selectBot(scenarios[(idx + 1) % scenarios.length], true);
-      }, 5200);
+    function postTo(frame, msg) {
+      if (!frame || !frame.contentWindow) return;
+      try {
+        frame.contentWindow.postMessage(msg, window.location.origin);
+      } catch (e) {}
     }
 
-    function renderSuggestions(botId) {
-      if (!suggWrap) return;
-      suggWrap.innerHTML = '';
-      (meta[botId].sugg || []).forEach(function (label) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'sim-sugg-btn';
-        b.textContent = label;
-        b.addEventListener('click', function () {
-          stopTour();
-          sendUserMessage(label);
-        });
-        suggWrap.appendChild(b);
+    function syncTheme(effective) {
+      var msg = { type: 'rokbot-demo:set-theme', theme: effective === 'dark' ? 'dark' : 'light' };
+      postTo(desktopFrame, msg);
+      postTo(mobileFrame, msg);
+    }
+
+    function setMobilePillActive(view) {
+      mobileViewBtns.forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-demo-mobile-view') === view);
       });
     }
 
-    function selectBot(botId, fromTour) {
-      if (!meta[botId]) return;
-      if (!fromTour) stopTour();
-      activeBot = botId;
-      tabBtns.forEach(function (b) {
-        var on = b.getAttribute('data-sim-tab') === botId;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-selected', String(on));
+    function setViewportMode(mode, isUser) {
+      if (isUser) userChoseViewport = true;
+      stage.setAttribute('data-mode', mode);
+      viewportBtns.forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-demo-viewport') === mode);
       });
-      botRows.forEach(function (r) {
-        var on = r.getAttribute('data-sim-bot') === botId;
-        r.classList.toggle('is-active', on);
-        if (on) {
-          var badge = $('.sim-bot-badge', r);
-          if (badge) badge.style.display = 'none';
-        }
-      });
-      panes.forEach(function (p) {
-        p.classList.toggle('is-active', p.getAttribute('data-sim-pane') === botId);
-      });
-      if (headTitle) headTitle.textContent = meta[botId].title;
-      if (headSub) headSub.textContent = meta[botId].sub;
-      if (headOrb && orbColors[botId]) {
-        headOrb.style.setProperty('--orb-color', orbColors[botId][0]);
-        headOrb.style.setProperty('--orb-sat', orbColors[botId][1]);
+      if (mode === 'desktop' && !detailOpen) {
+        detailOpen = true;
+        postTo(desktopFrame, { type: 'rokbot-demo:open-panel', panel: 'detail', open: true });
+      } else if (mode === 'split' && detailOpen) {
+        detailOpen = false;
+        postTo(desktopFrame, { type: 'rokbot-demo:open-panel', panel: 'detail', open: false });
       }
-      if (inputEl) inputEl.placeholder = meta[botId].placeholder;
-      renderSuggestions(botId);
-      if (streamEl) streamEl.scrollTop = 0;
     }
 
-    function appendMessage(botId, role, text) {
-      var pane = $('[data-sim-pane="' + botId + '"]', shell);
-      if (!pane) return null;
-      var wrap = document.createElement('div');
-      wrap.className = 'sim-msg' + (role === 'user' ? ' is-user' : '');
-      var bubble = document.createElement('div');
-      bubble.className = 'sim-bubble';
-      bubble.textContent = text;
-      if (role !== 'user') {
-        var orb = document.createElement('span');
-        orb.className = 'sim-orb is-sm';
-        var oc = orbColors[botId] || ['#2563EB', '#93C5FD'];
-        orb.style.setProperty('--orb-color', oc[0]);
-        orb.style.setProperty('--orb-sat', oc[1]);
-        var eyes = document.createElement('span');
-        eyes.className = 'sim-orb-eyes';
-        eyes.appendChild(document.createElement('span'));
-        eyes.appendChild(document.createElement('span'));
-        orb.appendChild(eyes);
-        wrap.appendChild(orb);
-      }
-      wrap.appendChild(bubble);
-      pane.appendChild(wrap);
-      if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
-      return { wrap: wrap, bubble: bubble };
+    function applyResponsiveDefault() {
+      if (userChoseViewport) return;
+      var w = window.innerWidth || 1280;
+      if (w >= 1120) setViewportMode('split', false);
+      else if (w >= 720) setViewportMode('desktop', false);
+      else setViewportMode('mobile', false);
     }
 
-    function sendUserMessage(rawText) {
-      var text = (rawText || '').trim();
-      if (!text) return;
-      var botId = activeBot;
-      appendMessage(botId, 'user', text);
-      if (inputEl) inputEl.value = '';
+    applyResponsiveDefault();
+    window.addEventListener('resize', applyResponsiveDefault);
 
-      if (headOrb) headOrb.classList.add('is-thinking');
-      var typingWrap = document.createElement('div');
-      typingWrap.className = 'sim-msg';
-      var tb = document.createElement('div');
-      tb.className = 'sim-bubble';
-      tb.innerHTML = '<span class="sim-typing"><span></span><span></span><span></span></span>';
-      typingWrap.appendChild(tb);
-      var pane = $('[data-sim-pane="' + botId + '"]', shell);
-      if (pane) pane.appendChild(typingWrap);
-      if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
-
-      setTimeout(function () {
-        if (typingWrap.parentNode) typingWrap.parentNode.removeChild(typingWrap);
-        if (headOrb) headOrb.classList.remove('is-thinking');
-        var replyText = meta[botId].reply;
-        if (text.indexOf('30') >= 0 && botId === 'nova') {
-          applyCanvasRange('30d');
-          replyText = isEn ? 'Switched the embedded Canvas to 30-day telemetry.' : '已将对话内画布切换至 30 天维度。';
-        } else if ((text.toLowerCase().indexOf('public') >= 0 || text.indexOf('公开') >= 0) && botId === 'nova') {
-          setCanvasVis(true);
-          replyText = isEn ? 'Canvas visibility changed to Public Link — ready to share.' : '画布已切换为公开链接，可随时复制分享。';
-        } else if (text.toLowerCase().indexOf('deepseek') >= 0 && botId === 'echo') {
-          selectModelPill('DeepSeek V4');
-          replyText = isEn ? 'Hot-swapped Echo to DeepSeek V4 with zero Host restart.' : '已将 Echo 实时热切到 DeepSeek V4（无需重启 Host）。';
-        } else if ((text.toLowerCase().indexOf('awake') >= 0 || text.indexOf('防休眠') >= 0) && botId === 'forge') {
-          var ab = $('#simAwakeBtn');
-          if (ab) ab.click();
-          replyText = isEn ? 'Keep-awake state toggled over the desktop tunnel.' : '已通过桌面端隧道切换防休眠状态。';
-        }
-        var msg = appendMessage(botId, 'bot', '');
-        if (!msg) return;
-        var i = 0;
-        var timer = setInterval(function () {
-          i += 2;
-          msg.bubble.textContent = replyText.slice(0, i);
-          if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
-          if (i >= replyText.length) clearInterval(timer);
-        }, 16);
-      }, 520);
-    }
-
-    // Nova: Interactive Canvas mini-app
-    var canvasData = {
-      today: { req: '1,284', tok: '4.1M', ttft: '0.42s', bars: [42, 68, 55, 86, 72, 94, 62] },
-      '7d': { req: '9,412', tok: '28.6M', ttft: '0.48s', bars: [58, 72, 81, 64, 92, 79, 88] },
-      '30d': { req: '41.8K', tok: '126M', ttft: '0.45s', bars: [38, 54, 69, 76, 84, 91, 97] }
-    };
-    function applyCanvasRange(range) {
-      var d = canvasData[range];
-      if (!d) return;
-      $$('[data-canvas-range]', shell).forEach(function (b) {
-        b.classList.toggle('is-active', b.getAttribute('data-canvas-range') === range);
-      });
-      var rEl = $('#simKpiReq'), tEl = $('#simKpiTok'), fEl = $('#simKpiTtft');
-      if (rEl) rEl.textContent = d.req;
-      if (tEl) tEl.textContent = d.tok;
-      if (fEl) fEl.textContent = d.ttft;
-      $$('[data-sim-bar]', shell).forEach(function (bar, i) {
-        bar.style.setProperty('--bar-h', (d.bars[i] || 50) + '%');
-      });
-    }
-    $$('[data-canvas-range]', shell).forEach(function (b) {
+    viewportBtns.forEach(function (b) {
       b.addEventListener('click', function () {
-        stopTour();
-        applyCanvasRange(b.getAttribute('data-canvas-range'));
+        setViewportMode(b.getAttribute('data-demo-viewport'), true);
       });
     });
-    var visBtn = $('#simCanvasVisBtn');
-    var visIsPublic = false;
-    function setCanvasVis(pub) {
-      visIsPublic = pub;
-      if (!visBtn) return;
-      visBtn.classList.toggle('is-on', pub);
-      visBtn.textContent = pub
-        ? (isEn ? 'Public Link' : '公开链接')
-        : (isEn ? 'Private Only' : '仅自己可见');
-    }
-    if (visBtn) {
-      visBtn.addEventListener('click', function () {
-        stopTour();
-        setCanvasVis(!visIsPublic);
+
+    scenarioBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var botId = btn.getAttribute('data-demo-scenario') || 'nova';
+        var wbMode = btn.getAttribute('data-demo-mode-target') || 'chat';
+        scenarioBtns.forEach(function (x) {
+          var on = x === btn;
+          x.classList.toggle('is-active', on);
+          x.setAttribute('aria-selected', String(on));
+        });
+        var payload = {
+          type: 'rokbot-demo:select-scenario',
+          bot: botId,
+          workspaceMode: wbMode,
+          mobileView: wbMode === 'workbench' ? 'chat' : 'chat'
+        };
+        postTo(desktopFrame, payload);
+        postTo(mobileFrame, payload);
+        if (wbMode !== 'workbench') setMobilePillActive('chat');
       });
-    }
-    var copyShareBtn = $('#simCanvasCopyBtn');
-    if (copyShareBtn) {
-      copyShareBtn.addEventListener('click', function () {
-        stopTour();
-        var orig = copyShareBtn.textContent;
-        copyShareBtn.textContent = isEn ? 'Link Copied ✓' : '已复制分享链接 ✓';
-        setTimeout(function () { copyShareBtn.textContent = orig; }, 1500);
+    });
+
+    mobileViewBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var view = btn.getAttribute('data-demo-mobile-view') || 'list';
+        setMobilePillActive(view);
+        postTo(mobileFrame, { type: 'rokbot-demo:set-mobile-view', view: view });
+      });
+    });
+
+    if (detailToggleBtn) {
+      detailToggleBtn.addEventListener('click', function () {
+        detailOpen = !detailOpen;
+        postTo(desktopFrame, { type: 'rokbot-demo:open-panel', panel: 'detail', open: detailOpen });
       });
     }
 
-    // Atlas: Interactive Approval Card + live noVNC
-    var allowBtn = $('#simAllowBtn');
-    var denyBtn = $('#simDenyBtn');
-    var apprStatus = $('#simApprovalStatus');
-    var vncTerm = $('#simVncTerm');
-    var vncCtrlBtn = $('#simVncCtrlBtn');
-    var vncBox = $('#simVncBox');
-    if (allowBtn) {
-      allowBtn.addEventListener('click', function () {
-        stopTour();
-        if (apprStatus) {
-          apprStatus.textContent = isEn ? 'Allowed ✓' : '已允许 ✓';
-          apprStatus.style.color = '#059669';
-        }
-        if (vncTerm) {
-          vncTerm.textContent = '$ docker ps --format "table {{.Names}}\\t{{.Status}}"\nrokbot-host    Up 14 days (healthy)\nrokbot-box     Up 14 days (healthy) · noVNC :6080\n> All checks passed (exit 0)';
-        }
-      });
-    }
-    if (denyBtn) {
-      denyBtn.addEventListener('click', function () {
-        stopTour();
-        if (apprStatus) {
-          apprStatus.textContent = isEn ? 'Denied ✕' : '已拒绝 ✕';
-          apprStatus.style.color = '#DC2626';
-        }
-        if (vncTerm) {
-          vncTerm.textContent = '$ [cancelled by user approval policy]';
-        }
-      });
-    }
-    if (vncCtrlBtn && vncBox) {
-      vncCtrlBtn.addEventListener('click', function () {
-        stopTour();
-        var on = vncBox.classList.toggle('is-controlling');
-        vncCtrlBtn.classList.toggle('is-on', on);
-        vncCtrlBtn.textContent = on
-          ? (isEn ? 'Controlling (Release)' : '控制中（释放）')
-          : (isEn ? 'Take Control' : '接管桌面');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        postTo(desktopFrame, { type: 'rokbot-demo:reset' });
+        postTo(mobileFrame, { type: 'rokbot-demo:reset' });
+        scenarioBtns.forEach(function (x) {
+          var on = x.getAttribute('data-demo-scenario') === 'nova';
+          x.classList.toggle('is-active', on);
+          x.setAttribute('aria-selected', String(on));
+        });
+        setMobilePillActive('list');
       });
     }
 
-    // Echo: Voice call timer + mute/end + inline memo + model hot-switch
-    var callTimerEl = $('#simCallTimer');
-    var waveEl = $('#simWave');
-    var muteBtn = $('#simMuteBtn');
-    var endCallBtn = $('#simEndCallBtn');
-    function fmtTime(sec) {
-      var m = Math.floor(sec / 60);
-      var s = sec % 60;
-      return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
-    }
-    if (callTimerEl) {
-      callTimer = setInterval(function () {
-        if (callLive && !callMuted) {
-          callSeconds += 1;
-          callTimerEl.textContent = fmtTime(callSeconds);
-        }
-      }, 1000);
-    }
-    if (muteBtn) {
-      muteBtn.addEventListener('click', function () {
-        stopTour();
-        callMuted = !callMuted;
-        if (waveEl) waveEl.classList.toggle('is-paused', callMuted || !callLive);
-        muteBtn.classList.toggle('is-on', callMuted);
-        muteBtn.textContent = callMuted ? (isEn ? 'Muted' : '已静音') : (isEn ? 'Mute' : '静音');
-      });
-    }
-    if (endCallBtn) {
-      endCallBtn.addEventListener('click', function () {
-        stopTour();
-        callLive = !callLive;
-        if (waveEl) waveEl.classList.toggle('is-paused', !callLive || callMuted);
-        endCallBtn.textContent = callLive ? (isEn ? 'End' : '挂断') : (isEn ? 'Call Again' : '重拨');
-        endCallBtn.classList.toggle('is-danger', callLive);
-        endCallBtn.classList.toggle('is-primary', !callLive);
-      });
-    }
-    var memoCard = $('#simMemoCard');
-    var memoToggle = $('#simMemoToggle');
-    if (memoCard) {
-      memoCard.addEventListener('click', function () {
-        stopTour();
-        var open = memoCard.classList.toggle('is-open');
-        if (memoToggle) {
-          memoToggle.textContent = open
-            ? (isEn ? 'Hide transcript ▴' : '收起转写 ▴')
-            : (isEn ? 'Expand transcript ▾' : '展开转写 ▾');
-        }
-      });
-    }
-    var modelBadge = $('#simModelBadge');
-    function selectModelPill(modelName) {
-      $$('[data-sim-model]', shell).forEach(function (p) {
-        p.classList.toggle('is-active', p.getAttribute('data-sim-model') === modelName);
-      });
-      if (modelBadge) {
-        modelBadge.textContent = isEn
-          ? ('Hot-swapped → ' + modelName + ' (zero restart)')
-          : ('已热切 → ' + modelName + '（无需重启 Host）');
+    window.addEventListener('rokbot-site-theme-change', function (e) {
+      var eff = e && e.detail && e.detail.effective ? e.detail.effective : currentEffectiveTheme();
+      syncTheme(eff);
+    });
+
+    window.addEventListener('message', function (e) {
+      if (e.origin !== window.location.origin || !e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'rokbot-demo:ready') {
+        var wrap = e.data.view === 'mobile' ? mobileFrame.parentElement : desktopFrame.parentElement;
+        if (wrap) wrap.classList.add('is-loaded');
+        syncTheme(currentEffectiveTheme());
+      } else if (e.data.type === 'rokbot-demo:mobile-view-changed' && e.data.view) {
+        setMobilePillActive(e.data.view);
       }
-      meta.echo.sub = (isEn ? 'Voice & Routing · ' : '实时语音与模型热切 · ') + modelName;
-      if (activeBot === 'echo' && headSub) headSub.textContent = meta.echo.sub;
-    }
-    $$('[data-sim-model]', shell).forEach(function (p) {
-      p.addEventListener('click', function () {
-        stopTour();
-        selectModelPill(p.getAttribute('data-sim-model'));
-      });
     });
 
-    // Forge: Workbench tabs + Keep Awake + Local ports
-    $$('[data-wb-tab]', shell).forEach(function (t) {
-      t.addEventListener('click', function () {
-        stopTour();
-        var id = t.getAttribute('data-wb-tab');
-        $$('[data-wb-tab]', shell).forEach(function (x) { x.classList.toggle('is-active', x === t); });
-        $$('[data-wb-panel]', shell).forEach(function (p) { p.classList.toggle('is-active', p.getAttribute('data-wb-panel') === id); });
-      });
-    });
-    var awakeBtn = $('#simAwakeBtn');
-    if (awakeBtn) {
-      awakeBtn.addEventListener('click', function () {
-        stopTour();
-        var on = awakeBtn.classList.toggle('is-on');
-        awakeBtn.textContent = on
-          ? (isEn ? 'Awake: ON' : '防休眠：已开启')
-          : (isEn ? 'Keep Awake' : '防休眠');
+    if (desktopFrame) {
+      desktopFrame.addEventListener('load', function () {
+        if (desktopFrame.parentElement) desktopFrame.parentElement.classList.add('is-loaded');
+        syncTheme(currentEffectiveTheme());
       });
     }
-    var portStatus = $('#simPortStatus');
-    $$('[data-sim-port]', shell).forEach(function (card) {
-      card.addEventListener('click', function () {
-        stopTour();
-        $$('[data-sim-port]', shell).forEach(function (c) { c.classList.toggle('is-selected', c === card); });
-        if (portStatus) {
-          portStatus.textContent = card.getAttribute('data-sim-port-msg') || '';
-        }
-      });
-    });
-
-    // Wire switcher & composer
-    tabBtns.forEach(function (b) {
-      b.addEventListener('click', function () { selectBot(b.getAttribute('data-sim-tab'), false); });
-    });
-    botRows.forEach(function (r) {
-      r.addEventListener('click', function () { selectBot(r.getAttribute('data-sim-bot'), false); });
-    });
-    if (sendBtn && inputEl) {
-      sendBtn.addEventListener('click', function () {
-        stopTour();
-        sendUserMessage(inputEl.value);
-      });
-      inputEl.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          stopTour();
-          sendUserMessage(inputEl.value);
-        }
+    if (mobileFrame) {
+      mobileFrame.addEventListener('load', function () {
+        if (mobileFrame.parentElement) mobileFrame.parentElement.classList.add('is-loaded');
+        syncTheme(currentEffectiveTheme());
       });
     }
-    if (tourBtn) {
-      tourBtn.addEventListener('click', function () {
-        if (tourTimer) stopTour();
-        else startTour();
-      });
-    }
-
-    selectBot('nova', true);
-    applyCanvasRange('today');
-    startTour();
-    window.addEventListener('beforeunload', function () {
-      stopTour();
-      if (callTimer) clearInterval(callTimer);
-    });
   })();
 
   // 4. OS Detection for download recommendation

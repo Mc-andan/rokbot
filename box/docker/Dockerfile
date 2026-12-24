@@ -69,9 +69,13 @@ RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
       python3 \
       python3-pip \
       python3-venv \
+      fontconfig \
       fonts-liberation \
+      fonts-noto-cjk \
       fonts-noto-color-emoji \
+      fonts-wqy-zenhei \
       dbus-x11 \
+    && fc-cache -f \
     && npm install -g @playwright/mcp \
     && npm cache clean --force \
     && rm -rf /var/lib/apt/lists/*

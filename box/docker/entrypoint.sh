@@ -4,6 +4,14 @@ set -euo pipefail
 export BOXD_SCREEN_GEOMETRY="${BOXD_SCREEN_GEOMETRY:-1280x800}"
 
 rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null || true
+rm -f \
+  /home/box/.config/chromium/SingletonLock \
+  /home/box/.config/chromium/SingletonSocket \
+  /home/box/.config/chromium/SingletonCookie \
+  /home/box/.config/chromium-box/*/SingletonLock \
+  /home/box/.config/chromium-box/*/SingletonSocket \
+  /home/box/.config/chromium-box/*/SingletonCookie \
+  2>/dev/null || true
 mkdir -p /run/boxd /home/box/forks /workspace /tmp/.X11-unix
 chmod 1777 /tmp/.X11-unix
 

@@ -2239,9 +2239,6 @@ export class AgentKernel {
       let markedComposing = false;
 
       let reasoningAccum = '';
-      let reasoningEntryId: string | null = null;
-      let reasoningSeq: number | null = null;
-      let reasoningTs: number | null = null;
       let stepStopReason: string | undefined;
       let stepLoopDetected = false;
 
@@ -2389,72 +2386,13 @@ export class AgentKernel {
               stepAbort.abort(new DOMException('Single-message reasoning loop detected', 'AbortError'));
               break;
             }
-            if (!reasoningEntryId) {
-              reasoningEntryId = `rsn-${uuid().slice(0, 12)}`;
-              reasoningTs = Date.now();
-              reasoningAccum = event.delta;
-              const created = this.db.appendTranscriptEntry(convId, {
-                kind: 'reasoning',
-                id: reasoningEntryId,
-                content: reasoningAccum,
-                isStreaming: true,
-                requestId,
-                ...(author ? { author } : {}),
-                timestampMs: reasoningTs,
-              });
-              reasoningSeq = created.seq ?? null;
-              this.bus.publish(
-                'transcript',
-                { type: 'appended', agentId: convId, entry: created },
-                { ownerUserId: conversation.ownerUserId, agentId: convId },
-              );
-            } else {
-              reasoningAccum += event.delta;
-              const updated = this.db.updateTranscriptEntry(convId, {
-                kind: 'reasoning',
-                id: reasoningEntryId,
-                seq: reasoningSeq ?? undefined,
-                content: reasoningAccum,
-                isStreaming: true,
-                requestId,
-                ...(author ? { author } : {}),
-                timestampMs: reasoningTs ?? Date.now(),
-              });
-              this.bus.publish(
-                'transcript',
-                { type: 'updated', agentId: convId, entry: updated },
-                { ownerUserId: conversation.ownerUserId, agentId: convId },
-              );
-            }
-            this.bus.publish(
-              'reasoning',
-              { agentId: convId, entryId: reasoningEntryId, delta: event.delta },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
+            // Keep reasoning internal for replay (thinkingBlocks/reasoningAccum) and loop detection only;
+            // do not persist or broadcast standalone reasoning cards to clients.
+            reasoningAccum += event.delta;
           } else if (event.type === 'text') {
             if (!emittedVisibleInStep) {
               emittedVisibleInStep = true;
               if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-            }
-            if (reasoningEntryId && reasoningAccum) {
-              // Finalize reasoning before text starts
-              const doneRsn = this.db.updateTranscriptEntry(convId, {
-                kind: 'reasoning',
-                id: reasoningEntryId,
-                seq: reasoningSeq ?? undefined,
-                content: reasoningAccum,
-                isStreaming: false,
-                durationMs: Math.max(1, Date.now() - (reasoningTs ?? Date.now())),
-                requestId,
-                ...(author ? { author } : {}),
-                timestampMs: reasoningTs ?? Date.now(),
-              });
-              this.bus.publish(
-                'transcript',
-                { type: 'updated', agentId: convId, entry: doneRsn },
-                { ownerUserId: conversation.ownerUserId, agentId: convId },
-              );
-              reasoningEntryId = null;
             }
 
             if (textLoopDetector.push(event.delta)) {
@@ -2722,26 +2660,6 @@ export class AgentKernel {
           generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
           ...(estCostUsd !== null ? { costUsd: estCostUsd } : {}),
         });
-      }
-
-      // Close open reasoning stream if still open
-      if (reasoningEntryId) {
-        const doneRsn = this.db.updateTranscriptEntry(convId, {
-          kind: 'reasoning',
-          id: reasoningEntryId,
-          seq: reasoningSeq ?? undefined,
-          content: reasoningAccum,
-          isStreaming: false,
-          durationMs: Math.max(1, Date.now() - (reasoningTs ?? Date.now())),
-          requestId,
-          ...(author ? { author } : {}),
-          timestampMs: reasoningTs ?? Date.now(),
-        });
-        this.bus.publish(
-          'transcript',
-          { type: 'updated', agentId: convId, entry: doneRsn },
-          { ownerUserId: conversation.ownerUserId, agentId: convId },
-        );
       }
 
       // Finalize open text entry (or emit buffered non-streaming reply as a single message)

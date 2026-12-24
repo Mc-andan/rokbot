@@ -1338,12 +1338,12 @@ export class HostDatabase {
       beforeSeq !== undefined
         ? (this.db
             .prepare(
-              'SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?',
+              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq DESC LIMIT ?",
             )
             .all(agentId, beforeSeq, capped + 1) as { seq: number; payload_json: string }[])
         : (this.db
             .prepare(
-              'SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? ORDER BY seq DESC LIMIT ?',
+              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq DESC LIMIT ?",
             )
             .all(agentId, capped + 1) as { seq: number; payload_json: string }[]);
 

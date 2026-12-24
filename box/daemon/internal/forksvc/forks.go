@@ -53,6 +53,7 @@ type forkInstance struct {
 	ln      net.Listener
 	xvnc    *exec.Cmd
 	openbox *exec.Cmd
+	tint2   *exec.Cmd
 }
 
 // Manager implements server.ForkManager.
@@ -168,6 +169,7 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 	var displayPtr, tokenPtr *string
 	var xvncCmd *exec.Cmd
 	var openboxCmd *exec.Cmd
+	var tint2Cmd *exec.Cmd
 	var winBackend gui.Backend
 	defaultEnv := map[string]string{"ROKBOT_FORK_ID": strconv.Itoa(id)}
 
@@ -191,6 +193,8 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 			}
 			xvncCmd = cmd
 			openboxCmd = startForkOpenbox(disp)
+			applyForkWallpaper(disp)
+			tint2Cmd = startForkTint2(disp, dispNum)
 			winBackend = gui.NewX11(disp)
 		}
 	}
@@ -247,6 +251,7 @@ func (m *Manager) HandleCreate(w http.ResponseWriter, r *http.Request) error {
 		ln:      ln,
 		xvnc:    xvncCmd,
 		openbox: openboxCmd,
+		tint2:   tint2Cmd,
 	}
 	m.forks[id] = inst
 	_ = m.writeVNCTokensLocked()
@@ -344,6 +349,10 @@ func (m *Manager) destroy(id int, purge bool) error {
 	_ = inst.ln.Close()
 	inst.execSvc.KillAll()
 
+	if inst.tint2 != nil && inst.tint2.Process != nil {
+		_ = inst.tint2.Process.Kill()
+		_, _ = inst.tint2.Process.Wait()
+	}
 	if inst.openbox != nil && inst.openbox.Process != nil {
 		_ = inst.openbox.Process.Kill()
 		_, _ = inst.openbox.Process.Wait()
@@ -423,6 +432,50 @@ func startForkOpenbox(disp string) *exec.Cmd {
 		return nil
 	}
 	cmd.Env = scrubbedChildEnv("DISPLAY=" + disp)
+	if err := cmd.Start(); err != nil {
+		return nil
+	}
+	return cmd
+}
+
+func applyForkWallpaper(disp string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const wp = "/usr/share/rokbot/wallpaper.png"
+	if feh, err := exec.LookPath("feh"); err == nil {
+		if _, serr := os.Stat(wp); serr == nil {
+			cmd := exec.CommandContext(ctx, feh, "--no-fehbg", "--bg-scale", wp)
+			cmd.Env = scrubbedChildEnv("DISPLAY=" + disp)
+			if cmd.Run() == nil {
+				return
+			}
+		}
+	}
+	if xset, err := exec.LookPath("xsetroot"); err == nil {
+		cmd := exec.CommandContext(ctx, xset, "-solid", "#1e293b")
+		cmd.Env = scrubbedChildEnv("DISPLAY=" + disp)
+		_ = cmd.Run()
+	}
+}
+
+func startForkTint2(disp string, dispNum int) *exec.Cmd {
+	bin, err := exec.LookPath("tint2")
+	if err != nil {
+		return nil
+	}
+	const cfgPath = "/etc/xdg/tint2/tint2rc"
+	if _, serr := os.Stat(cfgPath); serr != nil {
+		return nil
+	}
+	// Give Openbox a brief moment to claim the display before mapping the bottom dock.
+	time.Sleep(250 * time.Millisecond)
+	cmd := exec.Command(bin, "-c", cfgPath)
+	cmd.Env = scrubbedChildEnv("DISPLAY=" + disp)
+	if f, ferr := os.OpenFile(fmt.Sprintf("/tmp/tint2-%d.log", dispNum), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); ferr == nil {
+		cmd.Stdout = f
+		cmd.Stderr = f
+		defer f.Close()
+	}
 	if err := cmd.Start(); err != nil {
 		return nil
 	}

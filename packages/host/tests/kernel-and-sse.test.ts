@@ -30,16 +30,53 @@ describe('Kernel, Demo LLM, Groups, Approvals, Forms, SSE + Last-Event-ID', () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('produces table+code, reasoning, tool-call+result, approval, form, image, and group multi-bot replies', async () => {
-    // 1. Table + code + reasoning
-    await client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: 'think and show a table' });
-    await server.kernel.drainAgent('main');
+  it('produces table+code, suppresses visible reasoning cards, tool-call+result, approval, form, image, and group multi-bot replies', async () => {
+    // Seed historical reasoning/thinking rows to ensure query-layer filtering hides legacy rows too.
+    server.db.appendTranscriptEntry('main', {
+      kind: 'reasoning',
+      id: 'rsn-legacy-1',
+      content: 'legacy hidden thought',
+      isStreaming: false,
+      durationMs: 1000,
+      timestampMs: Date.now() - 5000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'thinking',
+      id: 'thk-legacy-2',
+      content: 'legacy thinking entry',
+      timestampMs: Date.now() - 4000,
+    });
+
+    const sseReasoningEvents: unknown[] = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    server.bus.publish = (channel, payload, opts) => {
+      if (channel === 'reasoning') sseReasoningEvents.push({ channel, payload });
+      if (
+        channel === 'transcript' &&
+        (payload as { entry?: { kind?: string } })?.entry?.kind === 'reasoning'
+      ) {
+        sseReasoningEvents.push({ channel, payload });
+      }
+      return origPublish(channel, payload, opts);
+    };
+
+    // 1. Table + code (model emits reasoning internally, but transcript & SSE stay clean)
+    try {
+      await client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: 'think and show a table' });
+      await server.kernel.drainAgent('main');
+    } finally {
+      server.bus.publish = origPublish;
+    }
+    expect(sseReasoningEvents).toHaveLength(0);
     const tail1 = await client.getAgentTranscriptTail({ id: 'main' });
     const kinds1 = tail1.entries.map((e) => e.kind);
     expect(kinds1).toContain('turn-started');
-    expect(kinds1).toContain('reasoning');
+    expect(kinds1).not.toContain('reasoning');
+    expect(kinds1).not.toContain('thinking');
     expect(kinds1).toContain('send-message');
     expect(kinds1).toContain('turn-ended');
+    const win1 = await client.openAgentWindowed({ id: 'main', limit: 10 });
+    expect(win1.entries.some((e) => e.kind === 'reasoning' || e.kind === 'thinking')).toBe(false);
     const textMsg = tail1.entries.find(
       (e) => e.kind === 'send-message' && (e as { message?: { type?: string } }).message?.type === 'text',
     ) as { message: { content: string } };

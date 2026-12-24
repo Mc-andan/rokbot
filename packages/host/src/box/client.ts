@@ -454,15 +454,19 @@ export class BoxManager {
 
   private async bootstrapForkDesktop(forkId: number, forkClient: BoxdClient): Promise<void> {
     if (this.bootstrappedForks.has(forkId)) return;
-    this.bootstrappedForks.add(forkId);
     const script = [
       'D="${DISPLAY:-:1}"',
       '(feh --no-fehbg --bg-scale /usr/share/rokbot/wallpaper.png 2>/dev/null || xsetroot -solid "#1e293b" 2>/dev/null || true)',
       'has_tint2=0; for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = "tint2" ] && tr "\\0" "\\n" <"$p/environ" 2>/dev/null | grep -qx "DISPLAY=${D}"; then has_tint2=1; break; fi; done',
-      'if [ "$has_tint2" = "0" ]; then nohup tint2 -c /etc/xdg/tint2/tint2rc >/tmp/tint2-"${D#:}".log 2>&1 </dev/null & fi',
+      'if [ "$has_tint2" = "0" ]; then (command -v setsid >/dev/null 2>&1 && setsid -f tint2 -c /etc/xdg/tint2/tint2rc >/tmp/tint2-"${D#:}".log 2>&1 </dev/null || nohup tint2 -c /etc/xdg/tint2/tint2rc >/tmp/tint2-"${D#:}".log 2>&1 </dev/null &); sleep 0.2; fi',
+      'alive=0; for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = "tint2" ] && tr "\\0" "\\n" <"$p/environ" 2>/dev/null | grep -qx "DISPLAY=${D}"; then alive=1; break; fi; done',
+      'echo "tint2_alive=${alive}"',
     ].join('; ');
     try {
-      await forkClient.exec({ cmd: ['sh', '-lc', script], timeoutMs: 4000 });
+      const res = await forkClient.exec({ cmd: ['sh', '-lc', script], timeoutMs: 4000 });
+      if (res.stdout?.includes('tint2_alive=1')) {
+        this.bootstrappedForks.add(forkId);
+      }
     } catch {
       this.bootstrappedForks.delete(forkId);
     }

@@ -42,7 +42,7 @@
 
 | Desktop Workspace | Mobile App Experience |
 | :---: | :---: |
-| <img src="docs/assets/demo.webp" alt="RokBot desktop demo — multi-bot sidebar, interactive cards, syntax-highlighted code, OAuth model routing, and plugin marketplace" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot mobile demo — organic bot roster, interactive deployment form card, Bot Detail, and OAuth model settings" width="215" /> |
+| <img src="docs/assets/demo.webp" alt="RokBot desktop demo — multi-bot sidebar, interactive cards, syntax-highlighted code, OAuth model routing, and plugin marketplace" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot real native Android app demo (Jetpack Compose) — Bot roster, Nova chat with Q4 table & Canvas preview card, Bot Detail, Usage analytics charts, and Atlas code chat" width="215" /> |
 
 *Recorded from the live workspace: specialized bots (`Nova`, `Atlas`, `Pixel`, `Scout`), interactive deployment forms, syntax-highlighted code blocks, live OAuth/API model routing, and the unified plugin marketplace across both desktop and mobile.*
 

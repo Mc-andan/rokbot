@@ -42,7 +42,7 @@
 
 | 桌面端工作台 | 移动端原生体验 |
 | :---: | :---: |
-| <img src="docs/assets/demo.webp" alt="RokBot 桌面端演示：多 Bot 列表、交互表单卡片、代码高亮、OAuth 模型路由与插件市场" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 移动端演示：Bot 列表、交互部署表单、Bot 详情与 OAuth 模型设置" width="215" /> |
+| <img src="docs/assets/demo.webp" alt="RokBot 桌面端演示：多 Bot 列表、交互表单卡片、代码高亮、OAuth 模型路由与插件市场" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 原生 Android 客户端实机录屏（Jetpack Compose）：Bot 列表、Nova 对话与交互画布卡片、Bot 详情、用量统计图表与 Atlas 代码对话" width="215" /> |
 
 *基于实机环境录制：展示多个角色 Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）切换、交互式部署表单卡片、语法高亮代码块、API/OAuth 实时热重载路由及统一插件市场。*
 

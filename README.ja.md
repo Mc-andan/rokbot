@@ -42,7 +42,7 @@
 
 | デスクトップワークスペース | モバイルネイティブ体験 |
 | :---: | :---: |
-| <img src="docs/assets/demo.webp" alt="RokBot デスクトップデモ：マルチ Bot、対話型フォームカード、コードハイライト、OAuth ルーティング、プラグインマーケット" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot モバイルデモ：Bot 一覧、対話型フォーム、Bot 詳細、OAuth モデル設定" width="215" /> |
+| <img src="docs/assets/demo.webp" alt="RokBot デスクトップデモ：マルチ Bot、対話型フォームカード、コードハイライト、OAuth ルーティング、プラグインマーケット" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot ネイティブ Android アプリ実機録画（Jetpack Compose）：Bot 一覧、Nova チャット＆Canvas プレビュー、Bot 詳細、使用量グラフ、Atlas コードチャット" width="215" /> |
 
 *実機録画デモ：役割別の Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）切替、対話型デプロイ設定カード、シンタックスハイライト、API/OAuth ライブモデルルーティング、統合プラグインマーケットプレイス。*
 

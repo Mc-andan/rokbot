@@ -42,7 +42,7 @@
 
 | 데스크톱 워크스페이스 | 모바일 네이티브 경험 |
 | :---: | :---: |
-| <img src="docs/assets/demo.webp" alt="RokBot 데스크톱 데모: 멀티 Bot, 인터랙티브 폼 카드, 코드 하이라이팅, OAuth 라우팅, 플러그인 마켓" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 모바일 데모: Bot 목록, 인터랙티브 폼, Bot 상세 및 OAuth 모델 설정" width="215" /> |
+| <img src="docs/assets/demo.webp" alt="RokBot 데스크톱 데모: 멀티 Bot, 인터랙티브 폼 카드, 코드 하이라이팅, OAuth 라우팅, 플러그인 마켓" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot 네이티브 Android 앱 실제 녹화 (Jetpack Compose): Bot 목록, Nova 채팅 및 Canvas 미리보기 카드, Bot 상세, 사용량 차트, Atlas 코드 채팅" width="215" /> |
 
 *실제 환경 녹화: 역할별 Bot(`Nova`, `Atlas`, `Pixel`, `Scout`) 전환, 인터랙티브 배포 폼 카드, 구문 강조 코드 블록, API/OAuth 실시간 모델 라우팅 및 통합 플러그인 마켓플레이스.*
 

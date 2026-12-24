@@ -155,6 +155,7 @@ struct VoiceCallView: View {
     @State private var isLoadingVoices = false
     @State private var preferenceFeedback: String?
     @State private var liveInputText: String = ""
+    @State private var showKeyboardInput: Bool = false
     @State private var isThinkingAfterTurn = false
     @State private var reconnectAttempts = 0
     @StateObject private var liveSpeechPlayer = VoiceLiveSpeechPlayer()
@@ -218,7 +219,9 @@ struct VoiceCallView: View {
         switch callPhase {
         case .connecting, .reconnecting:
             return .spawning
-        case .failed, .ending:
+        case .failed:
+            return .failed
+        case .ending:
             return .idle
         case .live:
             switch callActivity {
@@ -227,9 +230,9 @@ struct VoiceCallView: View {
             case .agentThinking:
                 return .thinking
             case .callerSpeaking:
-                return .waiting
+                return .listening
             case .quiet:
-                return .idle
+                return .listening
             }
         }
     }
@@ -258,23 +261,19 @@ struct VoiceCallView: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
 
-        ZStack(alignment: .top) {
+        ZStack(alignment: .bottom) {
             if isExpandedPage {
                 expandedVoiceCallPage(palette: p)
                     .transition(
                         .asymmetric(
-                            insertion: .move(edge: .top)
-                                .combined(with: .scale(scale: 0.90, anchor: .top))
-                                .combined(with: .opacity),
-                            removal: .move(edge: .top)
-                                .combined(with: .scale(scale: 0.90, anchor: .top))
-                                .combined(with: .opacity)
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .move(edge: .bottom).combined(with: .opacity)
                         )
                     )
                     .zIndex(2)
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: isExpandedPage)
+        .animation(.easeInOut(duration: isExpandedPage ? 0.32 : 0.26), value: isExpandedPage)
         .task(id: agentId) {
             didEndCall = false
             showInlineOptions = false
@@ -615,62 +614,116 @@ struct VoiceCallView: View {
         .accessibilityLabel(label)
     }
 
+    private var micPermissionDenied: Bool {
+#if os(iOS) && !targetEnvironment(simulator)
+        return AVAudioSession.sharedInstance().recordPermission == .denied
+#else
+        return false
+#endif
+    }
+
+    private var canTransferCall: Bool {
+        session.home.agents.contains { !$0.isHiddenFromSidebar && !$0.isGroup && $0.id != agentId }
+    }
+
+    private var audioRouteIcon: String {
+        switch engine.outputRoute {
+        case .speaker: return "speaker.wave.2.fill"
+        case .bluetooth: return "headphones"
+        case .earpiece: return "ear"
+        }
+    }
+
+    private var audioRouteLabel: String {
+        switch engine.outputRoute {
+        case .speaker: return L10n.t("扬声器", "Speaker")
+        case .bluetooth: return L10n.t("蓝牙", "Bluetooth")
+        case .earpiece: return L10n.t("听筒", "Earpiece")
+        }
+    }
+
     private func expandedVoiceCallPage(palette p: RokBotPalette) -> some View {
         let isDark = p.isDark
-        let backdropTint: Color = isDark ? Color(rokHex: "#080B12").opacity(0.84) : p.bgPaper.opacity(0.92)
-        let chromeBg: Color = isDark ? Color.white.opacity(0.12) : p.bgCard.opacity(0.90)
-        let chromeStroke: Color = isDark ? Color.white.opacity(0.16) : p.border
-        let inkPrimary: Color = isDark ? .white : p.textPrimary
-        let inkSecondary: Color = isDark ? .white.opacity(0.78) : p.textSecondary
+        let hasTurns = !engine.recordedTurns.isEmpty || !engine.botTranscript.isEmpty || !engine.userTranscript.isEmpty
+        let compactHero = hasTurns || showInlineOptions
+        let glowOpacity: Double = callActivity == .agentSpeaking ? (isDark ? 0.21 : 0.11) : (isDark ? 0.14 : 0.07)
 
         return ZStack {
-            // Adaptive Sand light / warm dark translucent native phone-call backdrop + subtle radial bot-tinted glow
-            Rectangle()
-                .fill(.ultraThinMaterial)
+            // Opaque Sand Paper backdrop matching Android VoiceCallExpandedPage + restrained radial glow
+            p.bgPaper
                 .ignoresSafeArea()
                 .overlay(
-                    ZStack {
-                        backdropTint
-                        RadialGradient(
-                            colors: [accentColor.opacity(callActivity == .agentSpeaking ? (isDark ? 0.24 : 0.16) : (isDark ? 0.13 : 0.08)), Color.clear],
-                            center: UnitPoint(x: 0.5, y: 0.32),
-                            startRadius: 24,
-                            endRadius: 340
-                        )
-                    }
+                    RadialGradient(
+                        colors: [accentColor.opacity(glowOpacity), Color.clear],
+                        center: UnitPoint(x: 0.5, y: 0.26),
+                        startRadius: 20,
+                        endRadius: 300
+                    )
                     .ignoresSafeArea()
                 )
 
             VStack(spacing: 0) {
-                // Top Bar: Top-left [⌄ 收起] minimize + Top-right [⚙️] voice/speed selector
-                HStack(spacing: 12) {
+                // 58pt Top Bar: [40pt chevron.down] — [40pt Status/Timer Glass Pill] — [40pt Transfer] [40pt Settings]
+                HStack(spacing: 6) {
                     Button {
                         RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                        withAnimation(.easeInOut(duration: 0.26)) {
                             isExpandedPage = false
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Text(L10n.t("收起", "Minimize"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                        }
-                        .foregroundStyle(inkPrimary)
-                        .padding(.horizontal, 13)
-                        .frame(height: 36)
-                        .background(chromeBg)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(chromeStroke, lineWidth: 0.8))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RokBotTactileButtonStyle())
                     .accessibilityLabel(L10n.t("收起通话弹窗", "Minimize voice call"))
 
-                    Spacer()
+                    Spacer(minLength: 6)
+
+                    // Center 40pt glass timer & conditional status pill
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(callPhase == .live ? (callActivity == .agentSpeaking ? accentColor : p.success) : (callPhase == .failed ? p.danger : Color.orange))
+                            .frame(width: 7, height: 7)
+
+                        VoiceCallTimerHeadingText(engine: engine, phase: callPhase)
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(p.textPrimary)
+
+                        if (callPhase != .live || engine.isMuted) && !stateSubtitle.isEmpty {
+                            Text("· \(stateSubtitle)")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(callPhase == .failed ? p.danger : p.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
+
+                    Spacer(minLength: 6)
+
+                    if canTransferCall {
+                        Button {
+                            RokBotHaptics.tick()
+                            showTransferSheet = true
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 40, height: 40)
+                                .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                        }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                        .accessibilityLabel(L10n.t("转接", "Transfer"))
+                    }
 
                     Button {
                         RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
                             showInlineOptions.toggle()
                         }
                         if showInlineOptions && engine.voiceOptions.voices.isEmpty && !isLoadingVoices {
@@ -678,30 +731,83 @@ struct VoiceCallView: View {
                         }
                     } label: {
                         Image(systemName: showInlineOptions ? "gearshape.fill" : "gearshape")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(showInlineOptions ? onAccentColor : inkPrimary)
-                            .frame(width: 36, height: 36)
-                            .background(showInlineOptions ? accentColor : chromeBg)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(showInlineOptions ? p.bgPaper : p.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(showInlineOptions ? p.textPrimary : Color.clear)
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(showInlineOptions ? accentColor : chromeStroke, lineWidth: 0.8))
+                            .overlay {
+                                if !showInlineOptions {
+                                    Circle()
+                                        .fill(Color.clear)
+                                        .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("音色与语速设置", "Voice and speed settings"))
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .accessibilityLabel(L10n.t("通话设置", "Call settings"))
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
+                .padding(.horizontal, 12)
+                .frame(height: 58)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 16)
+                        .onEnded { value in
+                            if value.translation.height > 48 && abs(value.translation.height) > abs(value.translation.width) {
+                                RokBotHaptics.tick()
+                                withAnimation(.easeInOut(duration: 0.26)) {
+                                    isExpandedPage = false
+                                }
+                            }
+                        }
+                )
+
+                // Mic permission denied banner
+                if micPermissionDenied {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mic.slash.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.danger)
+                        Text(L10n.t("未授予麦克风权限，可点击设置授权", "Microphone permission denied. Tap Settings to allow."))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.danger)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Text(L10n.t("去设置", "Settings"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(p.danger)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(p.danger.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.danger.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
 
                 if showInlineOptions {
-                    modalVoiceOptionsCard(palette: p, compactForLightPill: !isDark)
+                    modalVoiceOptionsCard(palette: p, compactForLightPill: true)
                         .padding(.horizontal, 16)
-                        .padding(.top, 12)
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                Spacer(minLength: 10)
-
-                // Hero: 116pt Pulsing Fluid Bot Orb + Concentric Acoustic Rings + Bot Name + Live Timer/State Chip
-                VStack(spacing: 14) {
+                // Adaptive Hero: 96pt -> 72pt Living Avatar + Outward Ripples + 20pt Bold Name + 18-bar Real RMS Waveform
+                VStack(spacing: 8) {
                     VoiceCallFluidOrbStage(
                         agent: agent,
                         agentId: agentId,
@@ -711,84 +817,69 @@ struct VoiceCallView: View {
                         activity: callActivity,
                         livingState: voiceCallLivingState,
                         accentColor: accentColor,
-                        palette: p
+                        palette: p,
+                        compact: compactHero
                     )
 
                     Text(agent?.name ?? agentId)
-                        .font(.system(size: 25, weight: .bold))
-                        .foregroundStyle(inkPrimary)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
                         .lineLimit(1)
 
-                    // Live call timer + state chip
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(callPhase == .live ? (callActivity == .agentSpeaking ? accentColor : p.success) : (callPhase == .failed ? p.danger : Color.orange))
-                            .frame(width: 7, height: 7)
+                    VoiceRmsWaveformView(
+                        samples: engine.rmsHistory,
+                        phase: callPhase,
+                        activity: callActivity,
+                        isMuted: engine.isMuted,
+                        accentColor: accentColor,
+                        palette: p
+                    )
 
-                        VoiceCallTimerHeadingText(engine: engine, phase: callPhase)
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(inkPrimary)
-
-                        if !stateSubtitle.isEmpty {
-                            Text("·")
-                                .foregroundStyle(inkSecondary.opacity(0.6))
-
-                            Text(stateSubtitle)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(callPhase == .failed ? p.danger : inkSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(chromeBg)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(chromeStroke, lineWidth: 0.8))
-                }
-
-                if callPhase == .failed {
-                    HStack(spacing: 10) {
-                        Text(engine.errorMessage ?? L10n.t("语音连接已断开", "Voice call disconnected"))
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(p.danger)
-                            .lineLimit(2)
-                        Spacer(minLength: 6)
-                        Button {
-                            RokBotHaptics.tick()
-                            reconnectAttempts = 0
-                            Task {
-                                await engine.startCall(
-                                    agentId: agentId,
-                                    voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
-                                    speed: selectedSpeed
-                                )
+                    if callPhase == .failed {
+                        VStack(spacing: 8) {
+                            Text(engine.errorMessage ?? L10n.t("语音连接已断开", "Voice call disconnected"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.danger)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                            Button {
+                                RokBotHaptics.tick()
+                                reconnectAttempts = 0
+                                Task {
+                                    await engine.startCall(
+                                        agentId: agentId,
+                                        voiceId: selectedVoiceId.isEmpty ? nil : selectedVoiceId,
+                                        speed: selectedSpeed
+                                    )
+                                }
+                            } label: {
+                                Text(L10n.t("重新连接", "Reconnect"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.bgPaper)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 36)
+                                    .background(p.textPrimary)
+                                    .clipShape(Capsule())
                             }
-                        } label: {
-                            Text(L10n.t("重连", "Reconnect"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(onAccentColor)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(accentColor)
-                                .clipShape(Capsule())
+                            .buttonStyle(RokBotTactileButtonStyle())
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 2)
+                    } else if !stateSubtitle.isEmpty {
+                        Text(stateSubtitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(p.danger.opacity(0.14))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(.horizontal, 18)
-                    .padding(.top, 12)
                 }
+                .padding(.top, compactHero ? 4 : 16)
+                .padding(.bottom, 8)
+                .animation(.easeInOut(duration: 0.30), value: compactHero)
 
-                Spacer(minLength: 12)
-
-                // Rolling Live Captions + In-Call Reply Input
+                // Borderless Live Transcript directly on p.bgPaper with 16pt top/bottom fades
                 modalRollingCaptionsPanel(palette: p, isLightCard: !isDark)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
 
                 if let handoffBannerMessage {
                     HStack(spacing: 8) {
@@ -797,20 +888,93 @@ struct VoiceCallView: View {
                             .foregroundStyle(p.success)
                         Text(handoffBannerMessage)
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(inkPrimary)
+                            .foregroundStyle(p.textPrimary)
                         Spacer()
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(chromeBg)
-                    .clipShape(Capsule())
+                    .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
                     .padding(.horizontal, 24)
-                    .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .padding(.bottom, 6)
                 }
 
-                // Bottom Official Phone Call Dock: [🎤] [🔊] [↗️] [💬] [🔴 📞]
-                HStack(spacing: 16) {
+                // Floating green "说完" pill when keyboard composer is collapsed & speech buffered
+                if !showKeyboardInput && engine.hasUncommittedSpeech && callPhase == .live {
+                    Button {
+                        RokBotHaptics.confirm()
+                        engine.commitInputAudio()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                            Text(L10n.t("说完", "Done"))
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(p.success)
+                        .clipShape(Capsule())
+                        .shadow(color: p.success.opacity(0.30), radius: 8, y: 2)
+                    }
+                    .buttonStyle(RokBotTactileButtonStyle())
+                    .padding(.bottom, 6)
+                }
+
+                // Collapsible In-Call Text Composer (hidden by default; toggled via dock "输入" button)
+                if showKeyboardInput {
+                    HStack(spacing: 8) {
+                        TextField(
+                            L10n.t("输入语音内容并发送…", "Type message to speak…"),
+                            text: $liveInputText
+                        )
+                        .font(.system(size: 15))
+                        .foregroundStyle(p.textPrimary)
+                        .tint(p.textPrimary)
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
+                        .onSubmit { sendCurrentTextTurn() }
+
+                        let hasReplyText = !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if hasReplyText {
+                            Button {
+                                RokBotHaptics.tick()
+                                sendCurrentTextTurn()
+                            } label: {
+                                Text(L10n.t("发送", "Send"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.bgPaper)
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 42)
+                                    .background(p.textPrimary)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                            .disabled(!engine.isReadyForTurns)
+                        } else if callPhase == .live {
+                            Button {
+                                RokBotHaptics.confirm()
+                                engine.commitInputAudio()
+                            } label: {
+                                Text(L10n.t("说完", "Done"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(engine.hasUncommittedSpeech ? .white : p.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 42)
+                                    .background(engine.hasUncommittedSpeech ? p.success : p.bgSurface2)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                }
+
+                // Bottom 4-Button Dock (Android 1:1): [Mute] [Audio Route] [Type] [Hang Up] — 54pt circles
+                HStack {
                     modalDockButton(
                         icon: engine.isMuted ? "mic.slash.fill" : "mic.fill",
                         label: engine.isMuted ? L10n.t("取消静音", "Unmute") : L10n.t("静音", "Mute"),
@@ -822,72 +986,58 @@ struct VoiceCallView: View {
                         engine.toggleMute()
                     }
 
-                    modalDockButton(
-                        icon: engine.isSpeakerOn ? "speaker.wave.2.fill" : "ear",
-                        label: engine.isSpeakerOn ? L10n.t("扬声器", "Speaker") : L10n.t("听筒", "Earpiece"),
-                        active: engine.isSpeakerOn,
-                        palette: p
-                    ) {
-                        RokBotHaptics.tick()
-                        engine.toggleSpeaker()
-                    }
+                    Spacer()
 
                     modalDockButton(
-                        icon: "phone.arrow.up.right",
-                        label: L10n.t("转接", "Transfer"),
-                        active: showTransferSheet,
+                        icon: audioRouteIcon,
+                        label: audioRouteLabel,
+                        active: engine.outputRoute != .earpiece,
                         palette: p
                     ) {
                         RokBotHaptics.tick()
-                        showTransferSheet = true
+                        engine.cycleAudioRoute()
                     }
 
+                    Spacer()
+
                     modalDockButton(
-                        icon: "ellipsis.bubble.fill",
-                        label: L10n.t("字幕记录", "Captions"),
-                        active: showTranscriptDrawer,
+                        icon: "keyboard",
+                        label: L10n.t("输入", "Type"),
+                        active: showKeyboardInput,
                         palette: p
                     ) {
                         RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                            showTranscriptDrawer.toggle()
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showKeyboardInput.toggle()
                         }
                     }
 
-                    VStack(spacing: 6) {
+                    Spacer()
+
+                    VStack(spacing: 5) {
                         Button {
                             triggerHangup()
                         } label: {
                             Image(systemName: "phone.down.fill")
-                                .font(.system(size: 22, weight: .semibold))
+                                .font(.system(size: 24, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 58, height: 58)
+                                .frame(width: 54, height: 54)
                                 .background(Color(rokHex: "#EF4444"))
                                 .clipShape(Circle())
-                                .shadow(color: Color(rokHex: "#EF4444").opacity(0.35), radius: 10, y: 3)
+                                .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RokBotTactileButtonStyle())
                         .accessibilityLabel(L10n.t("挂断", "End call"))
 
                         Text(L10n.t("挂断", "End"))
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(inkSecondary)
+                            .foregroundStyle(p.textSecondary)
                     }
                 }
-                .padding(.bottom, 22)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
             }
         }
-        .gesture(
-            DragGesture(minimumDistance: 28)
-                .onEnded { value in
-                    if value.translation.height > 72 && abs(value.translation.height) > abs(value.translation.width) {
-                        RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                            isExpandedPage = false
-                        }
-                    }
-                }
-        )
     }
 
     private func modalDockButton(
@@ -898,143 +1048,110 @@ struct VoiceCallView: View {
         palette p: RokBotPalette,
         action: @escaping () -> Void
     ) -> some View {
-        let isDark = p.isDark
         let bg: Color = active
-            ? (dangerActive ? Color(rokHex: "#EF4444").opacity(isDark ? 0.28 : 0.16) : activeButtonBg)
-            : (isDark ? Color.white.opacity(0.14) : p.bgCard.opacity(0.94))
+            ? (dangerActive ? p.danger.opacity(0.14) : p.textPrimary)
+            : Color.clear
         let ink: Color = active
-            ? (dangerActive ? p.danger : activeButtonInk)
-            : (isDark ? .white : p.textPrimary)
-        let strokeColor: Color = active ? Color.clear : (isDark ? Color.white.opacity(0.16) : p.border)
+            ? (dangerActive ? p.danger : p.bgPaper)
+            : p.textPrimary
+        let strokeColor: Color = active
+            ? (dangerActive ? p.danger.opacity(0.45) : p.textPrimary)
+            : Color.clear
 
-        return VStack(spacing: 6) {
+        return VStack(spacing: 5) {
             Button(action: action) {
                 Image(systemName: icon)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(ink)
-                    .frame(width: 58, height: 58)
-                    .background(bg)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle().stroke(strokeColor, lineWidth: 0.8)
-                    )
+                    .frame(width: 54, height: 54)
+                    .background {
+                        if active {
+                            Circle().fill(bg)
+                        } else {
+                            Circle().fill(Color.clear).rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                        }
+                    }
+                    .overlay(Circle().stroke(strokeColor, lineWidth: active && dangerActive ? 1 : 0))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RokBotTactileButtonStyle())
 
             Text(label)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isDark ? .white.opacity(0.78) : p.textSecondary)
+                .foregroundStyle(p.textSecondary)
         }
     }
 
     private func modalRollingCaptionsPanel(palette p: RokBotPalette, isLightCard: Bool = false) -> some View {
-        let maxHeight: CGFloat = showTranscriptDrawer ? (isExpandedPage ? 240 : 150) : 120
         let hasContent = !engine.recordedTurns.isEmpty || !engine.botTranscript.isEmpty || !engine.userTranscript.isEmpty
-        let textPrimary: Color = isLightCard ? p.textPrimary : .white.opacity(0.92)
-        let textMuted: Color = isLightCard ? p.textMuted : .white.opacity(0.56)
-        let cardBg: Color = isLightCard ? p.bgSurface2.opacity(0.9) : Color.white.opacity(0.08)
-        let strokeColor: Color = isLightCard ? p.border : Color.white.opacity(0.14)
-        let inputBg: Color = isLightCard ? p.bgCard : Color.white.opacity(0.10)
 
-        return VStack(spacing: 10) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 7) {
-                        if !hasContent {
-                            Text(L10n.t("实时字幕将显示在这里，也可以直接输入文字回复…", "Live captions will appear here, or type a reply below…"))
-                                .font(.system(size: 13))
-                                .foregroundStyle(textMuted)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 12)
-                        } else {
-                            let visibleTurns = showTranscriptDrawer ? engine.recordedTurns : Array(engine.recordedTurns.suffix(4))
-                            ForEach(Array(visibleTurns.enumerated()), id: \.offset) { idx, turn in
+        return ZStack {
+            if !hasContent {
+                Text(L10n.t("开口说话即可开始对话", "Start speaking to talk"))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(p.textMuted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(spacing: 8) {
+                            Color.clear.frame(height: 12)
+                            ForEach(Array(engine.recordedTurns.enumerated()), id: \.offset) { idx, turn in
                                 let isUser = turn.speaker.lowercased() == "user"
-                                HStack(alignment: .top, spacing: 6) {
-                                    Text(isUser ? L10n.t("你", "You") : (agent?.name ?? "Bot"))
-                                        .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(isUser ? p.textSecondary : accentColor)
-                                        .padding(.top, 1)
+                                HStack {
+                                    if isUser { Spacer(minLength: 48) }
                                     Text(turn.text)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .font(.system(size: 14.5))
+                                        .lineSpacing(3)
+                                        .foregroundStyle(isUser ? p.userBubbleText : p.textPrimary)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 8)
+                                        .background(isUser ? p.userBubble : p.assistantBubble)
+                                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                        .frame(maxWidth: 280, alignment: isUser ? .trailing : .leading)
+                                    if !isUser { Spacer(minLength: 48) }
                                 }
                                 .id("cap-\(idx)")
                             }
 
                             if !engine.botTranscript.isEmpty && !engine.hasRecordedCurrentBotTranscript {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Text(agent?.name ?? "Bot")
-                                        .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(accentColor)
-                                        .padding(.top, 1)
+                                HStack {
                                     Text(engine.botTranscript)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(textPrimary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .font(.system(size: 14.5))
+                                        .lineSpacing(3)
+                                        .foregroundStyle(p.textPrimary)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 8)
+                                        .background(p.assistantBubble)
+                                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                        .frame(maxWidth: 280, alignment: .leading)
+                                    Spacer(minLength: 48)
                                 }
                                 .id("cap-streaming")
                             }
+                            Color.clear.frame(height: 16).id("cap-bottom")
                         }
-                        Color.clear.frame(height: 1).id("cap-bottom")
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                }
-                .frame(maxHeight: maxHeight)
-                .onChange(of: engine.recordedTurns.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    .onChange(of: engine.recordedTurns.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("cap-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: engine.botTranscript) { _, _ in
                         proxy.scrollTo("cap-bottom", anchor: .bottom)
                     }
                 }
-                .onChange(of: engine.botTranscript) { _, _ in
-                    proxy.scrollTo("cap-bottom", anchor: .bottom)
-                }
             }
-
-            // In-call reply input
-            HStack(spacing: 8) {
-                TextField(
-                    L10n.t("在通话中输入消息…", "Reply in live call…"),
-                    text: $liveInputText
-                )
-                .font(.system(size: 13.5))
-                .foregroundStyle(textPrimary)
-                .tint(accentColor)
-                .padding(.horizontal, 13)
-                .frame(height: 36)
-                .background(inputBg)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(strokeColor, lineWidth: 0.8))
-                .onSubmit { sendCurrentTextTurn() }
-
-                Button {
-                    guard !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    RokBotHaptics.tick()
-                    sendCurrentTextTurn()
-                } label: {
-                    let hasReplyText = !liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(hasReplyText ? onAccentColor : textPrimary.opacity(0.4))
-                        .frame(width: 36, height: 36)
-                        .background(engine.isReadyForTurns && hasReplyText ? accentColor : strokeColor)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!engine.isReadyForTurns || liveInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel(L10n.t("发送消息", "Send in-call reply"))
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
         }
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(strokeColor, lineWidth: 0.8)
-        )
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [p.bgPaper, p.bgPaper.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 16)
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [p.bgPaper.opacity(0), p.bgPaper], startPoint: .top, endPoint: .bottom)
+                .frame(height: 16)
+                .allowsHitTesting(false)
+        }
     }
 
     private func modalVoiceOptionsCard(palette p: RokBotPalette, compactForLightPill: Bool = false) -> some View {
@@ -1103,6 +1220,7 @@ struct VoiceCallView: View {
                                     RokBotHaptics.tick()
                                     selectedLanguage = langItem.id
                                     UserDefaults.standard.set(langItem.id, forKey: "rokbot.voiceLang.\(agentId)")
+                                    engine.updateLanguage(langItem.id)
                                 } label: {
                                     Text(L10n.t(langItem.zh, langItem.en))
                                         .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
@@ -1226,7 +1344,7 @@ struct VoiceCallView: View {
         if let err = engine.errorMessage, !err.isEmpty, callPhase == .failed { return err }
         switch callPhase {
         case .connecting:
-            return agent?.name ?? agentId
+            return L10n.t("连接中", "Connecting")
         case .reconnecting:
             return L10n.t("正在恢复语音…", "Restoring audio…")
         case .ending:
@@ -1346,43 +1464,65 @@ private func voiceCallPhaseHeading(phase: VoiceCallPhase, durationSeconds: Int) 
     }
 }
 
+private struct VoiceRmsWaveformView: View {
+    let samples: [Float]
+    let phase: VoiceCallPhase
+    let activity: VoiceCallActivity
+    let isMuted: Bool
+    let accentColor: Color
+    let palette: RokBotPalette
+
+    var body: some View {
+        let fill: Color = {
+            if phase == .failed { return palette.danger }
+            if phase == .reconnecting { return Color.orange }
+            if isMuted && activity != .agentSpeaking { return palette.textMuted.opacity(0.45) }
+            switch activity {
+            case .agentSpeaking: return accentColor
+            case .callerSpeaking: return palette.success
+            default: return accentColor.opacity(0.60)
+            }
+        }()
+        HStack(alignment: .center, spacing: 3) {
+            ForEach(0..<18, id: \.self) { idx in
+                let raw = samples.indices.contains(idx) ? samples[idx] : 0
+                let active = phase == .live && !(isMuted && activity != .agentSpeaking)
+                let h: CGFloat = active ? CGFloat(4.0 + 22.0 * min(1.0, max(0.0, Double(raw)))) : 4.0
+                Capsule()
+                    .fill(fill.opacity(active && raw > 0.02 ? 0.95 : 0.35))
+                    .frame(width: 3.5, height: h)
+            }
+        }
+        .frame(width: 122, height: 28)
+        .animation(.linear(duration: 0.06), value: samples)
+    }
+}
+
 private struct VoiceCallFluidOrbRingsLayer: View {
     let engine: VoiceCallEngine
     let phase: VoiceCallPhase
     let activity: VoiceCallActivity
     let ringColor: Color
+    var compact: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        let level = max(engine.inputLevel, engine.outputLevel)
-        let energy = CGFloat(min(1.0, max(0.0, level)))
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || phase == .ending || phase == .failed)) { timeline in
+        let baseD: CGFloat = compact ? 72 : 96
+        let maxD: CGFloat = compact ? 128 : 164
+        let duration: Double = (activity == .agentSpeaking || activity == .callerSpeaking) ? 1.3 : 2.6
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active || phase == .ending || phase == .failed)) { timeline in
             let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
-            let pulseRate = activity == .agentSpeaking ? 2.8 : (activity == .callerSpeaking ? 2.4 : 1.3)
-            let wave1 = (sin(t * pulseRate) + 1.0) * 0.5
-            let wave2 = (sin(t * pulseRate - 1.1) + 1.0) * 0.5
-            let wave3 = (sin(t * pulseRate - 2.2) + 1.0) * 0.5
-
             ZStack {
-                Circle()
-                    .stroke(ringColor.opacity(0.10 + 0.14 * wave3), lineWidth: 1.2)
-                    .frame(width: 214 + energy * 18, height: 214 + energy * 18)
-                    .scaleEffect(0.96 + 0.05 * wave3)
-
-                Circle()
-                    .stroke(ringColor.opacity(0.18 + 0.18 * wave2), lineWidth: 1.5)
-                    .frame(width: 176 + energy * 14, height: 176 + energy * 14)
-                    .scaleEffect(0.97 + 0.04 * wave2)
-
-                Circle()
-                    .fill(ringColor.opacity(0.10 + 0.10 * wave1))
-                    .overlay(
-                        Circle()
-                            .stroke(ringColor.opacity(0.38 + 0.25 * wave1), lineWidth: 1.8)
-                    )
-                    .frame(width: 142 + energy * 10, height: 142 + energy * 10)
-                    .scaleEffect(0.98 + 0.035 * wave1)
+                ForEach(0..<3, id: \.self) { idx in
+                    let p = CGFloat(((t / duration) + Double(idx) / 3.0).truncatingRemainder(dividingBy: 1.0))
+                    let d = baseD + (maxD - baseD) * p
+                    let lineW: CGFloat = idx == 0 ? 1.6 : (idx == 1 ? 1.35 : 1.1)
+                    Circle()
+                        .stroke(ringColor.opacity(Double(1.0 - p) * 0.42), lineWidth: lineW)
+                        .frame(width: d, height: d)
+                }
             }
         }
     }
@@ -1392,16 +1532,16 @@ private struct VoiceCallFluidOrbScaleHost<Content: View>: View {
     let engine: VoiceCallEngine
     let activity: VoiceCallActivity
     let ringColor: Color
+    var avatarSize: CGFloat = 96
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let energy = CGFloat(min(1.0, max(0.0, max(engine.inputLevel, engine.outputLevel))))
-        let orbScale: CGFloat = 1.0 + energy * 0.08 + (activity == .agentSpeaking ? 0.035 : 0.0)
+        let orbScale: CGFloat = 1.0 + energy * 0.06 + (activity == .agentSpeaking ? 0.025 : 0.0)
         content()
-            .frame(width: 116, height: 116)
+            .frame(width: avatarSize, height: avatarSize)
             .scaleEffect(orbScale)
-            .shadow(color: ringColor.opacity(0.42), radius: 22, y: 6)
-            .animation(.spring(response: 0.26, dampingFraction: 0.78), value: orbScale)
+            .animation(.easeOut(duration: 0.14), value: orbScale)
     }
 }
 
@@ -1415,6 +1555,7 @@ private struct VoiceCallFluidOrbStage: View {
     var livingState: BotLivingState = .idle
     let accentColor: Color
     let palette: RokBotPalette
+    var compact: Bool = false
 
     private var ringColor: Color {
         if phase == .failed { return palette.danger }
@@ -1429,23 +1570,24 @@ private struct VoiceCallFluidOrbStage: View {
 
     var body: some View {
         let color = ringColor
+        let avatarSize: CGFloat = compact ? 72 : 96
+        let stageSize: CGFloat = compact ? 128 : 164
         ZStack {
-            // Concentric acoustic rings isolated in a sibling layer so AgentAvatarView never re-renders inside TimelineView.
             VoiceCallFluidOrbRingsLayer(
                 engine: engine,
                 phase: phase,
                 activity: activity,
-                ringColor: color
+                ringColor: color,
+                compact: compact
             )
 
-            // Exact 116pt Fluid Bot Orb / Avatar
-            VoiceCallFluidOrbScaleHost(engine: engine, activity: activity, ringColor: color) {
+            VoiceCallFluidOrbScaleHost(engine: engine, activity: activity, ringColor: color, avatarSize: avatarSize) {
                 if let agent {
                     AgentAvatarView(
                         agent: agent,
                         members: session.home.memberAvatars(for: agent),
-                        size: 116,
-                        showRunningDot: false,
+                        size: avatarSize,
+                        showRunningDot: phase == .live,
                         globalStyle: session.globalAvatarStyle,
                         http: session.http,
                         livingState: livingState
@@ -1455,13 +1597,14 @@ private struct VoiceCallFluidOrbStage: View {
                         style: .orb,
                         seed: agentId,
                         name: agentId,
-                        size: 116,
-                        isActive: activity == .agentSpeaking || activity == .agentThinking
+                        size: avatarSize,
+                        isActive: activity == .agentSpeaking || activity == .agentThinking,
+                        livingState: livingState
                     )
                 }
             }
         }
-        .frame(width: 236, height: 236)
+        .frame(width: stageSize, height: stageSize)
     }
 }
 
@@ -1545,11 +1688,13 @@ private struct VoiceCallDottedWaveform: View {
         }
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         let level = max(engine.inputLevel, engine.outputLevel)
         let bins = engine.speakerWaveformBins
         let effectiveActivity: VoiceCallActivity = (activity == .quiet && !isMuted && engine.inputLevel > 0.20) ? .callerSpeaking : activity
-        TimelineView(.animation(minimumInterval: 0.09, paused: phase == .failed || phase == .ending)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.09, paused: scenePhase != .active || phase == .failed || phase == .ending)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let fill = dotColor(effectiveActivity: effectiveActivity)
 
@@ -1572,60 +1717,75 @@ struct HiddenCallButton: View {
     var compact: Bool = false
     var agent: AgentSummary? = nil
     var avatarStyle: BotAvatarStyle = .orb
+    var isMuted: Bool = false
+    var callState: VoiceCallState = .listening
+    var http: RokBotHTTPClient? = nil
     let onTap: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
-    @State private var pulsing = false
-
     private var formattedDuration: String {
+        if (callState == .idle || callState == .connecting) && durationSeconds <= 0 {
+            return "…"
+        }
         let m = max(0, durationSeconds) / 60
         let s = max(0, durationSeconds) % 60
         return String(format: "%02d:%02d", m, s)
     }
 
     var body: some View {
-        let green = Color(rokHex: "#16A34A")
+        let bg: Color = callState == .error
+            ? Color(rokHex: "#DC2626")
+            : Color(rokHex: "#16A34A")
+        let border: Color = callState == .error
+            ? Color(rokHex: "#F87171")
+            : Color(rokHex: "#4ADE80")
 
         Button {
             RokBotHaptics.tick()
             onTap()
         } label: {
-            HStack(spacing: compact ? 6 : 7) {
+            HStack(spacing: 5) {
                 if let agent {
-                    RokBotLivingAvatar(
-                        style: agent.explicitAvatarStyle ?? avatarStyle,
-                        seed: agent.id,
-                        name: agent.name,
-                        shape: agent.avatarShape ?? "blob",
-                        accentHex: agent.avatarColor,
-                        size: 20,
-                        isActive: true
-                    )
+                    if let http {
+                        AgentAvatarView(
+                            agent: agent,
+                            members: [],
+                            size: 20,
+                            showRunningDot: false,
+                            globalStyle: avatarStyle,
+                            http: http
+                        )
+                    } else {
+                        RokBotLivingAvatar(
+                            style: agent.explicitAvatarStyle ?? avatarStyle,
+                            seed: agent.id,
+                            name: agent.name,
+                            shape: agent.avatarShape ?? "blob",
+                            accentHex: agent.avatarColor,
+                            size: 20,
+                            isActive: true
+                        )
+                    }
                 }
 
-                Image(systemName: "phone.fill")
+                Image(systemName: isMuted ? "mic.slash.fill" : "phone.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
 
                 Text(formattedDuration)
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.white)
             }
-            .padding(.horizontal, compact ? 12 : 14)
-            .frame(height: compact ? 42 : 46)
-            .background(green)
+            .padding(.leading, agent != nil ? 7 : 11)
+            .padding(.trailing, 11)
+            .frame(height: 40)
+            .background(bg)
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(Color(rokHex: "#4ADE80").opacity(0.65), lineWidth: 1))
-            .shadow(color: green.opacity(0.32), radius: 8, y: 3)
+            .overlay(Capsule().stroke(border.opacity(0.65), lineWidth: 1))
+            .shadow(color: bg.opacity(0.32), radius: 8, y: 3)
         }
         .buttonStyle(RokBotTactileButtonStyle())
         .accessibilityLabel(L10n.t("返回语音通话 \(formattedDuration)", "Return to voice call \(formattedDuration)"))
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                pulsing = true
-            }
-        }
     }
 }
 
@@ -1807,12 +1967,11 @@ struct VoiceCallReceiptCard: View {
     let onOpenSheet: () -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.botTint) private var botTint
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
-        let durationLabel = formatVoiceCallDuration(receipt.durationMs)
+        let connected = receipt.durationMs > 0
+        let clockLabel = formatVoiceCallDurationClock(receipt.durationMs)
 
         HStack {
             Spacer(minLength: 0)
@@ -1822,35 +1981,45 @@ struct VoiceCallReceiptCard: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Text("\(L10n.t("语音通话", "Voice chat")) · \(durationLabel)")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .monospacedDigit()
+                        .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(p.textSecondary)
-                        .lineLimit(1)
+                    if connected {
+                        Text(L10n.t("语音通话", "Voice chat"))
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                        Text("· \(clockLabel)")
+                            .font(.system(size: 13.5, weight: .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(p.textMuted)
+                            .lineLimit(1)
+                    } else {
+                        Text(L10n.t("语音通话未接通", "Voice chat failed"))
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(p.bgCard)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(p.border, lineWidth: RokBotSize.border)
-                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: 320)
             }
-            .buttonStyle(VoiceCallReceiptPressStyle())
+            .buttonStyle(VoiceCallReceiptPressStyle(pressedBackground: p.bgSurface2.opacity(0.72)))
             Spacer(minLength: 0)
         }
     }
 }
 
 private struct VoiceCallReceiptPressStyle: ButtonStyle {
+    let pressedBackground: Color
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .opacity(configuration.isPressed ? 0.68 : 1.0)
-            .animation(RokBotMotion.tactile, value: configuration.isPressed)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(configuration.isPressed ? pressedBackground : Color.clear)
+            )
+            .opacity(configuration.isPressed ? 0.70 : 1.0)
     }
 }
 
@@ -1869,6 +2038,7 @@ private final class VoiceReplayController: NSObject, ObservableObject, AVAudioPl
     @Published var activeState: VoiceTurnReplayState = .idle
     @Published var errorTurnIdx: Int = -1
     @Published var playingFullCall: Bool = false
+    @Published var playbackSpeed: Double = 1.0
 
     private var requestSeq: Int = 0
     private var player: AVAudioPlayer?
@@ -1976,6 +2146,8 @@ private final class VoiceReplayController: NSObject, ObservableObject, AVAudioPl
                 let audioPlayer = try AVAudioPlayer(data: data)
                 guard self.requestSeq == seq else { return }
                 audioPlayer.delegate = self
+                audioPlayer.enableRate = true
+                audioPlayer.rate = Float(self.playbackSpeed)
                 audioPlayer.prepareToPlay()
                 self.player = audioPlayer
                 self.activeState = .playing
@@ -2076,32 +2248,80 @@ struct VoiceCallTranscriptSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.botTint) private var botTint
     @StateObject private var controller = VoiceReplayController()
+    @State private var fetchedRecord: VoiceCallRecord? = nil
+    @State private var isLoadingTurns = false
+
+    private var effectiveReceipt: VoiceCallReceipt {
+        guard let rec = fetchedRecord else { return receipt }
+        var copy = receipt
+        if !rec.turns.isEmpty { copy.turns = rec.turns }
+        if copy.durationMs <= 0 && rec.durationMs > 0 { copy.durationMs = rec.durationMs }
+        if copy.endedAtMs <= 0 && rec.endedAtMs > 0 { copy.endedAtMs = rec.endedAtMs }
+        if rec.startedAtMs > 0 { copy.startedAtMs = rec.startedAtMs }
+        if (copy.summary ?? "").isEmpty, let s = rec.summary, !s.isEmpty { copy.summary = s }
+        if (copy.ending ?? "").isEmpty, let e = rec.ending, !e.isEmpty { copy.ending = e }
+        return copy
+    }
+
+    private var dedupedTurns: [VoiceCallTurn] {
+        var out: [VoiceCallTurn] = []
+        for turn in effectiveReceipt.turns {
+            let trimmed = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if let prev = out.last,
+               prev.speaker.lowercased() == turn.speaker.lowercased(),
+               prev.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                continue
+            }
+            out.append(turn)
+        }
+        return out
+    }
+
+    private var cleanReceipt: VoiceCallReceipt {
+        var copy = effectiveReceipt
+        copy.turns = dedupedTurns
+        return copy
+    }
 
     private var metaLine: String {
-        var parts: [String] = [formatVoiceCallDuration(receipt.durationMs)]
-        if receipt.startedAtMs > 0 {
-            parts.append(RokBotDateFormatter.chatSeparator(receipt.startedAtMs))
+        let turns = dedupedTurns
+        let eff = effectiveReceipt
+        var parts: [String] = [formatVoiceCallDuration(eff.durationMs)]
+        if eff.startedAtMs > 0 {
+            parts.append(RokBotDateFormatter.chatSeparator(eff.startedAtMs))
         }
-        if !receipt.turns.isEmpty {
-            parts.append(L10n.t("\(receipt.turns.count) 条对话", "\(receipt.turns.count) turns"))
+        if !turns.isEmpty {
+            parts.append(L10n.t("\(turns.count) 条对话", "\(turns.count) turns"))
         }
         return parts.joined(separator: " · ")
+    }
+
+    private func cyclePlaybackSpeed() {
+        let speeds: [Double] = [1.0, 1.25, 1.5, 2.0]
+        if let idx = speeds.firstIndex(where: { abs($0 - controller.playbackSpeed) < 0.05 }) {
+            controller.playbackSpeed = speeds[(idx + 1) % speeds.count]
+        } else {
+            controller.playbackSpeed = 1.0
+        }
+    }
+
+    private var speedLabel: String {
+        let s = controller.playbackSpeed
+        if abs(s - 1.0) < 0.05 { return "1×" }
+        if abs(s - 1.25) < 0.05 { return "1.25×" }
+        if abs(s - 1.5) < 0.05 { return "1.5×" }
+        return "2×"
     }
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let accent = botTint.enabled ? botTint.strong : p.blueAccent
         let onAccent = botTint.enabled ? botTint.onSolid : Color.white
+        let turns = dedupedTurns
 
         VStack(alignment: .leading, spacing: 0) {
-            Capsule()
-                .fill(p.border)
-                .frame(width: 38, height: 4)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 10)
-                .padding(.bottom, 12)
-
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L10n.t("语音通话记录", "Voice call transcript"))
                         .font(.system(size: 18, weight: .bold))
@@ -2113,7 +2333,22 @@ struct VoiceCallTranscriptSheet: View {
 
                 Spacer(minLength: 4)
 
-                if !receipt.turns.isEmpty {
+                if !turns.isEmpty {
+                    Button {
+                        RokBotHaptics.tick()
+                        cyclePlaybackSpeed()
+                    } label: {
+                        Text(speedLabel)
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.textPrimary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(p.bgCard)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         RokBotHaptics.tick()
                         if controller.playingFullCall {
@@ -2123,7 +2358,7 @@ struct VoiceCallTranscriptSheet: View {
                                 idx: 0,
                                 sequential: true,
                                 agentId: agentId,
-                                receipt: receipt,
+                                receipt: cleanReceipt,
                                 session: session,
                                 voiceId: voiceId,
                                 speed: speed
@@ -2149,9 +2384,13 @@ struct VoiceCallTranscriptSheet: View {
                 }
             }
             .padding(.horizontal, 16)
+            .padding(.top, 20)
             .padding(.bottom, 12)
 
-            if let summary = receipt.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            if turns.isEmpty,
+               let summary = receipt.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !summary.isEmpty,
+               !summary.hasPrefix("Voice call (") {
                 Text(summary)
                     .font(.system(size: 13))
                     .foregroundStyle(p.textSecondary)
@@ -2167,19 +2406,27 @@ struct VoiceCallTranscriptSheet: View {
 
             Rectangle().fill(p.border).frame(height: RokBotSize.divider)
 
-            if receipt.turns.isEmpty {
-                VStack {
+            if turns.isEmpty {
+                VStack(spacing: 10) {
                     Spacer(minLength: 24)
-                    Text(L10n.t("本次通话未记录对话文本", "No transcript turns recorded for this call"))
-                        .font(.system(size: 14))
-                        .foregroundStyle(p.textMuted)
+                    if isLoadingTurns {
+                        ProgressView()
+                            .tint(p.textSecondary)
+                        Text(L10n.t("正在加载通话记录…", "Loading transcript…"))
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textMuted)
+                    } else {
+                        Text(L10n.t("本次通话未记录对话文本", "No transcript turns recorded for this call"))
+                            .font(.system(size: 14))
+                            .foregroundStyle(p.textMuted)
+                    }
                     Spacer(minLength: 24)
                 }
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(Array(receipt.turns.enumerated()), id: \.offset) { idx, turn in
+                        ForEach(Array(turns.enumerated()), id: \.offset) { idx, turn in
                             let replayState: VoiceTurnReplayState = {
                                 if controller.activeTurnIdx == idx { return controller.activeState }
                                 if controller.errorTurnIdx == idx { return .error }
@@ -2193,7 +2440,19 @@ struct VoiceCallTranscriptSheet: View {
                 }
             }
         }
-        .background(p.bgPaper.ignoresSafeArea())
+        .background(p.bgHeader.ignoresSafeArea())
+        .presentationDragIndicator(.visible)
+        .task(id: "\(agentId):\(receipt.callId)") {
+            guard receipt.turns.isEmpty,
+                  !receipt.callId.isEmpty,
+                  (receipt.turnCount ?? 1) > 0,
+                  fetchedRecord == nil else { return }
+            isLoadingTurns = true
+            defer { isLoadingTurns = false }
+            if let loaded = try? await session.http.getVoiceCall(agentId: agentId, callId: receipt.callId) {
+                fetchedRecord = loaded
+            }
+        }
         .onDisappear {
             controller.stop(resetFullCall: true)
         }
@@ -2221,7 +2480,7 @@ struct VoiceCallTranscriptSheet: View {
                         idx: idx,
                         sequential: false,
                         agentId: agentId,
-                        receipt: receipt,
+                        receipt: cleanReceipt,
                         session: session,
                         voiceId: voiceId,
                         speed: speed
@@ -2257,7 +2516,7 @@ struct VoiceCallTranscriptSheet: View {
                         idx: idx,
                         sequential: false,
                         agentId: agentId,
-                        receipt: receipt,
+                        receipt: cleanReceipt,
                         session: session,
                         voiceId: voiceId,
                         speed: speed
@@ -2317,6 +2576,18 @@ struct VoiceCallTranscriptSheet: View {
                 : (state == .error ? L10n.t("回放失败", "Replay error") : L10n.t("播放语音", "Play audio"))
         )
     }
+}
+
+func formatVoiceCallDurationClock(_ durationMs: Double) -> String {
+    guard durationMs > 0 else { return "00:00" }
+    let totalSec = max(1, Int(floor(durationMs / 1000.0)))
+    let hours = totalSec / 3600
+    let mins = (totalSec % 3600) / 60
+    let secs = totalSec % 60
+    if hours > 0 {
+        return String(format: "%d:%02d:%02d", hours, mins, secs)
+    }
+    return String(format: "%02d:%02d", mins, secs)
 }
 
 func formatVoiceCallDuration(_ durationMs: Double) -> String {

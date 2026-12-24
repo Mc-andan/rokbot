@@ -1,6 +1,6 @@
 {
   "name": "@rokbot/host-native",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Cleanroom unified RokBot Host server + Agent kernel (Node.js, TypeScript, SQLite)",
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
@@ -24,7 +24,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm --filter @rokbot/protocol build && tsc -p tsconfig.json && esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --external:ws --external:esbuild --outfile=dist/cli.standalone.mjs",
+    "build": "pnpm --filter @rokbot/protocol build && tsc -p tsconfig.json && node -e \"const fs=require('fs');fs.mkdirSync('dist/kernel/providers/cursor-bridge',{recursive:true});for(const f of ['index.mjs','native-session.mjs'])fs.copyFileSync('src/kernel/providers/cursor-bridge/'+f,'dist/kernel/providers/cursor-bridge/'+f)\" && esbuild src/cli.ts --bundle --platform=node --format=esm --external:better-sqlite3 --external:ws --external:esbuild --outfile=dist/cli.standalone.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "start": "node dist/cli.js --port 18990 --data ./.data"

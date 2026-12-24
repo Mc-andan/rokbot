@@ -37,6 +37,7 @@ struct WelcomeView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appeared: Bool = false
 
     var body: some View {
@@ -54,7 +55,7 @@ struct WelcomeView: View {
 
             // Layer 1: Multi-scale drifting RokBot mascot tiles framing outer edges
             GeometryReader { geo in
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || scenePhase != .active)) { timeline in
                     let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
                     let haloScale = reduceMotion ? 1.0 : (1.0 + 0.06 * sin(t * 1.5))
 

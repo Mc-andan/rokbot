@@ -22,14 +22,33 @@ const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 export const DELTA_MAGIC = Buffer.from('RBDELTA1', 'ascii');
 export const LEGACY_DELTA_MAGIC = Buffer.from('GBDELTA1', 'ascii');
+export const BUNDLE_MAGIC = Buffer.from('RBBUNDLE1', 'ascii');
 export const OP_EOF = 0x00;
 export const OP_COPY = 0x01;
 export const OP_INSERT = 0x02;
-const BLOCK_SIZE = 4096;
 const MIN_MATCH = 64;
 const MAX_OP_LEN = 0x7fffffff;
 const MAX_DELTA_RATIO = 0.92;
-const PK_HEADER = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const BUNDLE_DELTA_FILE_RATIO = 0.7;
+const CDC_MASK_SMALL = 0x7ff; // ~2 KB average chunk size (files <= 40 MB)
+const CDC_MASK_LARGE = 0xfff; // ~4 KB average chunk size (files > 40 MB)
+const CDC_LARGE_THRESHOLD = 40 * 1024 * 1024;
+const CDC_WARMUP_BYTES = 31;
+const CDC_MAX_CANDIDATES = 4;
+
+// Deterministic 256-entry 32-bit Gear hash table (SplitMix32 seeded).
+const GEAR_TABLE = (() => {
+  const table = new Uint32Array(256);
+  let seed = 0x243f6a88;
+  for (let i = 0; i < 256; i++) {
+    seed = (seed + 0x9e3779b9) >>> 0;
+    let z = seed;
+    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0;
+    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0;
+    table[i] = (z ^ (z >>> 16)) >>> 0;
+  }
+  return table;
+})();
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -69,43 +88,23 @@ function hashSlice32(buf, off, len) {
   return h >>> 0;
 }
 
-function indexZipEntries(buf) {
+function indexBaseGearCdc(buf, mask) {
   const map = new Map();
-  const limit = buf.length - 30;
-  let i = 0;
-  while (i < limit) {
-    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x03 && buf[i + 3] === 0x04) {
-      const nameLen = buf.readUInt16LE(i + 26);
-      const extraLen = buf.readUInt16LE(i + 28);
-      const compSize = buf.readUInt32LE(i + 18);
-      const fpLen = Math.min(64, 30 + nameLen, buf.length - i);
-      if (fpLen >= 30) {
-        const key = hashSlice32(buf, i, fpLen);
-        let arr = map.get(key);
-        if (!arr) {
-          arr = [];
-          map.set(key, arr);
-        }
-        if (arr.length < 4) arr.push(i);
+  const limit = buf.length - MIN_MATCH;
+  if (limit < 0) return map;
+  let fp = 0;
+  for (let i = 0; i <= limit; i++) {
+    fp = ((fp << 1) + GEAR_TABLE[buf[i]]) >>> 0;
+    if ((fp & mask) === 0) {
+      const key = hashSlice32(buf, i, MIN_MATCH);
+      let arr = map.get(key);
+      if (!arr) {
+        arr = [];
+        map.set(key, arr);
       }
-      const next = i + 30 + nameLen + extraLen + compSize;
-      if (next > i && next <= buf.length) {
-        i = next;
-        continue;
+      if (arr.length < CDC_MAX_CANDIDATES) {
+        arr.push(i);
       }
-    }
-    i++;
-  }
-  return map;
-}
-
-function indexBlocks(buf) {
-  const map = new Map();
-  const limit = buf.length - BLOCK_SIZE;
-  for (let off = 0; off <= limit; off += BLOCK_SIZE) {
-    const key = hashSlice32(buf, off, 64);
-    if (!map.has(key)) {
-      map.set(key, off);
     }
   }
   return map;
@@ -136,14 +135,32 @@ function matchLength(baseBuf, baseOff, targetBuf, targetOff) {
   return matched;
 }
 
-/** Generates a GZIP-compressed RBDELTA1 binary delta from baseBuf -> targetBuf. */
-export function generateDelta(baseBuf, targetBuf) {
+function warmGearFp(buf, pos) {
+  let fp = 0;
+  const start = Math.max(0, pos - CDC_WARMUP_BYTES);
+  for (let k = start; k < pos; k++) {
+    fp = ((fp << 1) + GEAR_TABLE[buf[k]]) >>> 0;
+  }
+  return fp;
+}
+
+/**
+ * Generates an uncompressed RBDELTA1 binary delta from baseBuf -> targetBuf
+ * using deterministic Gear-hash Content-Defined Chunking (~2KB-4KB avg chunk).
+ */
+export function generateDeltaRaw(baseBuf, targetBuf, opts = {}) {
   if (!Buffer.isBuffer(baseBuf) || !Buffer.isBuffer(targetBuf)) {
     throw new TypeError('baseBuf and targetBuf must be Buffers');
   }
 
-  const zipIndex = indexZipEntries(baseBuf);
-  const blockIndex = indexBlocks(baseBuf);
+  const mask =
+    typeof opts.cdcMask === 'number'
+      ? opts.cdcMask
+      : Math.max(baseBuf.length, targetBuf.length) > CDC_LARGE_THRESHOLD
+        ? CDC_MASK_LARGE
+        : CDC_MASK_SMALL;
+
+  const cdcIndex = indexBaseGearCdc(baseBuf, mask);
 
   const ops = [];
   let pendingInsertStart = -1;
@@ -169,12 +186,15 @@ export function generateDelta(baseBuf, targetBuf) {
 
   let tPos = 0;
   let expectedBasePos = 0;
+  let fp = 0;
   const tLen = targetBuf.length;
 
   while (tPos < tLen) {
     let bestBaseOff = -1;
-    let bestLen = 0;
+    let bestBack = 0;
+    let bestFwd = 0;
 
+    // Fast path: continue sequentially from previous match end
     if (expectedBasePos >= 0 && expectedBasePos + MIN_MATCH <= baseBuf.length && tPos + MIN_MATCH <= tLen) {
       if (
         baseBuf[expectedBasePos] === targetBuf[tPos] &&
@@ -184,62 +204,57 @@ export function generateDelta(baseBuf, targetBuf) {
         const m = matchLength(baseBuf, expectedBasePos, targetBuf, tPos);
         if (m >= MIN_MATCH) {
           bestBaseOff = expectedBasePos;
-          bestLen = m;
+          bestBack = 0;
+          bestFwd = m;
         }
       }
     }
 
-    if (
-      bestLen < MIN_MATCH &&
-      tPos + 30 <= tLen &&
-      targetBuf[tPos] === 0x50 &&
-      targetBuf[tPos + 1] === 0x4b &&
-      targetBuf[tPos + 2] === 0x03 &&
-      targetBuf[tPos + 3] === 0x04
-    ) {
-      const nameLen = targetBuf.readUInt16LE(tPos + 26);
-      const fpLen = Math.min(64, 30 + nameLen, tLen - tPos);
-      if (fpLen >= 30) {
-        const candidates = zipIndex.get(hashSlice32(targetBuf, tPos, fpLen));
+    if (bestFwd < MIN_MATCH) {
+      fp = ((fp << 1) + GEAR_TABLE[targetBuf[tPos]]) >>> 0;
+      if ((fp & mask) === 0 && tPos + MIN_MATCH <= tLen) {
+        const candidates = cdcIndex.get(hashSlice32(targetBuf, tPos, MIN_MATCH));
         if (candidates) {
+          const pendingStart = pendingInsertStart >= 0 ? pendingInsertStart : tPos;
           for (const candOff of candidates) {
-            const m = matchLength(baseBuf, candOff, targetBuf, tPos);
-            if (m > bestLen && m >= MIN_MATCH) {
-              bestLen = m;
+            if (
+              baseBuf[candOff] !== targetBuf[tPos] ||
+              baseBuf[candOff + MIN_MATCH - 1] !== targetBuf[tPos + MIN_MATCH - 1]
+            ) {
+              continue;
+            }
+            const fwd = matchLength(baseBuf, candOff, targetBuf, tPos);
+            if (fwd < MIN_MATCH) continue;
+            let back = 0;
+            const maxBack = Math.min(candOff, tPos - pendingStart);
+            while (back < maxBack && baseBuf[candOff - 1 - back] === targetBuf[tPos - 1 - back]) {
+              back++;
+            }
+            if (back + fwd > bestBack + bestFwd) {
               bestBaseOff = candOff;
+              bestBack = back;
+              bestFwd = fwd;
             }
           }
         }
       }
     }
 
-    if (bestLen < MIN_MATCH && tPos + 64 <= tLen && (tPos & 63) === 0) {
-      const candOff = blockIndex.get(hashSlice32(targetBuf, tPos, 64));
-      if (candOff !== undefined) {
-        const m = matchLength(baseBuf, candOff, targetBuf, tPos);
-        if (m >= MIN_MATCH) {
-          bestBaseOff = candOff;
-          bestLen = m;
+    if (bestFwd >= MIN_MATCH) {
+      if (bestBack > 0 && pendingInsertStart >= 0) {
+        pendingInsertEnd = tPos - bestBack;
+        if (pendingInsertEnd <= pendingInsertStart) {
+          pendingInsertStart = -1;
+          pendingInsertEnd = -1;
         }
       }
-    }
-
-    if (bestLen >= MIN_MATCH) {
-      pushCopy(bestBaseOff, bestLen);
-      tPos += bestLen;
-      expectedBasePos = bestBaseOff + bestLen;
+      pushCopy(bestBaseOff - bestBack, bestBack + bestFwd);
+      tPos += bestFwd;
+      expectedBasePos = bestBaseOff + bestFwd;
+      fp = warmGearFp(targetBuf, tPos);
     } else {
       if (pendingInsertStart < 0) pendingInsertStart = tPos;
-      const nextAlign = Math.min(tLen, (tPos & ~63) + 64);
-      let step = Math.max(1, nextAlign - tPos);
-      const searchEnd = Math.min(tLen, tPos + step + 4);
-      if (searchEnd > tPos + 1) {
-        const pkIdx = targetBuf.subarray(tPos + 1, searchEnd).indexOf(PK_HEADER);
-        if (pkIdx >= 0 && pkIdx + 1 < step) {
-          step = pkIdx + 1;
-        }
-      }
-      tPos += step;
+      tPos += 1;
       pendingInsertEnd = tPos;
     }
   }
@@ -279,16 +294,19 @@ export function generateDelta(baseBuf, targetBuf) {
     }
   }
   raw[p++] = OP_EOF;
-
-  return zlib.gzipSync(raw, { level: 6 });
+  return raw;
 }
 
-/** Applies a GZIP-compressed RBDELTA1 (or legacy GBDELTA1) patch onto baseBuf. */
-export function applyDelta(baseBuf, deltaGzipBuf) {
-  if (!Buffer.isBuffer(baseBuf) || !Buffer.isBuffer(deltaGzipBuf)) {
-    throw new TypeError('baseBuf and deltaGzipBuf must be Buffers');
+/** Generates a GZIP-compressed RBDELTA1 binary delta from baseBuf -> targetBuf. */
+export function generateDelta(baseBuf, targetBuf, opts = {}) {
+  return zlib.gzipSync(generateDeltaRaw(baseBuf, targetBuf, opts), { level: 6 });
+}
+
+/** Applies an uncompressed RBDELTA1 (or legacy GBDELTA1) patch onto baseBuf. */
+export function applyDeltaRaw(baseBuf, raw) {
+  if (!Buffer.isBuffer(baseBuf) || !Buffer.isBuffer(raw)) {
+    throw new TypeError('baseBuf and raw must be Buffers');
   }
-  const raw = zlib.gunzipSync(deltaGzipBuf);
   if (raw.length < 45) throw new Error('Delta stream truncated');
 
   const magic = raw.subarray(0, 8);
@@ -350,6 +368,255 @@ export function applyDelta(baseBuf, deltaGzipBuf) {
     throw new Error(`Reconstructed size mismatch: expected ${targetSize}, got ${outPos}`);
   }
   return out;
+}
+
+/** Applies a GZIP-compressed RBDELTA1 (or legacy GBDELTA1) patch onto baseBuf. */
+export function applyDelta(baseBuf, deltaGzipBuf) {
+  if (!Buffer.isBuffer(baseBuf) || !Buffer.isBuffer(deltaGzipBuf)) {
+    throw new TypeError('baseBuf and deltaGzipBuf must be Buffers');
+  }
+  return applyDeltaRaw(baseBuf, zlib.gunzipSync(deltaGzipBuf));
+}
+
+function extractVersionFromFileName(fileName) {
+  const m = /v(\d+\.\d+\.\d+)/i.exec(path.basename(String(fileName || '')));
+  return m ? m[1] : '';
+}
+
+function compareSemverDesc(a, b) {
+  const parse = (v) =>
+    String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Computes sha256(Contents/_CodeSignature/CodeResources + "\0" + Contents/Info.plist). */
+export function computeBundleFingerprint(appDir) {
+  const codeResourcesPath = path.join(appDir, 'Contents', '_CodeSignature', 'CodeResources');
+  const infoPlistPath = path.join(appDir, 'Contents', 'Info.plist');
+  const codeResBuf = fs.readFileSync(codeResourcesPath);
+  const infoPlistBuf = fs.readFileSync(infoPlistPath);
+  return crypto
+    .createHash('sha256')
+    .update(codeResBuf)
+    .update(Buffer.from([0x00]))
+    .update(infoPlistBuf)
+    .digest('hex');
+}
+
+function removeAppleDoubleRecursive(dirPath) {
+  if (!fs.existsSync(dirPath)) return;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.name === '__MACOSX' || entry.name.startsWith('._')) {
+      fs.rmSync(full, { recursive: true, force: true });
+    } else if (entry.isDirectory()) {
+      removeAppleDoubleRecursive(full);
+    }
+  }
+}
+
+/** Extracts a macOS signed .zip cleanly skipping __MACOSX/ and ._* AppleDouble entries. */
+export function extractMacAppClean(zipPath, destDir) {
+  fs.rmSync(destDir, { recursive: true, force: true });
+  fs.mkdirSync(destDir, { recursive: true });
+  execFileSync(
+    'unzip',
+    ['-q', '-o', path.resolve(zipPath), '-d', destDir, '-x', '__MACOSX/*', '*/._*', '._*'],
+    { stdio: 'pipe', maxBuffer: 32 * 1024 * 1024 },
+  );
+  removeAppleDoubleRecursive(destDir);
+  const entries = fs.readdirSync(destDir, { withFileTypes: true });
+  const appEntry = entries.find((e) => e.isDirectory() && e.name.endsWith('.app'));
+  if (!appEntry) {
+    throw new Error(`Could not locate .app bundle after extracting ${zipPath}`);
+  }
+  return path.join(destDir, appEntry.name);
+}
+
+function walkBundleTree(rootDir) {
+  const entries = new Map();
+  const walk = (absDir, relDir) => {
+    const names = fs.readdirSync(absDir).sort();
+    for (const name of names) {
+      if (name === '__MACOSX' || name.startsWith('._')) continue;
+      const absPath = path.join(absDir, name);
+      const relPath = relDir ? `${relDir}/${name}` : name;
+      const st = fs.lstatSync(absPath);
+      if (st.isSymbolicLink()) {
+        entries.set(relPath, { kind: 'symlink', relPath, absPath, target: fs.readlinkSync(absPath) });
+      } else if (st.isDirectory()) {
+        entries.set(relPath, { kind: 'dir', relPath, absPath, mode: st.mode & 0o7777 });
+        walk(absPath, relPath);
+      } else if (st.isFile()) {
+        entries.set(relPath, { kind: 'file', relPath, absPath, mode: st.mode & 0o7777, size: st.size });
+      }
+    }
+  };
+  walk(rootDir, '');
+  return entries;
+}
+
+/**
+ * Diffs two extracted macOS `.app` bundles into an `RBBUNDLE1` gzipped patch file.
+ * Format: magic `"RBBUNDLE1"` (9B) + uint32BE headerLen (4B) + JSON manifest + concatenated payload blobs.
+ */
+export function createRbBundlePatch({
+  baseAppDir,
+  targetAppDir,
+  fromVersion = '',
+  toVersion = '',
+  outPath = '',
+  deltaRatioThreshold = BUNDLE_DELTA_FILE_RATIO,
+}) {
+  const baseFingerprint = computeBundleFingerprint(baseAppDir);
+  const targetFingerprint = computeBundleFingerprint(targetAppDir);
+  const baseTree = walkBundleTree(baseAppDir);
+  const targetTree = walkBundleTree(targetAppDir);
+
+  const ops = [];
+  const payloadChunks = [];
+  let payloadOffset = 0;
+
+  const stats = { deleted: 0, symlinks: 0, deltas: 0, replaced: 0, unchanged: 0, deltaBytes: 0, replaceBytes: 0 };
+
+  // 1) Emit deletes for removed entries (files/symlinks first, dirs deepest-first)
+  const fileDeletes = [];
+  const dirDeletes = [];
+  for (const [relPath, baseEntry] of baseTree) {
+    const targetEntry = targetTree.get(relPath);
+    if (!targetEntry || targetEntry.kind !== baseEntry.kind) {
+      if (baseEntry.kind === 'dir') {
+        dirDeletes.push(relPath);
+      } else {
+        fileDeletes.push(relPath);
+      }
+    }
+  }
+  fileDeletes.sort();
+  dirDeletes.sort((a, b) => b.split('/').length - a.split('/').length || b.localeCompare(a));
+  for (const relPath of fileDeletes) {
+    ops.push({ op: 'delete', path: relPath });
+    stats.deleted++;
+  }
+  for (const relPath of dirDeletes) {
+    ops.push({ op: 'delete', path: relPath });
+    stats.deleted++;
+  }
+
+  // 2) Emit symlink / delta / replace ops for new or modified target entries
+  const targetPaths = Array.from(targetTree.keys()).sort();
+  for (const relPath of targetPaths) {
+    const targetEntry = targetTree.get(relPath);
+    if (targetEntry.kind === 'dir') continue;
+    const baseEntry = baseTree.get(relPath);
+
+    if (targetEntry.kind === 'symlink') {
+      if (!baseEntry || baseEntry.kind !== 'symlink' || baseEntry.target !== targetEntry.target) {
+        ops.push({ op: 'symlink', path: relPath, target: targetEntry.target });
+        stats.symlinks++;
+      } else {
+        stats.unchanged++;
+      }
+      continue;
+    }
+
+    // Regular file
+    const targetBuf = fs.readFileSync(targetEntry.absPath);
+    if (baseEntry && baseEntry.kind === 'file') {
+      const baseBuf = fs.readFileSync(baseEntry.absPath);
+      if (baseBuf.length === targetBuf.length && baseBuf.equals(targetBuf) && baseEntry.mode === targetEntry.mode) {
+        stats.unchanged++;
+        continue;
+      }
+      const targetSha = sha256Hex(targetBuf);
+      const baseSha = sha256Hex(baseBuf);
+      if (baseBuf.length !== targetBuf.length || !baseBuf.equals(targetBuf)) {
+        if (targetBuf.length >= 128) {
+          const rawDelta = generateDeltaRaw(baseBuf, targetBuf);
+          if (rawDelta.length < targetBuf.length * deltaRatioThreshold) {
+            ops.push({
+              op: 'delta',
+              path: relPath,
+              mode: targetEntry.mode,
+              offset: payloadOffset,
+              length: rawDelta.length,
+              baseSha256: baseSha,
+              sha256: targetSha,
+            });
+            payloadChunks.push(rawDelta);
+            payloadOffset += rawDelta.length;
+            stats.deltas++;
+            stats.deltaBytes += rawDelta.length;
+            continue;
+          }
+        }
+      }
+      ops.push({
+        op: 'replace',
+        path: relPath,
+        mode: targetEntry.mode,
+        offset: payloadOffset,
+        length: targetBuf.length,
+        sha256: targetSha,
+      });
+      payloadChunks.push(targetBuf);
+      payloadOffset += targetBuf.length;
+      stats.replaced++;
+      stats.replaceBytes += targetBuf.length;
+    } else {
+      const targetSha = sha256Hex(targetBuf);
+      ops.push({
+        op: 'replace',
+        path: relPath,
+        mode: targetEntry.mode,
+        offset: payloadOffset,
+        length: targetBuf.length,
+        sha256: targetSha,
+      });
+      payloadChunks.push(targetBuf);
+      payloadOffset += targetBuf.length;
+      stats.replaced++;
+      stats.replaceBytes += targetBuf.length;
+    }
+  }
+
+  const manifest = {
+    format: 'RBBUNDLE1',
+    ...(fromVersion ? { fromVersion } : {}),
+    ...(toVersion ? { toVersion } : {}),
+    baseFingerprint,
+    targetFingerprint,
+    ops,
+  };
+  const headerBuf = Buffer.from(JSON.stringify(manifest), 'utf8');
+  const lenBuf = Buffer.allocUnsafe(4);
+  lenBuf.writeUInt32BE(headerBuf.length, 0);
+  const rawBundle = Buffer.concat([BUNDLE_MAGIC, lenBuf, headerBuf, ...payloadChunks]);
+  const gzBuf = zlib.gzipSync(rawBundle, { level: 6 });
+
+  if (outPath) {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, gzBuf);
+  }
+  return {
+    gzBuf,
+    manifest,
+    rawSize: rawBundle.length,
+    gzSize: gzBuf.length,
+    sha256: sha256Hex(gzBuf),
+    stats,
+  };
 }
 
 function findBuildToolsDir() {
@@ -1933,6 +2200,8 @@ async function main() {
       queuePut('latest/RokBot-mac-arm64-latest.dmg', path.resolve(args.macDmg), 'application/x-apple-diskimage', 'public, max-age=300', dmgDisposition);
     }
 
+    const bundleDeltas = [];
+
     if (args.macZip) {
       const zipBuf = fs.readFileSync(args.macZip);
       zipSha256 = sha256Hex(zipBuf);
@@ -1954,28 +2223,99 @@ async function main() {
       }
       macBaselinePaths.delete(path.resolve(args.macZip));
       const seenMacSha = new Set([zipSha256]);
+      const macBaselineCandidates = [];
       for (const basePath of macBaselinePaths) {
         if (!fs.existsSync(basePath)) continue;
         const baseSha = sha256File(basePath);
         if (seenMacSha.has(baseSha)) continue;
         seenMacSha.add(baseSha);
-        const shortSha = baseSha.slice(0, 10);
-        const fileName = `from-mac-${shortSha}.rbdelta`;
-        const deltaKey = `${versionPrefix}/deltas/${fileName}`;
-        const res = generateAndVerifyDelta({
-          basePath,
-          targetBuf: zipBuf,
-          targetSha: zipSha256,
-          targetSize: zipSize,
-          outDir: deltaDir,
-          fileName,
-          deltaKey,
-          domain: args.domain,
-          metaExtra: { fromFile: path.basename(basePath) },
-        });
-        if (res) {
-          deltas.push(res.entry);
-          queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+        const fromVersion = extractVersionFromFileName(basePath);
+        if (fromVersion && compareSemverDesc(fromVersion, macVersion) <= 0) continue;
+        macBaselineCandidates.push({ basePath, baseSha, fromVersion });
+      }
+      macBaselineCandidates.sort((a, b) => compareSemverDesc(a.fromVersion, b.fromVersion) || b.basePath.localeCompare(a.basePath));
+      const selectedMacBaselines = macBaselineCandidates.slice(0, args.maxBaselines);
+
+      // Extract target macOS .app once cleanly (skipping __MACOSX/ and ._* AppleDouble) for RBBUNDLE1 patches
+      let targetAppDir = '';
+      const bundleTmpRoot = selectedMacBaselines.length > 0
+        ? fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-bundle-diff-'))
+        : '';
+      if (bundleTmpRoot) {
+        try {
+          targetAppDir = extractMacAppClean(args.macZip, path.join(bundleTmpRoot, 'target'));
+        } catch (err) {
+          console.warn(`  [bundle-delta disabled] failed extracting target zip: ${err?.message ?? err}`);
+        }
+      }
+
+      try {
+        for (const { basePath, baseSha, fromVersion } of selectedMacBaselines) {
+          const shortSha = baseSha.slice(0, 10);
+          const fileName = `from-mac-${shortSha}.rbdelta`;
+          const deltaKey = `${versionPrefix}/deltas/${fileName}`;
+          const res = generateAndVerifyDelta({
+            basePath,
+            targetBuf: zipBuf,
+            targetSha: zipSha256,
+            targetSize: zipSize,
+            outDir: deltaDir,
+            fileName,
+            deltaKey,
+            domain: args.domain,
+            metaExtra: { fromFile: path.basename(basePath), ...(fromVersion ? { fromVersion } : {}) },
+          });
+          if (res) {
+            deltas.push(res.entry);
+            queuePut(res.upload.key, res.upload.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable');
+          }
+
+          if (targetAppDir) {
+            const baseExtractDir = path.join(bundleTmpRoot, `base-${shortSha}`);
+            try {
+              const t0 = Date.now();
+              const baseAppDir = extractMacAppClean(basePath, baseExtractDir);
+              const bundleFileName = `from-bundle-${fromVersion ? `v${fromVersion}-` : ''}${shortSha}.rbbundle.gz`;
+              const bundleKey = `${versionPrefix}/deltas/${bundleFileName}`;
+              const bundleOutPath = path.join(deltaDir, bundleFileName);
+              const patch = createRbBundlePatch({
+                baseAppDir,
+                targetAppDir,
+                fromVersion,
+                toVersion: macVersion,
+                outPath: bundleOutPath,
+              });
+              const ratio = patch.gzSize / zipSize;
+              if (ratio < MAX_DELTA_RATIO) {
+                console.log(
+                  `  [bundle-delta ok] ${path.basename(basePath)}: ${formatBytes(patch.gzSize)} (raw ${formatBytes(patch.rawSize)}, saved ${((1 - ratio) * 100).toFixed(1)}%, ${patch.stats.deltas} delta/${patch.stats.replaced} replace/${patch.stats.deleted} del, ${Date.now() - t0}ms)`,
+                );
+                bundleDeltas.push({
+                  format: 'RBBUNDLE1',
+                  ...(fromVersion ? { fromVersion } : {}),
+                  baseFingerprint: patch.manifest.baseFingerprint,
+                  targetFingerprint: patch.manifest.targetFingerprint,
+                  url: `${args.domain}/${bundleKey}`,
+                  sha256: patch.sha256,
+                  size: patch.gzSize,
+                });
+                queuePut(bundleKey, bundleOutPath, 'application/gzip', 'public, max-age=31536000, immutable');
+              } else {
+                fs.rmSync(bundleOutPath, { force: true });
+                console.log(
+                  `  [bundle-delta skipped] ${path.basename(basePath)}: ${formatBytes(patch.gzSize)} (${(ratio * 100).toFixed(1)}%)`,
+                );
+              }
+            } catch (bundleErr) {
+              console.warn(`  [bundle-delta skip] ${path.basename(basePath)}: ${bundleErr?.message ?? bundleErr}`);
+            } finally {
+              fs.rmSync(baseExtractDir, { recursive: true, force: true });
+            }
+          }
+        }
+      } finally {
+        if (bundleTmpRoot) {
+          fs.rmSync(bundleTmpRoot, { recursive: true, force: true });
         }
       }
     }
@@ -2004,6 +2344,7 @@ async function main() {
       publishedAt,
       track: args.channel,
       deltas,
+      bundleDeltas,
     };
   } else {
     macManifest = await fetchExistingManifest(`${args.domain}/mac.json`);
@@ -2206,13 +2547,28 @@ async function main() {
       queuePut(latestZipKey, args.winZip, 'application/zip', 'public, max-age=300', zipDisposition);
 
       const winBaselinePaths = new Set(args.winBaselines.map((p) => path.resolve(p)));
+      if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+        for (const entry of fs.readdirSync(args.baselineDir)) {
+          if (/^RokBot-win-x64.*\.zip$/i.test(entry)) {
+            winBaselinePaths.add(path.resolve(args.baselineDir, entry));
+          }
+        }
+      }
       winBaselinePaths.delete(path.resolve(args.winZip));
       const seenWinSha = new Set([zipSha256]);
+      const winBaselineCandidates = [];
       for (const basePath of winBaselinePaths) {
         if (!fs.existsSync(basePath)) continue;
         const baseSha = sha256File(basePath);
         if (seenWinSha.has(baseSha)) continue;
         seenWinSha.add(baseSha);
+        const fromVersion = extractVersionFromFileName(basePath);
+        if (fromVersion && compareSemverDesc(fromVersion, winVersion) <= 0) continue;
+        winBaselineCandidates.push({ basePath, baseSha, fromVersion });
+      }
+      winBaselineCandidates.sort((a, b) => compareSemverDesc(a.fromVersion, b.fromVersion) || b.basePath.localeCompare(a.basePath));
+      const selectedWinBaselines = winBaselineCandidates.slice(0, args.maxBaselines);
+      for (const { basePath, baseSha, fromVersion } of selectedWinBaselines) {
         const shortSha = baseSha.slice(0, 10);
         const fileName = `from-win-${shortSha}.rbdelta`;
         const deltaKey = `${versionPrefix}/deltas/${fileName}`;
@@ -2225,7 +2581,7 @@ async function main() {
           fileName,
           deltaKey,
           domain: args.domain,
-          metaExtra: { fromFile: path.basename(basePath) },
+          metaExtra: { fromFile: path.basename(basePath), ...(fromVersion ? { fromVersion } : {}) },
         });
         if (res) {
           deltas.push(res.entry);
@@ -2258,9 +2614,25 @@ async function main() {
 
         const asarDeltas = [];
         const asarBaselinePaths = new Set(args.winBaselines.map((p) => path.resolve(p)));
+        if (args.baselineDir && fs.existsSync(args.baselineDir)) {
+          for (const entry of fs.readdirSync(args.baselineDir)) {
+            if (/^RokBot-win-x64.*\.zip$/i.test(entry)) {
+              asarBaselinePaths.add(path.resolve(args.baselineDir, entry));
+            }
+          }
+        }
         asarBaselinePaths.delete(path.resolve(args.winZip));
-        const seenAsarSha = new Set([asarSha256]);
+        const asarCandidates = [];
         for (const baseZip of asarBaselinePaths) {
+          if (!fs.existsSync(baseZip)) continue;
+          const fromVersion = extractVersionFromFileName(baseZip);
+          if (fromVersion && compareSemverDesc(fromVersion, winVersion) <= 0) continue;
+          asarCandidates.push({ baseZip, fromVersion });
+        }
+        asarCandidates.sort((a, b) => compareSemverDesc(a.fromVersion, b.fromVersion) || b.baseZip.localeCompare(a.baseZip));
+        const selectedAsarBaselines = asarCandidates.slice(0, args.maxBaselines);
+        const seenAsarSha = new Set([asarSha256]);
+        for (const { baseZip } of selectedAsarBaselines) {
           if (!fs.existsSync(baseZip)) continue;
           try {
             const baseAsarBuf = execFileSync('unzip', ['-p', baseZip, 'resources/app.asar'], {

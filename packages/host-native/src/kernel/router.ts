@@ -24,7 +24,9 @@ import {
   mergeBuiltinMediaModels,
   parseCodexModelsPayload,
 } from './model-catalog.js';
+import type { MagpiePluginHost } from './magpie-plugin-host.js';
 import type { ModelOAuthManager } from './oauth-providers.js';
+import { createCursorChatFetch, fetchCursorModels } from './providers/cursor-adapter.js';
 import { DemoLlmProvider } from './providers/demo.js';
 import { createProvider } from './providers/index.js';
 import { joinUrl } from './providers/sse-lines.js';
@@ -66,16 +68,27 @@ export class ModelRouter {
   private readonly providerCooldownUntil = new Map<string, number>();
   private readonly pinnedCandidate = new Map<string, { profileId: string; primaryProfileId: string; expiresAtMs: number }>();
   private oauthManager?: ModelOAuthManager;
+  private magpiePlugins?: MagpiePluginHost;
 
   constructor(
     private readonly db: HostDatabase,
-    private readonly opts: { forceDemo?: boolean; fetchImpl?: FetchLike; oauthManager?: ModelOAuthManager } = {},
+    private readonly opts: {
+      forceDemo?: boolean;
+      fetchImpl?: FetchLike;
+      oauthManager?: ModelOAuthManager;
+      magpiePlugins?: MagpiePluginHost;
+    } = {},
   ) {
     this.oauthManager = opts.oauthManager;
+    this.magpiePlugins = opts.magpiePlugins;
   }
 
   setOAuthManager(oauthManager: ModelOAuthManager): void {
     this.oauthManager = oauthManager;
+  }
+
+  setMagpiePlugins(magpiePlugins: MagpiePluginHost): void {
+    this.magpiePlugins = magpiePlugins;
   }
 
   isDemoForced(): boolean {
@@ -535,6 +548,31 @@ export class ModelRouter {
         throw new ProviderError(msg, 401, false, provCfg.id);
       });
       const oauthHeaders = this.buildOAuthHeaders(provCfg.oauthProviderId, meta.token, meta.chatgptAccountId);
+      if (
+        provCfg.oauthProviderId?.startsWith('magpie:') &&
+        this.magpiePlugins &&
+        provCfg.oauthAccountId
+      ) {
+        const mpId = provCfg.oauthProviderId.slice('magpie:'.length);
+        const rt = await this.magpiePlugins.createRuntimeFetch(mpId, provCfg.oauthAccountId);
+        return createProvider(
+          {
+            id: provCfg.id,
+            name: provCfg.name,
+            apiFormat: provCfg.apiFormat,
+            baseUrl: rt.baseUrl || provCfg.baseUrl,
+            apiKey: rt.apiKey || meta.token,
+            authMode: 'oauth',
+            headers: { ...(oauthHeaders ?? {}), ...rt.headers },
+          },
+          rt.fetchImpl ?? this.opts.fetchImpl,
+        );
+      }
+      const isCursor =
+        provCfg.oauthProviderId === 'cursor' || provCfg.baseUrl.toLowerCase().includes('api2.cursor.sh');
+      const fetchFn = isCursor
+        ? await createCursorChatFetch(meta.token, { customFetchImpl: this.opts.fetchImpl })
+        : this.opts.fetchImpl;
       return createProvider(
         {
           id: provCfg.id,
@@ -545,7 +583,7 @@ export class ModelRouter {
           authMode: 'oauth',
           ...(oauthHeaders ? { headers: oauthHeaders } : {}),
         },
-        this.opts.fetchImpl,
+        fetchFn,
       );
     }
     return cand.provider;
@@ -750,8 +788,30 @@ export class ModelRouter {
     if (!opts.profileId && opts.baseUrl) pid = 'inline-profile';
 
     const useDemo = baseUrl === 'demo://local' || apiFormat === 'demo';
+    const isMagpieTest =
+      isOAuth &&
+      Boolean(savedProvider?.oauthProviderId?.startsWith('magpie:')) &&
+      Boolean(savedProvider?.oauthAccountId) &&
+      Boolean(this.magpiePlugins);
+    const isCursorTest =
+      !isMagpieTest &&
+      isOAuth &&
+      (savedProvider?.oauthProviderId === 'cursor' || baseUrl.toLowerCase().includes('api2.cursor.sh'));
     const oauthHeaders = isOAuth ? this.buildOAuthHeaders(savedProvider?.oauthProviderId, apiKey) : undefined;
-    const buildTestProvider = (tok?: string) =>
+    const magpieRuntime =
+      isMagpieTest && savedProvider?.oauthProviderId && savedProvider?.oauthAccountId && this.magpiePlugins
+        ? await this.magpiePlugins.createRuntimeFetch(
+            savedProvider.oauthProviderId.slice('magpie:'.length),
+            savedProvider.oauthAccountId,
+          )
+        : null;
+    const cursorFetchFor = async (tok?: string) =>
+      magpieRuntime?.fetchImpl
+        ? magpieRuntime.fetchImpl
+        : isCursorTest && tok
+          ? createCursorChatFetch(tok, { customFetchImpl: this.opts.fetchImpl })
+          : this.opts.fetchImpl;
+    const buildTestProvider = (tok?: string, customFetch?: FetchLike) =>
       useDemo
         ? new DemoLlmProvider(providerId, 0)
         : createProvider(
@@ -759,18 +819,20 @@ export class ModelRouter {
               id: providerId,
               name: savedProvider?.name ?? 'Inline Test',
               apiFormat: apiFormat as 'openai' | 'openai-responses' | 'anthropic',
-              baseUrl,
-              ...(tok ? { apiKey: tok } : {}),
+              baseUrl: magpieRuntime?.baseUrl || baseUrl,
+              ...(magpieRuntime?.apiKey || tok ? { apiKey: magpieRuntime?.apiKey || tok } : {}),
               ...(isOAuth ? { authMode: 'oauth' as const } : {}),
-              ...(oauthHeaders ? { headers: oauthHeaders } : {}),
+              ...(oauthHeaders || magpieRuntime?.headers
+                ? { headers: { ...(oauthHeaders ?? {}), ...(magpieRuntime?.headers ?? {}) } }
+                : {}),
             },
-            this.opts.fetchImpl,
+            customFetch ?? this.opts.fetchImpl,
           );
 
     try {
       let reply = '';
       let ttftMs: number | undefined;
-      let provider = buildTestProvider(apiKey);
+      let provider = buildTestProvider(apiKey, await cursorFetchFor(apiKey));
       let retriedOAuth = false;
       while (true) {
         try {
@@ -1003,6 +1065,8 @@ export class ModelRouter {
       Boolean(this.oauthManager);
     const isCodexBackend =
       oauthProviderId === 'openai-codex' || baseUrl.toLowerCase().includes('chatgpt.com/backend-api/codex');
+    const isCursorBackend =
+      oauthProviderId === 'cursor' || baseUrl.toLowerCase().includes('api2.cursor.sh');
     const isGeminiNative =
       (oauthProviderId === 'google-gemini' || baseUrl.toLowerCase().includes('generativelanguage.googleapis.com')) &&
       !baseUrl.toLowerCase().includes('/openai');
@@ -1119,10 +1183,15 @@ export class ModelRouter {
           const created: ModelProfile[] = [];
           for (const entry of toSeed) {
             const safeSlug = entry.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'model';
-            let candId = `prof-${(oauthProviderId || providerId).slice(0, 12)}-${safeSlug}`;
+            const provSlug = (oauthProviderId || providerId)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, '')
+              .slice(0, 16) || 'prov';
+            let candId = `prof-${provSlug}-${safeSlug}`;
             let n = 2;
             while (usedIds.has(candId)) {
-              candId = `prof-${(oauthProviderId || providerId).slice(0, 12)}-${safeSlug}-${n++}`;
+              candId = `prof-${provSlug}-${safeSlug}-${n++}`;
             }
             usedIds.add(candId);
             const ctx = entry.contextWindowTokens ?? 128_000;
@@ -1170,6 +1239,52 @@ export class ModelRouter {
         const meta = await this.oauthManager.resolveAccessTokenWithMeta(provider.oauthAccountId);
         apiKey = meta.token;
         chatgptAccountId = meta.chatgptAccountId;
+      }
+      if (
+        oauthProviderId?.startsWith('magpie:') &&
+        this.magpiePlugins &&
+        provider?.oauthAccountId
+      ) {
+        const mpId = oauthProviderId.slice('magpie:'.length);
+        const mpEntries = await this.magpiePlugins.fetchModels(mpId, provider.oauthAccountId);
+        const saved = persistSyncedEntries(mpEntries, 'live', null);
+        const profilesUpdated = syncProfilesFromLive(mpEntries);
+        return {
+          ok: true,
+          providerId,
+          syncedAtMs,
+          addedCount: saved.addedCount,
+          updatedCount: saved.updatedCount,
+          totalCount: saved.mergedWithBuiltins.length,
+          modelIds: saved.modelIds,
+          models: saved.mergedWithBuiltins,
+          source: 'live',
+          counts: countModelsByModality(saved.mergedWithBuiltins),
+          profilesUpdated,
+          error: null,
+        };
+      }
+      if (isCursorBackend && apiKey) {
+        const cursorEntries = await fetchCursorModels(apiKey, {
+          refresh: true,
+          fetchImpl: this.opts.fetchImpl,
+        });
+        const saved = persistSyncedEntries(cursorEntries, 'live', null);
+        const profilesUpdated = syncProfilesFromLive(cursorEntries);
+        return {
+          ok: true,
+          providerId,
+          syncedAtMs,
+          addedCount: saved.addedCount,
+          updatedCount: saved.updatedCount,
+          totalCount: saved.mergedWithBuiltins.length,
+          modelIds: saved.modelIds,
+          models: saved.mergedWithBuiltins,
+          source: 'live',
+          counts: countModelsByModality(saved.mergedWithBuiltins),
+          profilesUpdated,
+          error: null,
+        };
       }
       const fetchFn = this.opts.fetchImpl ?? (globalThis.fetch as FetchLike);
       const url = (() => {

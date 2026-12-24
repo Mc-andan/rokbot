@@ -24,14 +24,15 @@ private func friendlyLanguageLabel(_ key: String) -> String {
 }
 
 private func friendlySoundLabel(_ soundKey: String) -> String {
-    let norm = soundKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "_", with: "-")
+    let norm = NotificationSoundCatalog.normalize(soundKey)
     switch norm {
-    case "ping-1-open-blip", "1-open-blip": return L10n.t("清脆提示音", "Open Blip")
-    case "ping-2-tick", "2-tick": return L10n.t("轻柔滴答", "Soft Tick")
-    case "ping-3-double-tick", "3-double-tick": return L10n.t("双音滴答", "Double Tick")
-    case "ping-4-chime-a", "4-chime-a": return L10n.t("柔和铃音 A", "Chime A")
-    case "ping-5-chime-b", "5-chime-b": return L10n.t("清亮铃音 B", "Chime B")
-    default: return L10n.t("清脆提示音", "Open Blip")
+    case "ping-1-open-blip": return L10n.t("轻柔提示音", "Open Blip")
+    case "ping-2-tick": return L10n.t("清脆滴答", "Tick")
+    case "ping-3-double-tick": return L10n.t("双响提示", "Double Tick")
+    case "ping-4-chime-a": return L10n.t("铃音 A", "Chime A")
+    case "ping-5-chime-b": return L10n.t("铃音 B", "Chime B")
+    case "custom": return L10n.t("自定义", "Custom")
+    default: return L10n.t("轻柔提示音", "Open Blip")
     }
 }
 
@@ -42,7 +43,17 @@ private struct SettingsHiddenCallButtonHost: View {
     let onTap: () -> Void
 
     var body: some View {
-        HiddenCallButton(durationSeconds: session.voiceCall.durationSeconds, compact: true, onTap: onTap)
+        let agent = session.voiceCallAgentId.flatMap { session.home.agent(for: $0) }
+        HiddenCallButton(
+            durationSeconds: session.voiceCall.durationSeconds,
+            compact: true,
+            agent: agent,
+            avatarStyle: session.globalAvatarStyle,
+            isMuted: session.voiceCall.isMuted,
+            callState: session.voiceCall.state,
+            http: session.http,
+            onTap: onTap
+        )
     }
 }
 
@@ -63,8 +74,8 @@ struct SettingsView: View {
     @State private var localToolPermission: String = "ask"
     @State private var notificationsEnabled: Bool = true
     @State private var notificationFrequency: String = "every-reply"
-    @State private var notificationSound: String = "ping-1-open-blip"
-    @State private var playNotificationSound: Bool = true
+    @State private var notificationSound: String = LocalNotificationManager.shared.selectedSound
+    @State private var playNotificationSound: Bool = LocalNotificationManager.shared.playSound
 
     @State private var savingTz = false
     @State private var savingAutoReview = false
@@ -132,7 +143,7 @@ struct SettingsView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            Color.clear.frame(height: 52)
+                            Color.clear.frame(height: 64)
                             if let mutationError {
                                 errorBanner(mutationError, palette: p) {
                                     self.mutationError = nil
@@ -606,13 +617,10 @@ struct SettingsView: View {
                             dismiss()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(p.textPrimary)
-                                .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                                .background(.ultraThinMaterial)
-                                .clipShape(Circle())
-                                .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
-                                .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                                .frame(width: 42, height: 42)
+                                .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                         }
                         .buttonStyle(.plain)
                         .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
@@ -635,7 +643,7 @@ struct SettingsView: View {
                     .padding(.vertical, RokBotPad.headerVertical)
                 }
             }
-            .background(p.bgPaper.ignoresSafeArea())
+            .background(p.bgSidebar.ignoresSafeArea())
             .navigationBarHidden(true)
             .task { await loadAllMain() }
             .navigationDestination(for: SettingsPage.self) { page in
@@ -686,8 +694,9 @@ struct SettingsView: View {
         localToolPermission = vm.hostSettings.localToolPermission
         notificationsEnabled = vm.hostSettings.notificationsEnabled
         notificationFrequency = vm.notificationSettings.frequency
-        notificationSound = vm.notificationSettings.sound
-        playNotificationSound = vm.notificationSettings.playSound
+        LocalNotificationManager.shared.syncFromHost(vm.notificationSettings)
+        notificationSound = LocalNotificationManager.shared.selectedSound
+        playNotificationSound = LocalNotificationManager.shared.playSound
     }
 
     // MARK: - Mutations with Explicit Error Banner & State Rollback
@@ -896,12 +905,12 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 16))
+                        .font(.system(size: 21))
                         .foregroundStyle(p.textPrimary)
-                        .frame(width: 22)
+                        .frame(width: 26)
                 }
                 Text(title)
-                    .font(.system(size: RokBotType.navRowSize))
+                    .font(.system(size: 16.5))
                     .foregroundStyle(p.textPrimary)
                 Spacer()
                 if let trailing, !trailing.isEmpty {
@@ -918,7 +927,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .frame(minHeight: RokBotSize.rowMin)
+            .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -937,15 +946,15 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 16))
+                    .font(.system(size: 21))
                     .foregroundStyle(p.textPrimary)
-                    .frame(width: 22)
+                    .frame(width: 26)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: RokBotType.navRowSize))
+                        .font(.system(size: 16.5))
                         .foregroundStyle(p.textPrimary)
                     Text(subtitle)
-                        .font(.system(size: 13))
+                        .font(.system(size: 13.5))
                         .foregroundStyle(p.textSecondary)
                         .lineLimit(2)
                 }
@@ -2283,7 +2292,7 @@ struct ChangePasswordSheet: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(p.bgPaper.ignoresSafeArea())
+            .background(p.bgSidebar.ignoresSafeArea())
             .navigationTitle(L10n.t("修改密码", "Change Password"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2746,7 +2755,7 @@ private struct LanguageSettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .frame(minHeight: RokBotSize.rowMin)
+            .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2987,14 +2996,9 @@ private struct NotificationSoundsView: View {
     @State private var isSendingTestPush = false
     @State private var testPushStatus: (ok: Bool, message: String)? = nil
     @State private var errorMessage: String? = nil
+    @State private var showCustomSoundImporter = false
 
-    private let soundKeys = [
-        "ping-1-open-blip",
-        "ping-2-tick",
-        "ping-3-double-tick",
-        "ping-4-chime-a",
-        "ping-5-chime-b",
-    ]
+    private let soundKeys = NotificationSoundCatalog.builtinIds
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
@@ -3138,6 +3142,89 @@ private struct NotificationSoundsView: View {
                     }
                 }
 
+                // Custom notification sound (WAV / MP3 / M4A / OGG / CAF / AIFF)
+                RokBotCardGroup {
+                    let customName = LocalNotificationManager.shared.customSoundName
+                    let isCustomSelected = selectedSound == "custom" && customName != nil
+                    let isPlayingCustom = playingSoundKey == "custom"
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            Image(systemName: isPlayingCustom ? "waveform" : "folder.badge.music")
+                                .font(.system(size: 15))
+                                .foregroundStyle(isPlayingCustom ? p.accent : (playSound ? p.textPrimary : p.textMuted))
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(customName.map { "\(L10n.t("自定义", "Custom")): \($0)" } ?? L10n.t("自定义提示音", "Custom sound"))
+                                    .font(.system(size: RokBotType.navRowSize))
+                                    .foregroundStyle(playSound ? p.textPrimary : p.textMuted)
+                                    .lineLimit(1)
+                                Text(L10n.t("支持 WAV / MP3 / M4A / OGG / CAF", "WAV / MP3 / M4A / OGG / CAF"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textSecondary)
+                            }
+                            Spacer(minLength: 6)
+                            Button(customName == nil ? L10n.t("选择音频", "Choose") : L10n.t("更换", "Change")) {
+                                RokBotHaptics.tick()
+                                showCustomSoundImporter = true
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(p.bgSurface2)
+                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard playSound, customName != nil else { return }
+                            RokBotHaptics.tick()
+                            playCustomSound()
+                            Task { await updateSound("custom") }
+                        }
+
+                        if customName != nil {
+                            RokBotDivider()
+                            HStack(spacing: 12) {
+                                Button {
+                                    guard playSound else { return }
+                                    RokBotHaptics.tick()
+                                    playCustomSound()
+                                    Task { await updateSound("custom") }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isPlayingCustom ? "speaker.wave.2.fill" : (isCustomSelected ? "checkmark" : "play.fill"))
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                        Text(isCustomSelected ? L10n.t("已启用 · 试听", "Active · Preview") : L10n.t("启用并试听", "Use & Preview"))
+                                            .font(.system(size: 13, weight: .medium))
+                                    }
+                                    .foregroundStyle(isCustomSelected ? p.accent : p.textPrimary)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!playSound)
+
+                                Spacer()
+
+                                Button {
+                                    RokBotHaptics.tick()
+                                    LocalNotificationManager.shared.clearCustomSound()
+                                    selectedSound = LocalNotificationManager.shared.selectedSound
+                                } label: {
+                                    Text(L10n.t("移除", "Remove"))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(p.danger)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 40)
+                        }
+                    }
+                }
+                .opacity(playSound ? 1.0 : 0.45)
+
                 Text(L10n.t("推送测试", "Push test"))
                     .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
                     .foregroundStyle(p.textSecondary)
@@ -3184,54 +3271,87 @@ private struct NotificationSoundsView: View {
         .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(L10n.t("通知提示音", "Notification sound"))
         .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(
+            isPresented: $showCustomSoundImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                Task {
+                    saving = true
+                    errorMessage = nil
+                    defer { saving = false }
+                    do {
+                        _ = try await LocalNotificationManager.shared.importCustomSound(from: url)
+                        selectedSound = LocalNotificationManager.shared.selectedSound
+                        playCustomSound()
+                        RokBotHaptics.confirm()
+                    } catch {
+                        RokBotHaptics.reject()
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            case .failure(let error):
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func updatePlaySound(_ enabled: Bool) async {
-        let prev = playSound
         playSound = enabled
+        LocalNotificationManager.shared.setPlaySound(enabled)
         saving = true
         errorMessage = nil
         defer { saving = false }
-        do {
-            let updated = try await session.http.updateNotificationSettings(playSound: enabled)
-            playSound = updated.playSound
-            RokBotHaptics.confirm()
-        } catch {
-            playSound = prev
-            RokBotHaptics.reject()
-            errorMessage = error.localizedDescription
-        }
+        // Best-effort sync to Host: Legacy Host rejects sound/playSound fields with 400, never revert local choice.
+        _ = try? await session.http.updateNotificationSettings(playSound: enabled)
+        RokBotHaptics.confirm()
     }
 
     private func updateSound(_ key: String) async {
-        let prev = selectedSound
-        selectedSound = key
+        LocalNotificationManager.shared.setSelectedSound(key)
+        selectedSound = LocalNotificationManager.shared.selectedSound
         saving = true
         errorMessage = nil
         defer { saving = false }
-        do {
-            let updated = try await session.http.updateNotificationSettings(sound: key)
-            selectedSound = updated.sound
-        } catch {
-            selectedSound = prev
-            RokBotHaptics.reject()
-            errorMessage = error.localizedDescription
+        if selectedSound != "custom" {
+            _ = try? await session.http.updateNotificationSettings(sound: selectedSound)
         }
     }
 
+    private func configurePreviewAudioSession() {
+        let audioSession = AVAudioSession.sharedInstance()
+        try? audioSession.setCategory(.ambient, options: [.mixWithOthers])
+        try? audioSession.setActive(true)
+    }
+
+    private func playCustomSound() {
+        guard let url = LocalNotificationManager.shared.customSoundURL else { return }
+        playSoundFile(url: url, key: "custom")
+    }
+
     private func playBundledSound(named name: String) {
+        let normalized = NotificationSoundCatalog.normalize(name)
+        guard let url = Bundle.main.url(forResource: normalized, withExtension: "wav") else { return }
+        playSoundFile(url: url, key: normalized)
+    }
+
+    private func playSoundFile(url: URL, key: String) {
         playIndicatorTask?.cancel()
-        playingSoundKey = name
+        playingSoundKey = key
+        configurePreviewAudioSession()
         var durationSec: Double = 1.2
-        if let url = Bundle.main.url(forResource: name, withExtension: "wav"),
-           let audio = try? AVAudioPlayer(contentsOf: url) {
+        if let audio = try? AVAudioPlayer(contentsOf: url) {
+            audio.volume = 0.85
             player = audio
             if audio.duration > 0 { durationSec = max(0.8, audio.duration) }
             audio.play()
         }
         playIndicatorTask = Task {
             try? await Task.sleep(for: .seconds(durationSec))
-            if !Task.isCancelled && playingSoundKey == name {
+            if !Task.isCancelled && playingSoundKey == key {
                 playingSoundKey = nil
             }
         }

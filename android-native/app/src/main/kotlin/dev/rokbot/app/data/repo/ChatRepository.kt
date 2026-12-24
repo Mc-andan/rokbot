@@ -2424,6 +2424,33 @@ class ChatRepository(
         if (freq.isNotBlank()) cachedNotificationFrequency = freq
     }
 
+    fun syncNotificationSettingsFromHost(resp: NotificationSettingsResponse) {
+        setCachedNotifFrequency(resp.frequency)
+        var changed = false
+        resp.playSound?.let { remotePlay ->
+            if (_homeState.value.playNotificationSound != remotePlay) {
+                Storage.setStringPref(context, "play_notification_sound", if (remotePlay) "1" else "0")
+                _homeState.update { it.copy(playNotificationSound = remotePlay) }
+                changed = true
+            }
+        }
+        val remoteSound = resp.sound?.trim()
+        if (!remoteSound.isNullOrEmpty() && !remoteSound.equals("none", ignoreCase = true)) {
+            val localSound = _homeState.value.selectedSoundResName
+            if (localSound != NotificationService.SOUND_KEY_CUSTOM) {
+                val normalized = NotificationService.normalizeSoundKey(remoteSound)
+                if (normalized != NotificationService.SOUND_KEY_CUSTOM && normalized != localSound) {
+                    Storage.setStringPref(context, "notification_sound_key", normalized)
+                    _homeState.update { it.copy(selectedSoundResName = normalized) }
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            runCatching { NotificationService.createChannels(context) }
+        }
+    }
+
     fun primeChatFromMemoryCache(agentId: String) {
         if (agentId.isBlank()) return
         val current = _chatState.value

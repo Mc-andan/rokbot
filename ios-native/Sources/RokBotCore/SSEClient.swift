@@ -151,6 +151,7 @@ public actor SSEStreamClient {
     private var backoff: SSEBackoffPolicy
     private var isPaused: Bool = false
     private var isRunning: Bool = false
+    private var streamGeneration: UInt64 = 0
     private var streamTask: Task<Void, Never>?
     private var onEvent: EventHandler?
     private var onState: StateHandler?
@@ -175,7 +176,7 @@ public actor SSEStreamClient {
         extraHeaders: [String: String] = [:],
         initialLastEventId: String? = nil,
         silenceTimeoutSeconds: TimeInterval = 45,
-        headerTimeoutSeconds: TimeInterval = 8,
+        headerTimeoutSeconds: TimeInterval = 35,
         session: URLSession? = nil
     ) {
         self.baseURL = baseURL
@@ -233,16 +234,28 @@ public actor SSEStreamClient {
 
     public func stop() {
         isRunning = false
+        streamGeneration &+= 1
+        let gen = streamGeneration
         streamTask?.cancel()
         streamTask = nil
-        Task { await onState?(.disconnected) }
+        let handler = onState
+        Task { [weak self] in
+            guard await self?.isCurrentGeneration(gen) == true else { return }
+            await handler?(.disconnected)
+        }
     }
 
     public func pause() {
         isPaused = true
+        streamGeneration &+= 1
+        let gen = streamGeneration
         streamTask?.cancel()
         streamTask = nil
-        Task { await onState?(.paused) }
+        let handler = onState
+        Task { [weak self] in
+            guard await self?.isCurrentGeneration(gen) == true else { return }
+            await handler?(.paused)
+        }
     }
 
     public func resume(resetSession: Bool = false) {
@@ -259,6 +272,7 @@ public actor SSEStreamClient {
 
     public func reconnectNow() {
         guard isRunning, !isPaused else { return }
+        streamGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
         launchLoop()
@@ -268,32 +282,43 @@ public actor SSEStreamClient {
         lastEventId
     }
 
+    public func isCurrentGeneration(_ gen: UInt64) -> Bool {
+        streamGeneration == gen
+    }
+
+    private func emitState(_ state: SSEConnectionState, for gen: UInt64) async {
+        guard streamGeneration == gen else { return }
+        await onState?(state)
+    }
+
     private func launchLoop() {
+        let gen = streamGeneration
         streamTask = Task { [weak self] in
-            await self?.runLoop()
+            await self?.runLoop(generation: gen)
         }
     }
 
-    private func runLoop() async {
+    private func runLoop(generation gen: UInt64) async {
         var attempt = 0
 
-        while isRunning && !isPaused && !Task.isCancelled {
-            await onState?(.connecting)
+        while isRunning && !isPaused && !Task.isCancelled && streamGeneration == gen {
+            await emitState(.connecting, for: gen)
             let connectedAt = Date()
 
             do {
-                try await streamOnce()
+                try await streamOnce(generation: gen)
             } catch is CancellationError {
                 return
             } catch let err as RokBotError where err.isUnauthorized {
-                await onState?(.disconnected)
+                guard streamGeneration == gen else { return }
+                await emitState(.disconnected, for: gen)
                 await onUnauthorized?()
                 return
             } catch {
                 // Transient drop or timeout; fall through to backoff.
             }
 
-            guard isRunning && !isPaused && !Task.isCancelled else { return }
+            guard isRunning && !isPaused && !Task.isCancelled && streamGeneration == gen else { return }
 
             if Date().timeIntervalSince(connectedAt) >= backoff.healthyResetSeconds {
                 attempt = 0
@@ -301,13 +326,31 @@ public actor SSEStreamClient {
 
             let delay = backoff.delaySeconds(forAttempt: attempt)
             attempt += 1
-            await onState?(.connecting)
+            await emitState(.connecting, for: gen)
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
     }
 
-    private func streamOnce() async throws {
-        guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
+    public static func buildStreamURL(baseURL: URL, path: String) -> URL? {
+        let trimmedBase = baseURL.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBase.isEmpty else { return nil }
+        let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let relPath = String(parts[0])
+        let query = parts.count > 1 ? String(parts[1]) : nil
+
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else {
+            return URL(string: path, relativeTo: baseURL)?.absoluteURL
+        }
+        let basePath = comps.path
+        let normalizedBase = basePath == "/" ? "" : (basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath)
+        let normalizedRel = relPath.hasPrefix("/") ? relPath : "/\(relPath)"
+        comps.path = normalizedBase + normalizedRel
+        comps.percentEncodedQuery = query
+        return comps.url
+    }
+
+    private func streamOnce(generation gen: UInt64) async throws {
+        guard let url = Self.buildStreamURL(baseURL: baseURL, path: path) else {
             throw RokBotError.invalidURL(path)
         }
 
@@ -315,6 +358,8 @@ public actor SSEStreamClient {
         req.httpMethod = "GET"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("1", forHTTPHeaderField: "x-sand-slim-avatars")
         req.setValue("rokbot-ios/0.1", forHTTPHeaderField: "x-rokbot-client")
         if let lastId = lastEventId, !lastId.isEmpty {
@@ -344,6 +389,9 @@ public actor SSEStreamClient {
             group.cancelAll()
             return first
         }
+        guard streamGeneration == gen, !Task.isCancelled else {
+            throw CancellationError()
+        }
         guard let http = response as? HTTPURLResponse else {
             throw RokBotError.invalidResponse("Non-HTTP response")
         }
@@ -354,15 +402,17 @@ public actor SSEStreamClient {
             throw RokBotError.httpStatus(http.statusCode, "SSE HTTP \(http.statusCode)")
         }
 
-        await onState?(.connected)
+        await emitState(.connected, for: gen)
 
         let watchdog = SilenceWatchdog(timeout: silenceTimeoutSeconds)
         let bytesTask = Task {
-            try await self.consumeLines(from: bytes, watchdog: watchdog)
+            try await self.consumeLines(from: bytes, watchdog: watchdog, generation: gen)
         }
         let watchdogTask = Task {
-            try await watchdog.waitForTimeout()
-            bytesTask.cancel()
+            let timedOut = await watchdog.waitForTimeout()
+            if timedOut {
+                bytesTask.cancel()
+            }
         }
 
         defer {
@@ -373,19 +423,19 @@ public actor SSEStreamClient {
         try await bytesTask.value
     }
 
-    private func consumeLines(from bytes: URLSession.AsyncBytes, watchdog: SilenceWatchdog) async throws {
+    private func consumeLines(from bytes: URLSession.AsyncBytes, watchdog: SilenceWatchdog, generation gen: UInt64) async throws {
         var parser = SSELineParser()
         var lineBuffer = Data()
 
         for try await byte in bytes {
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled || streamGeneration != gen { throw CancellationError() }
 
             if byte == 0x0A { // '\n'
                 watchdog.touch()
                 let line = String(data: lineBuffer, encoding: .utf8) ?? ""
                 lineBuffer.removeAll(keepingCapacity: true)
                 if let frame = parser.feed(line: line) {
-                    await handleFrame(frame)
+                    await handleFrame(frame, generation: gen)
                 }
             } else {
                 lineBuffer.append(byte)
@@ -395,15 +445,16 @@ public actor SSEStreamClient {
         if !lineBuffer.isEmpty, let tail = String(data: lineBuffer, encoding: .utf8) {
             watchdog.touch()
             if let frame = parser.feed(line: tail) {
-                await handleFrame(frame)
+                await handleFrame(frame, generation: gen)
             }
         }
         if let trailing = parser.flush() {
-            await handleFrame(trailing)
+            await handleFrame(trailing, generation: gen)
         }
     }
 
-    private func handleFrame(_ frame: SSEFrame) async {
+    private func handleFrame(_ frame: SSEFrame, generation gen: UInt64) async {
+        guard streamGeneration == gen else { return }
         if let retryMs = frame.retryMs, retryMs > 0 {
             backoff.baseDelaySeconds = Double(retryMs) / 1000.0
         }
@@ -427,31 +478,37 @@ public actor SSEStreamClient {
     }
 }
 
-private final class SilenceWatchdog: Sendable {
+package final class SilenceWatchdog: Sendable {
     private let timeout: Duration
     private let clock = ContinuousClock()
     private let lastActivity: OSAllocatedUnfairLock<ContinuousClock.Instant>
 
-    init(timeout: TimeInterval) {
+    package init(timeout: TimeInterval) {
         self.timeout = .milliseconds(max(100, Int(timeout * 1000)))
         self.lastActivity = OSAllocatedUnfairLock(initialState: ContinuousClock().now)
     }
 
-    func touch() {
+    package func touch() {
         let now = clock.now
         lastActivity.withLock { $0 = now }
     }
 
-    func waitForTimeout() async throws {
+    /// Returns `true` when the silence timeout expires, or `false` if cancelled cleanly.
+    package func waitForTimeout() async -> Bool {
         while !Task.isCancelled {
             let last = lastActivity.withLock { $0 }
             let elapsed = last.duration(to: clock.now)
             if elapsed >= timeout {
-                throw RokBotError.network("SSE keepalive timeout")
+                return true
             }
             let remaining = timeout - elapsed
             let sleepDuration = remaining > .milliseconds(200) ? remaining : .milliseconds(200)
-            try await clock.sleep(for: sleepDuration)
+            do {
+                try await clock.sleep(for: sleepDuration)
+            } catch {
+                return false
+            }
         }
+        return false
     }
 }

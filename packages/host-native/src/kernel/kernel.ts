@@ -1173,7 +1173,7 @@ export class AgentKernel {
     conversationAgentId: string,
     tail: TolerantTranscriptEntry[],
   ): Promise<Array<{ name: string; hostPath: string; boxPath: string }>> {
-    if (this.boxManager.isBoxDisabled()) return [];
+    if (this.boxManager.isBoxDisabledForAgent(conversationAgentId)) return [];
     const client = this.boxManager.getClientForAgent(conversationAgentId);
     if (!client) return [];
 
@@ -1258,9 +1258,10 @@ export class AgentKernel {
   ): ChatMessage[] {
     const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 100).entries;
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
-    const boxMode = this.boxManager.getMode();
+    const resolvedBox = this.boxManager.resolveBoxForAgent(conversationAgentId, opts?.userId ?? speaker.ownerUserId);
+    const boxMode = resolvedBox.mode;
     const boxCfg = this.boxManager.getConfig();
-    const boxAvailable = !this.boxManager.isBoxDisabled() && Boolean(this.boxManager.getClientForAgent(conversationAgentId));
+    const boxAvailable = resolvedBox.kind !== 'none' && resolvedBox.kind !== 'unavailable' && Boolean(this.boxManager.getClientForAgent(conversationAgentId, opts?.userId ?? speaker.ownerUserId));
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,

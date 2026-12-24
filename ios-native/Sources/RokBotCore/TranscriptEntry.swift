@@ -735,11 +735,21 @@ public enum TranscriptNormaliser {
         let callObj = entry.call
         let nestedCall = msg?["call"]
         let src: JSONValue? = (nestedCall?.object != nil) ? nestedCall : msg
+        let conversationTurns = json["conversation"]?["turns"]?.array
+        let topLevelTurns = json["turns"]?.array
 
         let turns: [VoiceCallTurn]
         if let callObj, !callObj.turns.isEmpty {
             turns = callObj.turns
-        } else if let arr = src?["turns"]?.array {
+        } else if let arr = src?["turns"]?.array, !arr.isEmpty {
+            turns = arr.enumerated().compactMap { idx, item in
+                VoiceCallTurn(json: item, fallbackId: "\(entry.id)-t\(idx)")
+            }
+        } else if let arr = conversationTurns, !arr.isEmpty {
+            turns = arr.enumerated().compactMap { idx, item in
+                VoiceCallTurn(json: item, fallbackId: "\(entry.id)-t\(idx)")
+            }
+        } else if let arr = topLevelTurns, !arr.isEmpty {
             turns = arr.enumerated().compactMap { idx, item in
                 VoiceCallTurn(json: item, fallbackId: "\(entry.id)-t\(idx)")
             }
@@ -750,24 +760,36 @@ public enum TranscriptNormaliser {
         let callId: String = {
             if let c = callObj?.callId, !c.isEmpty { return c }
             if let c = src?["callId"]?.text, !c.isEmpty { return c }
+            if let c = json["callId"]?.text, !c.isEmpty { return c }
+            if entry.id.hasPrefix("voice-call-") {
+                let stripped = String(entry.id.dropFirst("voice-call-".count))
+                if !stripped.isEmpty { return stripped }
+            }
             return entry.id
-        }()
-        let startedAt: Double = {
-            if let s = callObj?.startedAtMs, s > 0 { return s }
-            if let s = src?["startedAtMs"]?.double, s > 0 { return s }
-            return entry.timestampMs
         }()
         let endedAt: Double = {
             if let e = callObj?.endedAtMs, e > 0 { return e }
             if let e = src?["endedAtMs"]?.double, e > 0 { return e }
+            if let e = json["endedAtMs"]?.double, e > 0 { return e }
             return entry.timestampMs
         }()
         let durationMs: Double = {
             if let d = callObj?.durationMs, d > 0 { return d }
             if let d = src?["durationMs"]?.double, d > 0 { return d }
             if let d = json["durationMs"]?.double, d > 0 { return d }
-            return max(0, endedAt - startedAt)
+            let rawStart = callObj?.startedAtMs ?? src?["startedAtMs"]?.double ?? json["startedAtMs"]?.double ?? 0
+            if rawStart > 0 && endedAt > rawStart {
+                return endedAt - rawStart
+            }
+            return 0
         }()
+        let startedAt: Double = {
+            if let s = callObj?.startedAtMs, s > 0 { return s }
+            if let s = src?["startedAtMs"]?.double, s > 0 { return s }
+            if let s = json["startedAtMs"]?.double, s > 0 { return s }
+            return durationMs > 0 ? max(0, endedAt - durationMs) : endedAt
+        }()
+        let turnCount = callObj?.turnCount ?? src?["turnCount"]?.int ?? json["turnCount"]?.int
         let ending = callObj?.ending ?? src?["ending"]?.text
         let summaryCandidates: [String?] = [
             callObj?.description,
@@ -791,7 +813,8 @@ public enum TranscriptNormaliser {
             endedAtMs: endedAt,
             ending: ending,
             summary: summary,
-            turns: turns
+            turns: turns,
+            turnCount: turnCount
         )
     }
 
@@ -1179,7 +1202,31 @@ public enum CanvasLinkExtractor: Sendable {
         options: [.caseInsensitive]
     )
 
+    private final class CanvasRefsBox: NSObject {
+        let refs: [CanvasRef]
+        init(_ refs: [CanvasRef]) { self.refs = refs }
+    }
+
+    nonisolated(unsafe) private static let extractCache: NSCache<NSString, CanvasRefsBox> = {
+        let c = NSCache<NSString, CanvasRefsBox>()
+        c.countLimit = 256
+        return c
+    }()
+
     public static func extractRefs(from text: String, raw: JSONValue) -> [CanvasRef] {
+        let hasCanvasObj = raw["canvas"] != nil
+            || raw["message"]?["canvas"] != nil
+            || raw["canvases"]?.array != nil
+            || raw["message"]?["canvases"]?.array != nil
+        if !hasCanvasObj && !text.localizedCaseInsensitiveContains("canvas") {
+            return []
+        }
+        let cacheKey: NSString? = (!hasCanvasObj && text.count <= 16000)
+            ? "\(text.count):\(text.hashValue)" as NSString
+            : nil
+        if let cacheKey, let cached = extractCache.object(forKey: cacheKey) {
+            return cached.refs
+        }
         var refs: [CanvasRef] = []
         var seen = Set<String>()
 
@@ -1230,6 +1277,9 @@ public enum CanvasLinkExtractor: Sendable {
                     }
                 }
             }
+        }
+        if let cacheKey {
+            extractCache.setObject(CanvasRefsBox(refs), forKey: cacheKey)
         }
         return refs
     }

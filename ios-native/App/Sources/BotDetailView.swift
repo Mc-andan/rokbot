@@ -210,7 +210,7 @@ struct BotDetailView: View {
                                 value: max(0, -geo.frame(in: .named("botDetailScroll")).minY)
                             )
                     }
-                    .frame(height: 44)
+                    .frame(height: 64)
                     // Hero Section (1:1 ref-09-bot-detail.png + direct tap-avatar-to-edit)
                     VStack(spacing: 10) {
                         Button {
@@ -645,13 +645,10 @@ struct BotDetailView: View {
                         onBack()
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
-                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
-                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                            .frame(width: 42, height: 42)
+                            .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                     }
                     .buttonStyle(.plain)
                     .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
@@ -703,13 +700,10 @@ struct BotDetailView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(p.textPrimary)
-                            .frame(width: RokBotSize.circleButton, height: RokBotSize.circleButton)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(p.borderSubtle, lineWidth: RokBotSize.border))
-                            .shadow(color: p.shadowAmbient, radius: 6, y: 2)
+                            .frame(width: 42, height: 42)
+                            .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                     }
                     .accessibilityLabel(L10n.t("更多", "More"))
                 }
@@ -717,7 +711,7 @@ struct BotDetailView: View {
                 .padding(.vertical, RokBotPad.headerVertical)
             }
         }
-        .background(p.bgPaper.ignoresSafeArea())
+        .background(p.bgSidebar.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture()
         .task {
@@ -863,14 +857,14 @@ struct BotDetailView: View {
                         .tint(isActive ? p.accentText : p.textPrimary)
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 15.5, weight: .semibold))
                 }
                 Text(label)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
             }
             .foregroundStyle(isActive ? p.accentText : p.textPrimary)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
             .background(isActive ? p.accent : p.bgSurface2)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(isActive ? Color.clear : p.borderSubtle, lineWidth: 1))
@@ -900,11 +894,11 @@ struct BotDetailView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 16))
+                    .font(.system(size: 21))
                     .foregroundStyle(p.textPrimary)
-                    .frame(width: 24)
+                    .frame(width: 26)
                 Text(title)
-                    .font(.system(size: RokBotType.navRowSize))
+                    .font(.system(size: 16.5))
                     .foregroundStyle(p.textPrimary)
                 Spacer()
                 if let trailing, !trailing.isEmpty {
@@ -915,7 +909,7 @@ struct BotDetailView: View {
                 ChevronGlyph()
             }
             .padding(.horizontal, 16)
-            .frame(minHeight: RokBotSize.rowMin)
+            .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -935,13 +929,13 @@ struct BotDetailView: View {
             HStack(spacing: 12) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 16))
+                        .font(.system(size: 21))
                         .foregroundStyle(p.textPrimary)
-                        .frame(width: 24)
+                        .frame(width: 26)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: RokBotType.navRowSize))
+                        .font(.system(size: 16.5))
                         .foregroundStyle(p.textPrimary)
                     Text(subtitle)
                         .font(.system(size: 13.5))
@@ -1305,7 +1299,7 @@ private struct EditBotProfileSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(p.bgPaper.ignoresSafeArea())
+        .background(p.bgSidebar.ignoresSafeArea())
         .task {
             if !agent.isGroup {
                 voiceOptions = try? await session.http.fetchVoiceOptions()
@@ -1607,7 +1601,7 @@ private struct BotAvatarEditorSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(p.bgPaper.ignoresSafeArea())
+        .background(p.bgSidebar.ignoresSafeArea())
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoPickerItem, matching: .images)
         .onChange(of: photoPickerItem) { _, newItem in
             guard let newItem else { return }
@@ -2353,7 +2347,7 @@ private struct BotTaskProgressSheet: View {
                 }
                 .padding(16)
             }
-            .background(p.bgPaper.ignoresSafeArea())
+            .background(p.bgSidebar.ignoresSafeArea())
             .navigationTitle(L10n.t("任务进度", "Task Progress"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3026,7 +3020,7 @@ private struct RoutineDetailView: View {
             .padding(16)
         }
         .animation(.easeInOut(duration: 0.2), value: banner?.message)
-        .background(p.bgPaper.ignoresSafeArea())
+        .background(p.bgSidebar.ignoresSafeArea())
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(routineId)|\(triggerType)") {
@@ -3910,7 +3904,7 @@ private struct BotMemorySheet: View {
                 }
                 .padding(16)
             }
-            .background(p.bgPaper.ignoresSafeArea())
+            .background(p.bgSidebar.ignoresSafeArea())
             .navigationTitle(L10n.t("Bot 记忆", "Bot Memory"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

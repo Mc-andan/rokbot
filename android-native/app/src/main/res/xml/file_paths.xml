@@ -3,4 +3,5 @@
     <cache-path name="cache_root" path="." />
     <cache-path name="camera_avatars" path="camera_avatars/" />
     <cache-path name="shared_media" path="shared_media/" />
+    <files-path name="notification_sounds" path="notification_sounds/" />
 </paths>

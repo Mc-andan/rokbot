@@ -36,11 +36,16 @@ private struct ChatFindMatch: Equatable {
     let isRemoteOlder: Bool
 }
 
-private struct ChatBottomOffsetKey: PreferenceKey {
+private struct BottomDockHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+        value = max(value, nextValue())
     }
+}
+
+private final class SettledEntryTracker {
+    var ids: Set<String> = []
+    var hasSeeded: Bool = false
 }
 
 private enum ActivityLivingState: Equatable {
@@ -63,13 +68,7 @@ private final class RowFrameRegistry {
 private final class ScrollMetricsBox {
     var distanceFromBottom: CGFloat = 0
     var lastStreamScrollNs: UInt64 = 0
-}
-
-private struct MessageRowFramesKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
+    var isUserDragging: Bool = false
 }
 
 private struct ChatHeaderCallTimerPill: View {
@@ -80,7 +79,10 @@ private struct ChatHeaderCallTimerPill: View {
             durationSeconds: session.voiceCall.durationSeconds,
             compact: true,
             agent: session.voiceCallAgentId.flatMap { session.home.agent(for: $0) },
-            avatarStyle: session.globalAvatarStyle
+            avatarStyle: session.globalAvatarStyle,
+            isMuted: session.voiceCall.isMuted,
+            callState: session.voiceCall.state,
+            http: session.http
         ) {
             session.expandVoiceCall()
         }
@@ -176,18 +178,16 @@ private struct ChatContentView: View {
     @State private var selectTextContent: String?
     @State private var editingEntry: TranscriptEntry?
     @State private var activeVoiceReceipt: VoiceCallReceipt?
-    @State private var isTranscriptScrolling: Bool = false
     @State private var memberQuickMenuAgent: AgentSummary?
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningVNC = false
     @State private var showContextSheet = false
     @State private var lightboxSession: LightboxSessionState?
     @State private var timestampPeekOffset: CGFloat = 0
-    @State private var scrollViewportHeight: CGFloat = 0
+    @State private var measuredBottomDockHeight: CGFloat = 76
     @State private var scrollMetricsBox = ScrollMetricsBox()
     @State private var showJumpToBottom: Bool = false
     @State private var isPinnedToBottom: Bool = true
-    @State private var isUserDraggingScroll: Bool = false
     @State private var forceScrollTrigger: Int = 0
     @State private var overlayEntryId: String?
     @State private var liftedHiddenEntryId: String? = nil
@@ -211,8 +211,7 @@ private struct ChatContentView: View {
     @State private var activityToolDebounceTask: Task<Void, Never>? = nil
     @State private var headerFinishedHold: Bool = false
     @State private var headerFinishedTask: Task<Void, Never>? = nil
-    @State private var settledEntryIds: Set<String> = []
-    @State private var hasSeededEntries: Bool = false
+    @State private var settledTracker = SettledEntryTracker()
 
     // Inline docked ChatFindBar state
     @State private var showFindBar = false
@@ -225,7 +224,6 @@ private struct ChatContentView: View {
     @State private var suppressSuggestionsUntilRefocus = false
     @State private var showSuggestionSkeletons = false
     @State private var dismissedMatchDraft: String? = nil
-    @State private var scrolledEntryId: String? = nil
     @State private var showMicDeniedAlert = false
     @State private var isHoldDictating = false
     @State private var isDictationLocked = false
@@ -248,6 +246,7 @@ private struct ChatContentView: View {
     @State private var swipeReplyEntryId: String? = nil
     @State private var swipeReplyOffset: CGFloat = 0
     @State private var unreadDividerVisible: Bool = false
+    @State private var seenUnreadAnchorKey: String? = nil
     @State private var bottomSafeInset: CGFloat = 0
 
     @State private var composerFocused: Bool = false
@@ -298,27 +297,20 @@ private struct ChatContentView: View {
         vm.activeBackgroundTasks > 0
     }
 
+    private var currentUnreadAnchorKey: String? {
+        guard let firstNewId = vm.firstNewEntryId else { return nil }
+        return "\(agentId)::\(firstNewId)"
+    }
+
     private var shouldShowJumpToUnread: Bool {
-        guard let firstNewId = vm.firstNewEntryId,
+        guard let anchorKey = currentUnreadAnchorKey,
+              seenUnreadAnchorKey != anchorKey,
               !unreadDividerVisible,
               !vm.isMultiSelectMode,
               !showFindBar else {
             return false
         }
-        if isPinnedToBottom {
-            return true
-        }
-        guard let scrolledId = scrolledEntryId else {
-            return false
-        }
-        if scrolledId == "transcript-tail" || scrolledId == "in-transcript-activity" {
-            return true
-        }
-        guard let firstIdx = vm.visibleEntries.firstIndex(where: { $0.id == firstNewId }),
-              let scrolledIdx = vm.visibleEntries.firstIndex(where: { $0.id == scrolledId }) else {
-            return false
-        }
-        return firstIdx < scrolledIdx
+        return isPinnedToBottom || showJumpToBottom
     }
 
     private var resolvedTaskHeadline: String {
@@ -541,6 +533,7 @@ private struct ChatContentView: View {
                                 let rawItems = vm.visibleEntries
                                 let renderItems = buildRenderItems(from: rawItems)
                                 let knownBots = session.home.agents.filter { !$0.isHiddenFromSidebar }
+                                let knownBotsRev = Self.computeKnownBotsHash(knownBots)
                                 let pendingApprovals = rawItems.filter { $0.kind == "approval" && $0.approval?.status == .pending }
                                 let queuedDividerId = vm.queuedDividerEntryId
 
@@ -550,6 +543,7 @@ private struct ChatContentView: View {
                                         index: index,
                                         renderItems: renderItems,
                                         knownBots: knownBots,
+                                        knownBotsHash: knownBotsRev,
                                         pendingApprovals: pendingApprovals,
                                         queuedDividerId: queuedDividerId,
                                         palette: p
@@ -591,109 +585,96 @@ private struct ChatContentView: View {
                                     .id("in-transcript-activity")
                                 }
 
-                                // Tail anchor + scroll-offset measurement (+ floating composer clearance)
+                                // Tail anchor with dynamic clearance measured from the floating bottom dock
                                 Color.clear
-                                    .frame(height: vm.isMultiSelectMode ? 16 : 78)
-                                    .background(
-                                        GeometryReader { geo in
-                                            Color.clear.preference(
-                                                key: ChatBottomOffsetKey.self,
-                                                value: geo.frame(in: .named("chat-scroll")).maxY
-                                            )
-                                        }
-                                    )
+                                    .frame(height: vm.isMultiSelectMode ? 16 : max(78, measuredBottomDockHeight + 12))
                                     .id("transcript-tail")
                             }
                             .padding(.horizontal, 14)
                             .padding(.top, 10)
                             .padding(.bottom, 12)
-                            .scrollTargetLayout()
-                            .environment(\.rokBotListScrolling, isTranscriptScrolling)
-                        }
-                        .modifier(TrackScrollPhaseModifier(isScrolling: $isTranscriptScrolling))
-                        .scrollPosition(id: $scrolledEntryId, anchor: .top)
-                        .coordinateSpace(name: "chat-scroll")
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear
-                                    .onAppear { scrollViewportHeight = geo.size.height }
-                                    .onChange(of: geo.size.height) { _, h in scrollViewportHeight = h }
-                            }
-                        )
-                        .background(
-                            ChatTranscriptGestureBridge(
-                                coordinator: gestureCoordinator,
-                                onScrollDragChanged: { dragging, dy in
-                                    isUserDraggingScroll = dragging
-                                    if dragging {
-                                        userScrolledSinceOpen = true
-                                        if dy > 12 && scrollMetricsBox.distanceFromBottom > 36 {
+                            .background(
+                                ChatTranscriptGestureBridge(
+                                    coordinator: gestureCoordinator,
+                                    onScrollDragChanged: { dragging, dy in
+                                        scrollMetricsBox.isUserDragging = dragging
+                                        if dragging {
+                                            userScrolledSinceOpen = true
+                                            if dy > 12 && scrollMetricsBox.distanceFromBottom > 36 {
+                                                isPinnedToBottom = false
+                                                vm.isReaderPinnedToBottom = false
+                                            }
+                                        }
+                                    },
+                                    onScrollPositionChanged: { isScrolledPastThreshold, isNearBottom, draggedAway in
+                                        scrollMetricsBox.distanceFromBottom = isNearBottom ? 0 : (isScrolledPastThreshold ? 260 : 80)
+                                        if draggedAway {
                                             isPinnedToBottom = false
                                             vm.isReaderPinnedToBottom = false
                                         }
-                                    }
-                                },
-                                onSwipeReplyChanged: { entryId, dampedX in
-                                    swipeReplyEntryId = entryId
-                                    swipeReplyOffset = dampedX
-                                },
-                                onSwipeReplyEnded: { entryId, reached in
-                                    if reached, let targetEntry = vm.entry(withId: entryId) {
-                                        vm.quoteEntry(targetEntry)
-                                        composerFocused = true
-                                    }
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                                        swipeReplyOffset = 0
-                                        swipeReplyEntryId = nil
-                                    }
-                                },
-                                onTimestampPeekChanged: { nextOffset in
-                                    if nextOffset == 0 {
-                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                            timestampPeekOffset = 0
+                                        if showJumpToBottom != isScrolledPastThreshold {
+                                            withAnimation(.easeOut(duration: 0.18)) {
+                                                showJumpToBottom = isScrolledPastThreshold
+                                            }
                                         }
-                                    } else {
-                                        timestampPeekOffset = nextOffset
+                                        if isScrolledPastThreshold {
+                                            if isPinnedToBottom {
+                                                isPinnedToBottom = false
+                                                vm.isReaderPinnedToBottom = false
+                                            }
+                                        } else if isNearBottom && !scrollMetricsBox.isUserDragging {
+                                            if !isPinnedToBottom {
+                                                isPinnedToBottom = true
+                                                vm.isReaderPinnedToBottom = true
+                                            }
+                                            if userScrolledSinceOpen, let key = currentUnreadAnchorKey {
+                                                seenUnreadAnchorKey = key
+                                            }
+                                            vm.resetUnreadBelow()
+                                        }
+                                    },
+                                    onSwipeReplyChanged: { entryId, dampedX in
+                                        swipeReplyEntryId = entryId
+                                        swipeReplyOffset = dampedX
+                                    },
+                                    onSwipeReplyEnded: { entryId, reached in
+                                        if reached, let targetEntry = vm.entry(withId: entryId) {
+                                            vm.quoteEntry(targetEntry)
+                                            composerFocused = true
+                                        }
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                                            swipeReplyOffset = 0
+                                            swipeReplyEntryId = nil
+                                        }
+                                    },
+                                    onTimestampPeekChanged: { nextOffset in
+                                        if nextOffset == 0 {
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                                timestampPeekOffset = 0
+                                            }
+                                        } else {
+                                            timestampPeekOffset = nextOffset
+                                        }
+                                    },
+                                    onLongPress: { entryId, frame in
+                                        rowFrameRegistry.frames[entryId] = frame
+                                        holdOverlayDragPoint = nil
+                                        liftedHiddenEntryId = entryId
+                                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                            overlayEntryId = entryId
+                                        }
+                                    },
+                                    onHoldDragChanged: { pt in
+                                        holdOverlayDragPoint = pt
+                                    },
+                                    onHoldDragEnded: {
+                                        holdOverlayDragPoint = nil
+                                        holdOverlayEndedNonce += 1
                                     }
-                                },
-                                onLongPress: { entryId, frame in
-                                    rowFrameRegistry.frames[entryId] = frame
-                                    holdOverlayDragPoint = nil
-                                    liftedHiddenEntryId = entryId
-                                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                                        overlayEntryId = entryId
-                                    }
-                                },
-                                onHoldDragChanged: { pt in
-                                    holdOverlayDragPoint = pt
-                                },
-                                onHoldDragEnded: {
-                                    holdOverlayDragPoint = nil
-                                    holdOverlayEndedNonce += 1
-                                }
+                                )
                             )
-                        )
-                        .onPreferenceChange(ChatBottomOffsetKey.self) { bottomMaxY in
-                            guard scrollViewportHeight > 0 else { return }
-                            let dist = max(0, bottomMaxY - scrollViewportHeight)
-                            scrollMetricsBox.distanceFromBottom = dist
-                            let shouldShowJump = dist > 320
-                            if showJumpToBottom != shouldShowJump {
-                                showJumpToBottom = shouldShowJump
-                            }
-                            if isUserDraggingScroll && dist > 48 {
-                                if isPinnedToBottom {
-                                    isPinnedToBottom = false
-                                    vm.isReaderPinnedToBottom = false
-                                }
-                            } else if dist <= 24 {
-                                if !isPinnedToBottom {
-                                    isPinnedToBottom = true
-                                    vm.isReaderPinnedToBottom = true
-                                }
-                                vm.resetUnreadBelow()
-                            }
                         }
+                        .coordinateSpace(name: "chat-scroll")
                         .scrollDismissesKeyboard(.interactively)
                         .onChange(of: overlayEntryId) { _, next in
                             gestureCoordinator.isOverlayActive = (next != nil)
@@ -759,60 +740,15 @@ private struct ChatContentView: View {
                                 proxy.scrollTo("transcript-tail", anchor: .bottom)
                             }
                         }
-
-                        // "N 条新消息" New Arrivals Pill OR Centered Jump-to-Bottom Button (only after >= 320pt scroll)
-                        if !isPinnedToBottom && (vm.unreadBelowCount > 0 || showJumpToBottom) {
-                            HStack(spacing: 8) {
-                                if vm.unreadBelowCount > 0 {
-                                    Button {
-                                        RokBotHaptics.lightClick()
-                                        if let firstId = vm.firstArrivalEntryId {
-                                            jumpTargetId = firstId
-                                            vm.resetUnreadBelow()
-                                        } else {
-                                            forceScrollTrigger += 1
-                                        }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "arrow.down")
-                                                .font(.system(size: 12, weight: .bold))
-                                            Text(L10n.t("\(vm.unreadBelowCount) 条新消息", "\(vm.unreadBelowCount) new"))
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .monospacedDigit()
-                                        }
-                                        .foregroundStyle(p.accentText)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 30)
-                                        .background(p.blueAccent)
-                                        .clipShape(Capsule())
-                                        .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
-                                    }
-                                    .buttonStyle(RokBotTactileButtonStyle())
-                                    .transition(.scale(scale: 0.9).combined(with: .opacity))
-                                }
-
-                                Button {
-                                    RokBotHaptics.lightClick()
-                                    forceScrollTrigger += 1
-                                } label: {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 16.5, weight: .medium))
-                                        .foregroundStyle(p.textPrimary)
-                                        .frame(width: 34, height: 34)
-                                        .background(p.bgCard)
-                                        .clipShape(Circle())
-                                        .overlay(Circle().stroke(p.borderSubtle, lineWidth: 0.8))
-                                        .shadow(color: Color.black.opacity(p.isDark ? 0.28 : 0.10), radius: 6, y: 2)
-                                }
-                                .buttonStyle(RokBotTactileButtonStyle())
-                            }
-                            .padding(.bottom, vm.isMultiSelectMode ? 12 : (composerFocused ? 68 : max(68, bottomSafeInset + 56)))
-                            .transition(.scale(scale: 0.9).combined(with: .opacity))
-                        }
                     }
 
-                // Floating Composer / Offline / Read Aloud / Failed Sends Dock (anchored close to bottom edge like Android)
+                // Floating Composer Dock: transparent overlays on top, soft fade strictly behind composerBar
                 VStack(spacing: 0) {
+                    if !vm.isMultiSelectMode {
+                        floatingComposerOverlays(palette: p)
+                            .padding(.bottom, 4)
+                    }
+
                     // Read Aloud Mini Bar (visible with Pause/Stop while loading/playing/paused)
                     if !vm.isMultiSelectMode && (vm.isLoadingTTS || vm.audioHelper.isPlayingTTS || vm.audioHelper.isTTSPaused) {
                         ReadAloudMiniBar(
@@ -832,8 +768,8 @@ private struct ChatContentView: View {
                         .transition(.opacity.combined(with: .offset(y: 3)))
                     }
 
-                    // Offline / Reconnecting Retry Banner above composer
-                    if !vm.isMultiSelectMode && session.connectionState != .connected {
+                    // Offline / Reconnecting Retry Banner above composer (only after 8s grace period)
+                    if !vm.isMultiSelectMode && session.shouldShowOfflineUI {
                         OfflineConnectionBanner(
                             state: session.connectionState,
                             palette: p,
@@ -872,33 +808,90 @@ private struct ChatContentView: View {
 
                     if !vm.isMultiSelectMode {
                         composerBar(palette: p)
-                            .overlay(alignment: .top) {
-                                floatingComposerOverlays(palette: p)
-                                    .alignmentGuide(.top) { $0[.bottom] + 2 }
-                            }
                             .padding(.bottom, composerFocused ? 2 : max(0, bottomSafeInset > 14 ? 0 : 4))
+                            .background(
+                                LinearGradient(
+                                    gradient: Gradient(stops: [
+                                        .init(color: p.bgPaper.opacity(0.0), location: 0.0),
+                                        .init(color: p.bgPaper.opacity(scheme == .dark ? 0.58 : 0.62), location: 0.18),
+                                        .init(color: p.bgPaper.opacity(scheme == .dark ? 0.88 : 0.90), location: 0.46),
+                                        .init(color: p.bgPaper.opacity(scheme == .dark ? 0.97 : 0.98), location: 0.74),
+                                        .init(color: p.bgPaper, location: 1.0)
+                                    ]),
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .ignoresSafeArea(edges: .bottom)
+                                .allowsHitTesting(false)
+                            )
                     } else {
                         multiSelectFloatingPill(palette: p)
                             .padding(.bottom, 10)
                             .transition(.opacity.combined(with: .offset(y: 6)))
                     }
                 }
-                .padding(.top, 10)
                 .background(
-                    LinearGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: p.bgPaper.opacity(0.0), location: 0.0),
-                            .init(color: p.bgPaper.opacity(scheme == .dark ? 0.62 : 0.66), location: 0.28),
-                            .init(color: p.bgPaper.opacity(scheme == .dark ? 0.92 : 0.94), location: 0.64),
-                            .init(color: p.bgPaper, location: 1.0)
-                        ]),
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .bottom)
-                    .allowsHitTesting(false)
+                    GeometryReader { dockGeo in
+                        Color.clear.preference(key: BottomDockHeightKey.self, value: dockGeo.size.height)
+                    }
                 )
+                .onPreferenceChange(BottomDockHeightKey.self) { nextH in
+                    let clamped = max(56, nextH)
+                    if abs(clamped - measuredBottomDockHeight) > 1 {
+                        measuredBottomDockHeight = clamped
+                    }
+                }
                 .zIndex(12)
+
+                // Floating Jump-to-Bottom & New Arrivals Pill — ALWAYS above composer dock & transparent suggestions strip
+                if !vm.isMultiSelectMode && (vm.unreadBelowCount > 0 || showJumpToBottom) {
+                    HStack(spacing: 8) {
+                        if vm.unreadBelowCount > 0 {
+                            Button {
+                                RokBotHaptics.lightClick()
+                                if let firstId = vm.firstArrivalEntryId {
+                                    jumpTargetId = firstId
+                                    vm.resetUnreadBelow()
+                                } else {
+                                    forceScrollTrigger += 1
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 13, weight: .bold))
+                                    Text(L10n.t("\(vm.unreadBelowCount) 条新消息", "\(vm.unreadBelowCount) new"))
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(p.accentText)
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .background(p.blueAccent)
+                                .clipShape(Capsule())
+                                .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        }
+
+                        Button {
+                            RokBotHaptics.lightClick()
+                            forceScrollTrigger += 1
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 36, height: 36)
+                                .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                                .frame(width: 42, height: 42)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(RokBotTactileButtonStyle())
+                    }
+                    .padding(.bottom, measuredBottomDockHeight + 8)
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    .zIndex(14)
+                }
 
                 if showTaskProgressCard && shouldShowTaskCapsule {
                     Color.black.opacity(0.001)
@@ -965,6 +958,7 @@ private struct ChatContentView: View {
                         if shouldShowJumpToUnread, let targetId = vm.firstNewEntryId {
                             Button {
                                 RokBotHaptics.lightClick()
+                                seenUnreadAnchorKey = "\(agentId)::\(targetId)"
                                 isPinnedToBottom = false
                                 vm.isReaderPinnedToBottom = false
                                 jumpTargetId = "unread-divider"
@@ -1003,9 +997,6 @@ private struct ChatContentView: View {
             }
         )
         .background(p.bgPaper.ignoresSafeArea())
-        .onPreferenceChange(MessageRowFramesKey.self) { nextFrames in
-            rowFrameRegistry.frames = nextFrames
-        }
         .onAppear {
             pasteboardHasImages = UIPasteboard.general.hasImages
         }
@@ -1045,15 +1036,22 @@ private struct ChatContentView: View {
             }
         }
         .onChange(of: vm.visibleEntries.count) { _, _ in
-            if !hasSeededEntries && !vm.isLoadingInitial {
-                settledEntryIds = Set(vm.visibleEntries.map(\.id))
-                hasSeededEntries = true
+            if !settledTracker.hasSeeded && !vm.isLoadingInitial {
+                settledTracker.ids = Set(vm.visibleEntries.map(\.id))
+                settledTracker.hasSeeded = true
+            } else if vm.isLoadingOlder {
+                settledTracker.ids.formUnion(vm.visibleEntries.map(\.id))
             }
         }
         .onChange(of: vm.isLoadingInitial) { _, loading in
-            if !loading && !hasSeededEntries {
-                settledEntryIds = Set(vm.visibleEntries.map(\.id))
-                hasSeededEntries = true
+            if !loading && !settledTracker.hasSeeded {
+                settledTracker.ids = Set(vm.visibleEntries.map(\.id))
+                settledTracker.hasSeeded = true
+            }
+        }
+        .onChange(of: vm.isLoadingOlder) { wasLoading, nowLoading in
+            if wasLoading && !nowLoading {
+                settledTracker.ids.formUnion(vm.visibleEntries.map(\.id))
             }
         }
         .onChange(of: vm.activeToolName) { _, _ in
@@ -1563,7 +1561,6 @@ private struct ChatContentView: View {
             unreadDividerVisible = false
             autoJumpedUnreadId = nil
             userScrolledSinceOpen = false
-            scrolledEntryId = nil
             vm.onDisappear()
             vm = ChatViewModel(agentId: agentId, session: session)
         }
@@ -1583,12 +1580,25 @@ private struct ChatContentView: View {
         await session.refreshPluginRuntime(agentId: agentId)
     }
 
+    private static func computeKnownBotsHash(_ bots: [AgentSummary]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(bots.count)
+        for b in bots {
+            hasher.combine(b.id)
+            hasher.combine(b.avatarUrl ?? "")
+            hasher.combine(b.avatarVersion ?? "")
+            hasher.combine(b.avatarDataUrl?.count ?? 0)
+        }
+        return hasher.finalize()
+    }
+
     @ViewBuilder
     private func renderItemRow(
         renderItem: TranscriptRenderItem,
         index: Int,
         renderItems: [TranscriptRenderItem],
         knownBots: [AgentSummary],
+        knownBotsHash: Int,
         pendingApprovals: [TranscriptEntry],
         queuedDividerId: String?,
         palette p: RokBotPalette
@@ -1602,19 +1612,22 @@ private struct ChatContentView: View {
 
         if showTs {
             Text(RokBotDateFormatter.chatSeparator(entry.timestampMs))
-                .font(.system(size: RokBotType.timestampSize))
+                .font(.system(size: 13.5))
                 .foregroundStyle(p.textMuted)
-                .padding(.top, prev == nil ? 6 : 20)
-                .padding(.bottom, 12)
+                .padding(.top, prev == nil ? 8 : 22)
+                .padding(.bottom, 16)
         } else {
-            Spacer().frame(height: firstInRun ? 12 : 8)
+            Spacer().frame(height: firstInRun ? 20 : 12)
         }
 
         if vm.firstNewEntryId == entry.id {
             newDivider(palette: p)
                 .id("unread-divider")
-                .padding(.vertical, 6)
-                .onAppear { unreadDividerVisible = true }
+                .padding(.vertical, 8)
+                .onAppear {
+                    unreadDividerVisible = true
+                    seenUnreadAnchorKey = "\(agentId)::\(entry.id)"
+                }
                 .onDisappear { unreadDividerVisible = false }
         }
 
@@ -1683,6 +1696,7 @@ private struct ChatContentView: View {
                 authorAgent: speakerAgent,
                 quotedEntry: quotedEntry,
                 knownBots: knownBots,
+                knownBotsHash: knownBotsHash,
                 globalStyle: session.globalAvatarStyle,
                 isGroup: isGroup,
                 isFirstInRun: firstInRun,
@@ -1695,20 +1709,16 @@ private struct ChatContentView: View {
                 approvalError: vm.approvalErrorByEntryId[entry.id],
                 isMultiSelect: vm.isMultiSelectMode,
                 isSelected: vm.selectedIds.contains(entry.id),
-                isTableDragActive: isTableDragActive,
-                isMediaDragActive: isMediaDragActive,
-                isUserDraggingScroll: isUserDraggingScroll,
-                isOverlayActive: overlayEntryId != nil,
                 timestampPeekOffset: timestampPeekOffset,
                 swipeReplyOffsetX: swipeReplyEntryId == entry.id ? swipeReplyOffset : 0,
                 gestureCoordinator: gestureCoordinator,
                 findQuery: showFindBar ? findQuery : "",
                 isActiveFindEntry: activeMatch?.entryId == entry.id,
                 activeFindOccurrence: activeMatch?.entryId == entry.id ? activeMatch?.occurrenceInEntry ?? 0 : 0,
-                animateEntrance: hasSeededEntries && !settledEntryIds.contains(entry.id),
+                animateEntrance: settledTracker.hasSeeded && !settledTracker.ids.contains(entry.id),
                 vm: vm,
                 http: session.http,
-                onEntranceAnimated: { settledEntryIds.insert(entry.id) },
+                onEntranceAnimated: { settledTracker.ids.insert(entry.id) },
                 onToggleSelect: { vm.toggleSelect(entry) },
                 onQuote: {
                     vm.quoteEntry(entry)
@@ -1785,14 +1795,6 @@ private struct ChatContentView: View {
             .equatable()
             .authorTintScope(speaker: speakerAgent, enabled: isGroup)
             .opacity(liftedHiddenEntryId == entry.id ? 0 : 1)
-            .background(
-                GeometryReader { rowGeo in
-                    Color.clear.preference(
-                        key: MessageRowFramesKey.self,
-                        value: [entry.id: rowGeo.frame(in: .global)]
-                    )
-                }
-            )
             .id(entry.id)
         }
     }
@@ -1814,6 +1816,7 @@ private struct ChatContentView: View {
 
     private func performUnreadAutoJump(unreadId: String, proxy: ScrollViewProxy) {
         autoJumpedUnreadId = unreadId
+        seenUnreadAnchorKey = "\(agentId)::\(unreadId)"
         isPinnedToBottom = false
         vm.isReaderPinnedToBottom = false
         let fallbackId = resolvedScrollTargetId(for: unreadId)
@@ -2014,6 +2017,7 @@ private struct ChatContentView: View {
             authorAgent: speakerAgent,
             quotedEntry: quotedEntry,
             knownBots: knownBots,
+            knownBotsHash: Self.computeKnownBotsHash(knownBots),
             globalStyle: session.globalAvatarStyle,
             isGroup: isGroup,
             isFirstInRun: true,
@@ -2026,10 +2030,6 @@ private struct ChatContentView: View {
             approvalError: nil,
             isMultiSelect: false,
             isSelected: false,
-            isTableDragActive: false,
-            isMediaDragActive: false,
-            isUserDraggingScroll: false,
-            isOverlayActive: true,
             timestampPeekOffset: 0,
             findQuery: "",
             isActiveFindEntry: false,
@@ -2084,14 +2084,14 @@ private struct ChatContentView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                     if otherUnreadCount > 0 {
                         Text("\(otherUnreadCount)")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                            .font(.system(size: 12.5, weight: .bold).monospacedDigit())
                             .foregroundStyle(p.accentText)
                             .padding(.horizontal, 6)
-                            .frame(minWidth: 22, minHeight: 22)
+                            .frame(minWidth: 24, minHeight: 24)
                             .background(p.accent)
                             .clipShape(Capsule())
                     }
@@ -2111,7 +2111,7 @@ private struct ChatContentView: View {
                         AgentAvatarView(
                             agent: agent,
                             members: session.home.memberAvatars(for: agent),
-                            size: 30,
+                            size: 32,
                             showRunningDot: isAgentActiveRunning,
                             globalStyle: session.globalAvatarStyle,
                             http: session.http,
@@ -2120,7 +2120,7 @@ private struct ChatContentView: View {
                     }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(agent?.name ?? agentId)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
                         if let agent, agent.isGroup {
@@ -2163,7 +2163,7 @@ private struct ChatContentView: View {
                     session.startVoiceCall(agentId: agentId)
                 } label: {
                     Image(systemName: "phone.fill")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 21, weight: .medium))
                         .foregroundStyle(isCallingThisBot ? .white : p.textPrimary)
                         .frame(width: controlH, height: controlH)
                         .background {
@@ -3321,9 +3321,9 @@ private struct ChatContentView: View {
                             }
                         } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 18, weight: .medium))
+                                .font(.system(size: 20, weight: .medium))
                                 .foregroundStyle(p.textPrimary)
-                                .frame(width: 36, height: 36)
+                                .frame(width: 38, height: 38)
                                 .background(p.bgSurface2)
                                 .clipShape(Circle())
                         }
@@ -3347,7 +3347,7 @@ private struct ChatContentView: View {
                         ZStack(alignment: .leading) {
                             if vm.composerText.isEmpty {
                                 Text(placeholderText)
-                                    .font(.system(size: RokBotType.inputSize))
+                                    .font(.system(size: 17))
                                     .foregroundStyle(p.textMuted.opacity(0.75))
                                     .padding(.vertical, 8)
                                     .padding(.leading, 1)
@@ -3458,7 +3458,7 @@ private struct ChatContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(p.glassStroke, lineWidth: 0.75))
                 .shadow(color: p.shadowAmbient, radius: 6, y: 2)
                 .padding(.horizontal, 12)
-                .padding(.bottom, max(2, bottomSafeInset > 20 ? 12 : 8))
+                .padding(.bottom, 8)
                 .opacity(isDictationActive ? 0 : 1)
                 .allowsHitTesting(!isDictationActive || isHoldDictating)
                 .contextMenu {
@@ -5257,17 +5257,12 @@ private struct LinkCardPressStyle: ButtonStyle {
 // MARK: - Transcript Row & Special Cards
 
 private struct TranscriptRowView: View, Equatable {
-    nonisolated private static func avatarSignature(_ bots: [AgentSummary]) -> String {
-        bots.map { "\($0.id)|\($0.avatarUrl ?? "")|\($0.avatarVersion ?? "")|\($0.avatarDataUrl?.count ?? 0)" }
-            .joined(separator: ";")
-    }
-
     nonisolated static func == (lhs: TranscriptRowView, rhs: TranscriptRowView) -> Bool {
         lhs.entry == rhs.entry
             && lhs.agent == rhs.agent
             && lhs.authorAgent == rhs.authorAgent
             && lhs.quotedEntry == rhs.quotedEntry
-            && avatarSignature(lhs.knownBots) == avatarSignature(rhs.knownBots)
+            && lhs.knownBotsHash == rhs.knownBotsHash
             && lhs.globalStyle == rhs.globalStyle
             && lhs.isGroup == rhs.isGroup
             && lhs.isFirstInRun == rhs.isFirstInRun
@@ -5280,10 +5275,6 @@ private struct TranscriptRowView: View, Equatable {
             && lhs.approvalError == rhs.approvalError
             && lhs.isMultiSelect == rhs.isMultiSelect
             && lhs.isSelected == rhs.isSelected
-            && lhs.isTableDragActive == rhs.isTableDragActive
-            && lhs.isMediaDragActive == rhs.isMediaDragActive
-            && lhs.isUserDraggingScroll == rhs.isUserDraggingScroll
-            && lhs.isOverlayActive == rhs.isOverlayActive
             && lhs.timestampPeekOffset == rhs.timestampPeekOffset
             && lhs.swipeReplyOffsetX == rhs.swipeReplyOffsetX
             && lhs.findQuery == rhs.findQuery
@@ -5311,6 +5302,7 @@ private struct TranscriptRowView: View, Equatable {
     let authorAgent: AgentSummary?
     let quotedEntry: TranscriptEntry?
     let knownBots: [AgentSummary]
+    let knownBotsHash: Int
     let globalStyle: BotAvatarStyle
     let isGroup: Bool
     let isFirstInRun: Bool
@@ -5323,10 +5315,6 @@ private struct TranscriptRowView: View, Equatable {
     let approvalError: String?
     let isMultiSelect: Bool
     let isSelected: Bool
-    let isTableDragActive: Bool
-    let isMediaDragActive: Bool
-    let isUserDraggingScroll: Bool
-    let isOverlayActive: Bool
     let timestampPeekOffset: CGFloat
     var swipeReplyOffsetX: CGFloat = 0
     var gestureCoordinator: ChatGestureCoordinator? = nil
@@ -5371,12 +5359,6 @@ private struct TranscriptRowView: View, Equatable {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.botTint) private var botTint
     @Environment(\.authorTint) private var authorTint
-    @Environment(\.rokBotListScrolling) private var isListScrolling
-    @State private var dragX: CGFloat = 0
-    @State private var swipeAxisLock: SwipeAxis? = nil
-    @State private var hapticFired = false
-    @State private var pressed = false
-    @State private var isHoldOverlayActive = false
     @State private var entranceAppeared: Bool = true
     @State private var didCheckEntrance = false
 
@@ -5441,26 +5423,6 @@ private struct TranscriptRowView: View, Equatable {
                 }
 
                 ZStack(alignment: .leading) {
-                    if dragX > 6 {
-                        let threshold: CGFloat = 34
-                        let progress = min(1.0, max(0.0, dragX / threshold))
-                        let ready = dragX >= threshold
-                        let accent = botTint.enabled ? botTint.strong : p.blueAccent
-                        ZStack {
-                            Circle()
-                                .fill(ready ? accent : p.bgSurface2)
-                                .frame(width: 28, height: 28)
-                                .overlay(Circle().stroke(ready ? Color.clear : p.border, lineWidth: 1))
-                            Image(systemName: "arrowshape.turn.up.left.fill")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(ready ? (botTint.enabled ? botTint.onSolid : .white) : p.textSecondary)
-                        }
-                        .scaleEffect(ready ? 1.08 : (0.45 + 0.55 * progress))
-                        .opacity(progress)
-                        .animation(RokBotMotion.tactile, value: ready)
-                        .padding(.leading, 4)
-                    }
-
                     VStack(alignment: isUserSide ? .trailing : .leading, spacing: 4) {
                         if let peerId = entry.fromAgent ?? entry.toAgent, !peerId.isEmpty {
                             AgentCommEventRow(
@@ -5490,7 +5452,7 @@ private struct TranscriptRowView: View, Equatable {
                             .padding(.horizontal, isGroup && !isUserSide ? 30 : 4)
                         }
                     }
-                    .scaleEffect(pressed ? 0.97 : (isHighlighted ? 1.02 : 1.0), anchor: isUserSide ? .trailing : .leading)
+                    .scaleEffect(isHighlighted ? 1.02 : 1.0, anchor: isUserSide ? .trailing : .leading)
                     .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isHighlighted)
                     .background(
                         RoundedRectangle(cornerRadius: RokBotRadius.bubble, style: .continuous)
@@ -5498,7 +5460,7 @@ private struct TranscriptRowView: View, Equatable {
                             .padding(-4)
                     )
                     .animation(.easeInOut(duration: 0.24), value: isHighlighted)
-                    .offset(x: swipeReplyOffsetX != 0 ? swipeReplyOffsetX : dragX)
+                    .offset(x: swipeReplyOffsetX)
                 }
             }
             .offset(x: timestampPeekOffset)
@@ -5519,11 +5481,6 @@ private struct TranscriptRowView: View, Equatable {
                         .onTapGesture {
                             onToggleSelect()
                         }
-                }
-            }
-            .onChange(of: isListScrolling) { _, scrolling in
-                if scrolling && pressed {
-                    pressed = false
                 }
             }
         }
@@ -5754,8 +5711,8 @@ private struct TranscriptRowView: View, Equatable {
         }()
 
         Text(baseAttr)
-            .font(.system(size: 17))
-            .lineSpacing(4)
+            .font(.system(size: 17.5))
+            .lineSpacing(5)
             .foregroundStyle(userInk)
             .environment(\.openURL, OpenURLAction { url in
                 if url.scheme == InlineBotMentionHelper.scheme,
@@ -5793,8 +5750,8 @@ private struct TranscriptRowView: View, Equatable {
                 onOpenDeepLink: onOpenDeepLink,
                 onTableDragActive: onTableDragActive
             )
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 11)
             .background(p.assistantBubble)
             .clipShape(assistantBubbleShape)
         } else {
@@ -5817,8 +5774,8 @@ private struct TranscriptRowView: View, Equatable {
                         onOpenDeepLink: onOpenDeepLink,
                         onTableDragActive: onTableDragActive
                     )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 11)
                     .background(p.assistantBubble)
                     .clipShape(assistantBubbleShape)
                 case .table(_, let headers, let alignments, let rows):
@@ -5866,7 +5823,7 @@ private struct TranscriptRowView: View, Equatable {
         if isUser {
             HStack {
                 Spacer(minLength: 44)
-                VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 8) {
                     if let rid = entry.replyTo, !rid.isEmpty {
                         replyToQuotePill(replyId: rid, isUser: true, palette: p)
                     }
@@ -5912,8 +5869,8 @@ private struct TranscriptRowView: View, Equatable {
 
                         if !text.isEmpty {
                             userBubbleTextView(text, userInk: userInk, palette: p)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 10)
                                 .background(userBg)
                                 .clipShape(userBubbleShape)
                                 .opacity(entry.localSendStatus == .sending ? 0.6 : 1.0)

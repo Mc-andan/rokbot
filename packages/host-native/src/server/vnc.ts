@@ -2333,20 +2333,6 @@ export class VncProxy {
       return true;
     }
 
-    if (this.boxManager.isBoxDisabled()) {
-      const htmlBuf = Buffer.from(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RokBot — No-Box Mode</title><style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}.card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head><body><div class="card"><h2>No-Box Mode</h2><p>Cloud Computer (Box) is disabled on this Host (<code>mode=none</code>).</p><p>Switch to <code>host</code> or <code>remote</code> mode in the Admin Console to enable it.</p></div></body></html>`,
-        'utf8',
-      );
-      res.writeHead(503, {
-        'Content-Type': MIME_BY_EXT.html!,
-        'Cache-Control': 'no-store',
-        'Content-Length': String(htmlBuf.length),
-      });
-      res.end(htmlBuf);
-      return true;
-    }
-
     const cookies = parseCookies(req.headers.cookie);
     // Extract query ticket (direct `?ticket=` or nested inside `?path=vnc/...?ticket=...`)
     // BEFORE falling back to cookies so a stale cookie never overrides a fresh URL ticket.
@@ -2362,20 +2348,51 @@ export class VncProxy {
     const effectiveTicket = queryTicket ?? cookies[`rokbot_vnc_${parsed.slot}`];
 
     const valid = this.boxManager.validateVncTicket(effectiveTicket);
+    if (!valid && this.boxManager.isBoxDisabled()) {
+      const htmlBuf = Buffer.from(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RokBot — No-Box Mode</title><style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}.card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head><body><div class="card"><h2>No-Box Mode</h2><p>Cloud Computer (Box) is disabled on this Host (<code>mode=none</code>).</p><p>Switch to <code>local</code>, <code>host</code>, or <code>remote</code> mode in the Admin Console to enable it.</p></div></body></html>`,
+        'utf8',
+      );
+      res.writeHead(503, {
+        'Content-Type': MIME_BY_EXT.html!,
+        'Cache-Control': 'no-store',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(htmlBuf);
+      return true;
+    }
     if (!valid || valid.slot !== parsed.slot) {
       res.writeHead(effectiveTicket ? 403 : 401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: effectiveTicket ? 'invalid or expired vnc ticket' : 'missing vnc ticket' }));
       return true;
     }
 
+    const vncTarget = this.boxManager.getVncTargetForTicket(valid);
+    if (vncTarget.isDisabled) {
+      const htmlBuf = Buffer.from(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>RokBot — No-Box Mode</title><style>body{margin:0;background:#111318;color:#e5e7eb;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;height:100vh}.card{padding:24px 28px;border:1px solid #2a2f3a;border-radius:14px;background:#1a1e26;max-width:460px;text-align:center}code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head><body><div class="card"><h2>No-Box Mode</h2><p>Cloud Computer (Box) is disabled for this Bot or user (<code>mode=none</code>).</p></div></body></html>`,
+        'utf8',
+      );
+      res.writeHead(503, {
+        'Content-Type': MIME_BY_EXT.html!,
+        'Cache-Control': 'no-store',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(htmlBuf);
+      return true;
+    }
+
     const isHtmlAsset = parsed.asset.endsWith('.html');
     const shouldInjectBridge = isHtmlAsset && url.searchParams.get('raw') !== '1';
 
-    const remoteOrigin = this.boxManager.getRemoteVncOrigin(parsed.slot);
+    const remoteOrigin = vncTarget.origin;
     if (remoteOrigin) {
       try {
         const target = new URL(`${remoteOrigin.replace(/\/+$/, '')}/${parsed.asset}${url.search}`);
-        const upstream = await fetch(target, { headers: { Accept: req.headers.accept ?? '*/*' } });
+        const upHeaders: Record<string, string> = { Accept: req.headers.accept ?? '*/*' };
+        if (vncTarget.edgeCookie) upHeaders.Cookie = vncTarget.edgeCookie;
+        if (vncTarget.token) upHeaders.Authorization = `Bearer ${vncTarget.token}`;
+        const upstream = await this.boxManager.getFetchImpl()(target, { headers: upHeaders });
         let buf = Buffer.from(await upstream.arrayBuffer());
         const ext = parsed.asset.split('.').pop() ?? '';
         const contentType = upstream.headers.get('content-type') ?? MIME_BY_EXT[ext] ?? 'application/octet-stream';
@@ -2403,7 +2420,7 @@ export class VncProxy {
     }
 
     if (parsed.asset.endsWith('.html')) {
-      const isHost = this.boxManager.isHostMode();
+      const isHost = vncTarget.isHost;
       const baseHtml = isHost
         ? `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>RokBot Host Box (${parsed.slot})</title><link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -2453,15 +2470,14 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
       return;
     }
 
-    if (this.boxManager.isBoxDisabled()) {
+    const cookies = parseCookies(req.headers.cookie);
+    const ticket = url.searchParams.get('ticket') ?? cookies[`rokbot_vnc_${parsed.slot}`];
+    const valid = this.boxManager.validateVncTicket(ticket);
+    if (!valid && this.boxManager.isBoxDisabled()) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
-
-    const cookies = parseCookies(req.headers.cookie);
-    const ticket = url.searchParams.get('ticket') ?? cookies[`rokbot_vnc_${parsed.slot}`];
-    const valid = this.boxManager.validateVncTicket(ticket);
     if (!valid || valid.slot !== parsed.slot) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -2475,20 +2491,21 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
       return;
     }
 
-    const remoteOrigin = this.boxManager.getRemoteVncOrigin(parsed.slot);
-    if (!remoteOrigin) {
+    const vncTarget = this.boxManager.getVncTargetForTicket(valid);
+    if (vncTarget.isDisabled || !vncTarget.origin) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
 
-    const targetUrl = new URL(remoteOrigin);
+    const targetUrl = new URL(vncTarget.origin);
     const port = Number(targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80));
     const tokenParam = valid.token;
+    const basePath = targetUrl.pathname.replace(/\/+$/, '');
     const upstreamPath =
       parsed.slot === 'desktop'
-        ? '/websockify'
-        : `/websockify${tokenParam ? `?token=${encodeURIComponent(tokenParam)}` : ''}`;
+        ? `${basePath}/websockify`
+        : `${basePath}/websockify${tokenParam ? `?token=${encodeURIComponent(tokenParam)}` : ''}`;
 
     const upstreamHeaders: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(req.headers)) {
@@ -2499,6 +2516,8 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     }
     upstreamHeaders.host = targetUrl.host;
     upstreamHeaders.origin = targetUrl.origin;
+    if (vncTarget.edgeCookie) upstreamHeaders.cookie = vncTarget.edgeCookie;
+    if (vncTarget.token) upstreamHeaders.authorization = `Bearer ${vncTarget.token}`;
 
     const requester = targetUrl.protocol === 'https:' ? https : http;
     const upstreamReq = requester.request({

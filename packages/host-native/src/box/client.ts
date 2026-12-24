@@ -5,8 +5,41 @@ import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { HostLocalBoxClient, type BoxClientLike } from './host-local-box.js';
+import {
+  BOX_QUOTA_PRESETS,
+  assertNoPersistedApiKey,
+  deriveEndpointsFromBox,
+  isLocalHostUrl,
+  normalizeBoxRegistryState,
+  publicBoxRecord,
+  redactBoxSecrets,
+  slugifyBoxId,
+  validateBotId,
+  validateBoxEndpoint,
+  validateBoxId,
+  validateBoxKind,
+  validateTenantBoxPolicy,
+  validateUserBoxConfig,
+  type BoxRegistryState,
+  type DerivedBoxEndpoint,
+  type PublicRegisteredBoxRecord,
+  type RegisteredBoxKind,
+  type RegisteredBoxRecord,
+  type RegisteredBoxStatus,
+  type TenantBoxPolicy,
+  type UserBoxConfig,
+} from './registry.js';
 
 export type { BoxMode, BoxClientLike };
+export type {
+  PublicRegisteredBoxRecord,
+  RegisteredBoxKind,
+  RegisteredBoxRecord,
+  RegisteredBoxStatus,
+  TenantBoxPolicy,
+  UserBoxConfig,
+};
+export { BOX_QUOTA_PRESETS };
 
 export interface BoxRuntimeConfig {
   mode: BoxMode;
@@ -32,6 +65,7 @@ export interface BoxdEndpoint {
   vncBaseUrl?: string;
   desktopVncBaseUrl?: string;
   token: string;
+  edgeCookie?: string;
 }
 
 export interface BoxdExecRequest {
@@ -74,6 +108,10 @@ export interface ForeverBoxStatus {
   agentId: string;
   state: 'running' | 'starting' | 'stopped' | 'error' | 'disabled';
   mode?: BoxMode;
+  boxId?: string | null;
+  boxName?: string | null;
+  boxKind?: RegisteredBoxKind | 'host' | 'none';
+  errorCode?: string;
   workspaceRoot?: string;
   hostname?: string;
   guiAvailable?: boolean;
@@ -85,6 +123,28 @@ export interface ForeverBoxStatus {
   hostVersion: string;
   hostUpdateAvailable: boolean;
   handoff: Record<string, unknown> | null;
+}
+
+export interface ResolvedAgentBox {
+  kind: 'box' | 'host' | 'none' | 'unavailable';
+  source: 'bot' | 'user' | 'global';
+  mode: BoxMode;
+  boxId?: string;
+  boxName?: string;
+  boxKind?: RegisteredBoxKind;
+  endpoint?: DerivedBoxEndpoint;
+  errorCode?: 'E_NO_BOX' | 'E_BOX_UNAVAILABLE';
+  reason?: string;
+}
+
+export interface VncTargetResult {
+  origin: string | null;
+  token?: string;
+  edgeCookie?: string;
+  isHost: boolean;
+  isDisabled: boolean;
+  boxId?: string;
+  reason?: string;
 }
 
 export class BoxdError extends Error {
@@ -105,10 +165,14 @@ export class BoxdClient implements BoxClientLike {
   ) {}
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-    return {
-      Authorization: `Bearer ${this.endpoint.token}`,
-      ...extra,
-    };
+    const out: Record<string, string> = { ...extra };
+    if (this.endpoint.token) {
+      out.Authorization = `Bearer ${this.endpoint.token}`;
+    }
+    if (this.endpoint.edgeCookie) {
+      out.Cookie = this.endpoint.edgeCookie;
+    }
+    return out;
   }
 
   private async requestJson<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
@@ -365,6 +429,7 @@ interface VncTicketEntry {
   token: string;
   deviceId?: string;
   userId?: string;
+  boxId?: string;
   expiresAtMs: number;
 }
 
@@ -418,15 +483,21 @@ export class BoxManager {
       hostGuiEnabled?: boolean;
       hostVncUrl?: string;
       hostVersion?: string;
+      fetchImpl?: typeof fetch;
     } = {},
   ) {}
+
+  getFetchImpl(): typeof fetch {
+    return this.opts.fetchImpl ?? globalThis.fetch;
+  }
 
   private static normalizeMode(raw: unknown): BoxMode | null {
     if (typeof raw !== 'string') return null;
     const v = raw.trim().toLowerCase();
+    if (v === 'local' || v === 'compose' || v === 'builtin') return 'local';
     if (v === 'remote' || v === 'host' || v === 'none') return v;
     if (v === 'disabled' || v === 'off' || v === 'no-box' || v === 'nobox') return 'none';
-    if (v === 'local' || v === 'self') return 'host';
+    if (v === 'self') return 'host';
     return null;
   }
 
@@ -494,7 +565,7 @@ export class BoxManager {
     const current = this.getConfig();
     const nextMode = patch.mode !== undefined ? BoxManager.normalizeMode(patch.mode) : current.mode;
     if (!nextMode) {
-      throw new HttpError(400, 'Invalid box mode (expected remote, host, or none)');
+      throw new HttpError(400, 'Invalid box mode (expected local, remote, host, or none)');
     }
     const nextToken =
       typeof patch.remoteToken === 'string' &&
@@ -525,7 +596,689 @@ export class BoxManager {
 
     this.db.setJsonScope('box_config', next);
     this.hostClients.clear();
+    // Keep built-in local box record synchronized with box_config when present
+    if (next.remoteExecUrl) {
+      const reg = this.readRegistryState();
+      const idx = reg.boxes.findIndex((b) => b.id === 'local' && b.builtin);
+      if (idx >= 0) {
+        const prev = reg.boxes[idx]!;
+        reg.boxes[idx] = {
+          ...prev,
+          kind: isLocalHostUrl(next.remoteExecUrl) ? 'local' : prev.kind,
+          endpoint: {
+            ...prev.endpoint,
+            execUrl: next.remoteExecUrl,
+            ...(next.remoteWindowUrl ? { windowUrl: next.remoteWindowUrl } : {}),
+            ...(next.remoteVncUrl ? { vncUrl: next.remoteVncUrl } : {}),
+            ...(next.remoteDesktopVncUrl ? { desktopVncUrl: next.remoteDesktopVncUrl } : {}),
+            ...(next.remoteToken ? { token: next.remoteToken } : {}),
+          },
+          updatedAtMs: Date.now(),
+        };
+        this.writeRegistryState(reg);
+      }
+    }
     return next;
+  }
+
+  /* ==================== MULTI-BOX REGISTRY & POLICIES ==================== */
+
+  private readRegistryState(): BoxRegistryState {
+    const raw = this.db.getJsonScope<unknown>('box_registry', null);
+    return normalizeBoxRegistryState(raw);
+  }
+
+  private writeRegistryState(state: BoxRegistryState): void {
+    assertNoPersistedApiKey(state, 'box_registry');
+    this.db.setJsonScope('box_registry', state);
+  }
+
+  private buildSyntheticLocalBox(): RegisteredBoxRecord | null {
+    const cfg = this.getConfig();
+    const execUrl = cfg.remoteExecUrl || this.opts.defaultExecUrl || process.env.ROKBOT_BOX_EXEC_URL || '';
+    if (!execUrl) return null;
+    const now = Date.now();
+    const kind: RegisteredBoxKind =
+      cfg.mode === 'local' || isLocalHostUrl(execUrl) ? 'local' : 'remote';
+    return {
+      id: 'local',
+      name: kind === 'local' ? '本机 Box' : '默认执行节点',
+      kind,
+      builtin: true,
+      enabled: true,
+      isDefault: true,
+      hasDesktop: true,
+      status: 'unknown',
+      endpoint: {
+        execUrl,
+        ...(cfg.remoteWindowUrl ? { windowUrl: cfg.remoteWindowUrl } : {}),
+        ...(cfg.remoteVncUrl ? { vncUrl: cfg.remoteVncUrl } : {}),
+        ...(cfg.remoteDesktopVncUrl ? { desktopVncUrl: cfg.remoteDesktopVncUrl } : {}),
+        privateNetwork: isLocalHostUrl(execUrl),
+        ...(cfg.remoteToken ? { token: cfg.remoteToken } : {}),
+      },
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  }
+
+  private getEffectiveRegistryState(): BoxRegistryState {
+    const state = this.readRegistryState();
+    const hasBuiltinLocal = state.boxes.some((b) => b.id === 'local');
+    const cfg = this.getConfig();
+    const localExecUrl = cfg.remoteExecUrl || this.opts.defaultExecUrl || process.env.ROKBOT_BOX_EXEC_URL || '';
+    if (!hasBuiltinLocal && localExecUrl) {
+      const synth = this.buildSyntheticLocalBox();
+      if (synth) {
+        const hasAnyDefault = state.boxes.some((b) => b.isDefault && b.enabled);
+        synth.isDefault = !hasAnyDefault;
+        state.boxes = [synth, ...state.boxes];
+      }
+    }
+    // Ensure at most one enabled box is marked default (or first enabled if none marked)
+    const enabledBoxes = state.boxes.filter((b) => b.enabled !== false);
+    if (enabledBoxes.length > 0) {
+      const existingDef = enabledBoxes.find((b) => b.isDefault);
+      const chosenId = existingDef ? existingDef.id : enabledBoxes[0]!.id;
+      state.boxes = state.boxes.map((b) => ({ ...b, isDefault: b.id === chosenId }));
+    }
+    return state;
+  }
+
+  private persistEffectiveBox(entry: RegisteredBoxRecord): RegisteredBoxRecord {
+    const state = this.readRegistryState();
+    const idx = state.boxes.findIndex((b) => b.id === entry.id);
+    if (idx >= 0) {
+      state.boxes[idx] = entry;
+    } else {
+      state.boxes.push(entry);
+    }
+    this.writeRegistryState(state);
+    return entry;
+  }
+
+  listRegisteredBoxes(): PublicRegisteredBoxRecord[] {
+    return this.getEffectiveRegistryState().boxes.map((b) => publicBoxRecord(b));
+  }
+
+  getRegisteredBox(id: string): PublicRegisteredBoxRecord | null {
+    const found = this.getEffectiveRegistryState().boxes.find((b) => b.id === id);
+    return found ? publicBoxRecord(found) : null;
+  }
+
+  getDefaultRegisteredBox(): PublicRegisteredBoxRecord | null {
+    const boxes = this.getEffectiveRegistryState().boxes;
+    const def = boxes.find((b) => b.isDefault && b.enabled !== false) ?? boxes.find((b) => b.enabled !== false);
+    return def ? publicBoxRecord(def) : null;
+  }
+
+  addRegisteredBox(input: Record<string, unknown>): PublicRegisteredBoxRecord {
+    assertNoPersistedApiKey(input, 'box');
+    const kind = validateBoxKind(input.kind ?? 'remote');
+    const name = String(input.name ?? '').trim() || (kind === 'instabox' ? 'Instabox 云电脑' : kind === 'local' ? '本机 Box' : '远程执行节点');
+    const state = this.readRegistryState();
+    const id = input.id !== undefined && String(input.id).trim()
+      ? validateBoxId(input.id)
+      : slugifyBoxId(name, kind);
+    if (state.boxes.some((b) => b.id === id) || (id === 'local' && this.buildSyntheticLocalBox())) {
+      throw new HttpError(409, `Box "${id}" already exists`);
+    }
+    const epInput = (input.endpoint && typeof input.endpoint === 'object'
+      ? (input.endpoint as Record<string, unknown>)
+      : input) as Record<string, unknown>;
+    const endpoint = validateBoxEndpoint(kind, epInput);
+    const now = Date.now();
+    const enabled = input.enabled !== false;
+    const makeDefault = input.isDefault === true && enabled;
+    const entry: RegisteredBoxRecord = {
+      id,
+      name,
+      kind,
+      builtin: false,
+      enabled,
+      isDefault: makeDefault,
+      hasDesktop: input.hasDesktop !== false,
+      status: enabled ? 'unknown' : 'disabled',
+      endpoint,
+      providerConfig:
+        input.providerConfig && typeof input.providerConfig === 'object' && !Array.isArray(input.providerConfig)
+          ? (input.providerConfig as Record<string, unknown>)
+          : {},
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    if (makeDefault) {
+      state.boxes = state.boxes.map((b) => ({ ...b, isDefault: false }));
+    }
+    state.boxes.push(entry);
+    this.writeRegistryState(state);
+    return publicBoxRecord(this.getEffectiveRegistryState().boxes.find((b) => b.id === id) ?? entry);
+  }
+
+  upsertInstaboxRegisteredBox(params: {
+    machineId: string;
+    name: string;
+    endpointUrl: string;
+    nodeToken: string;
+    edgeCookie: string;
+    gatewayPort: number;
+    desktopReady: boolean;
+    ok: boolean;
+    lastError?: string | null;
+    setAsDefault?: boolean;
+  }): PublicRegisteredBoxRecord {
+    assertNoPersistedApiKey({ name: params.name, endpointUrl: params.endpointUrl }, 'instabox');
+    const state = this.readRegistryState();
+    const existingIdx = state.boxes.findIndex(
+      (b) => b.kind === 'instabox' && b.providerConfig?.machineId === params.machineId,
+    );
+    const now = Date.now();
+    const id =
+      existingIdx >= 0
+        ? state.boxes[existingIdx]!.id
+        : slugifyBoxId(params.name || `instabox-${params.machineId}`, 'instabox');
+    const prev = existingIdx >= 0 ? state.boxes[existingIdx]! : null;
+    const entry: RegisteredBoxRecord = {
+      id,
+      name: params.name || prev?.name || `Instabox (${params.machineId})`,
+      kind: 'instabox',
+      builtin: false,
+      enabled: true,
+      isDefault: params.setAsDefault === true || Boolean(prev?.isDefault),
+      hasDesktop: params.desktopReady || prev?.hasDesktop !== false,
+      status: params.ok ? 'running' : 'starting',
+      endpoint: {
+        url: params.endpointUrl.replace(/\/+$/, ''),
+        privateNetwork: false,
+        token: params.nodeToken,
+        edgeCookie: params.edgeCookie,
+      },
+      providerConfig: {
+        machineId: params.machineId,
+        gatewayPort: params.gatewayPort,
+        access: 'private',
+      },
+      createdAtMs: prev?.createdAtMs ?? now,
+      updatedAtMs: now,
+      lastCheckedAtMs: now,
+      lastError: params.lastError ? redactBoxSecrets(params.lastError, [params.nodeToken, params.edgeCookie]) : null,
+    };
+    if (params.setAsDefault === true) {
+      // Materialize synthetic local box as non-default so setAsDefault actually overrides it
+      const synth = this.buildSyntheticLocalBox();
+      if (synth && !state.boxes.some((b) => b.id === 'local')) {
+        synth.isDefault = false;
+        state.boxes.unshift(synth);
+      }
+      state.boxes = state.boxes.map((b) => ({ ...b, isDefault: false }));
+    }
+    const writeIdx = state.boxes.findIndex((b) => b.id === id);
+    if (writeIdx >= 0) {
+      state.boxes[writeIdx] = entry;
+    } else {
+      state.boxes.push(entry);
+    }
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxesForBoxId(id);
+    return publicBoxRecord(this.getEffectiveRegistryState().boxes.find((b) => b.id === id) ?? entry);
+  }
+
+  updateRegisteredBox(id: string, patch: Record<string, unknown>): PublicRegisteredBoxRecord {
+    assertNoPersistedApiKey(patch, 'box');
+    const eff = this.getEffectiveRegistryState();
+    const current = eff.boxes.find((b) => b.id === id);
+    if (!current) {
+      throw new HttpError(404, `Box "${id}" not found`);
+    }
+    const nextKind = patch.kind !== undefined && !current.builtin ? validateBoxKind(patch.kind) : current.kind;
+    const epInput =
+      patch.endpoint && typeof patch.endpoint === 'object'
+        ? (patch.endpoint as Record<string, unknown>)
+        : patch;
+    const nextEndpoint = validateBoxEndpoint(nextKind, epInput, current.endpoint);
+    const nextEnabled = patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled;
+    const nextName =
+      typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim() : current.name;
+    const updated: RegisteredBoxRecord = {
+      ...current,
+      name: nextName,
+      kind: nextKind,
+      enabled: nextEnabled,
+      isDefault: patch.isDefault === true ? true : patch.isDefault === false ? false : current.isDefault,
+      hasDesktop: patch.hasDesktop !== undefined ? Boolean(patch.hasDesktop) : current.hasDesktop,
+      status: !nextEnabled ? 'disabled' : current.status === 'disabled' ? 'unknown' : current.status,
+      endpoint: nextEndpoint,
+      providerConfig:
+        patch.providerConfig && typeof patch.providerConfig === 'object' && !Array.isArray(patch.providerConfig)
+          ? { ...(current.providerConfig ?? {}), ...(patch.providerConfig as Record<string, unknown>) }
+          : current.providerConfig,
+      updatedAtMs: Date.now(),
+    };
+    const state = this.readRegistryState();
+    if (patch.isDefault === true && nextEnabled) {
+      const synth = this.buildSyntheticLocalBox();
+      if (synth && !state.boxes.some((b) => b.id === 'local')) {
+        synth.isDefault = false;
+        state.boxes.unshift(synth);
+      }
+      state.boxes = state.boxes.map((b) => ({ ...b, isDefault: false }));
+    }
+    const idx = state.boxes.findIndex((b) => b.id === id);
+    if (idx >= 0) {
+      state.boxes[idx] = updated;
+    } else {
+      state.boxes.push(updated);
+    }
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxesForBoxId(id);
+    return publicBoxRecord(this.getEffectiveRegistryState().boxes.find((b) => b.id === id) ?? updated);
+  }
+
+  removeRegisteredBox(id: string): { ok: true; id: string } {
+    const eff = this.getEffectiveRegistryState();
+    const existing = eff.boxes.find((b) => b.id === id);
+    if (!existing) {
+      throw new HttpError(404, `Box "${id}" not found`);
+    }
+    if (existing.builtin) {
+      throw new HttpError(400, 'Built-in local Box cannot be deleted');
+    }
+    const state = this.readRegistryState();
+    state.boxes = state.boxes.filter((b) => b.id !== id);
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxesForBoxId(id);
+    return { ok: true, id };
+  }
+
+  setDefaultRegisteredBox(id: string): PublicRegisteredBoxRecord {
+    const eff = this.getEffectiveRegistryState();
+    const target = eff.boxes.find((b) => b.id === id);
+    if (!target) throw new HttpError(404, `Box "${id}" not found`);
+    if (target.enabled === false) throw new HttpError(400, `Cannot set disabled box "${id}" as default`);
+
+    const state = this.readRegistryState();
+    const synth = this.buildSyntheticLocalBox();
+    if (synth && !state.boxes.some((b) => b.id === 'local')) {
+      synth.isDefault = false;
+      state.boxes.unshift(synth);
+    }
+    state.boxes = state.boxes.map((b) => ({
+      ...b,
+      isDefault: b.id === id,
+      ...(b.id === id ? { updatedAtMs: Date.now() } : {}),
+    }));
+    this.writeRegistryState(state);
+    // Clear cached runtime box rows for agents inheriting the default box
+    this.db.db.prepare("DELETE FROM boxes").run();
+    const res = this.getEffectiveRegistryState().boxes.find((b) => b.id === id)!;
+    return publicBoxRecord(res);
+  }
+
+  async testRegisteredBox(id: string): Promise<{
+    ok: boolean;
+    id: string;
+    status: RegisteredBoxStatus;
+    health?: Record<string, unknown>;
+    error?: string;
+    box: PublicRegisteredBoxRecord;
+  }> {
+    const eff = this.getEffectiveRegistryState();
+    const entry = eff.boxes.find((b) => b.id === id);
+    if (!entry) throw new HttpError(404, `Box "${id}" not found`);
+    const derived = deriveEndpointsFromBox(entry, this.getConfig().remoteToken);
+    if (!derived) {
+      const updated: RegisteredBoxRecord = {
+        ...entry,
+        status: 'unavailable',
+        lastCheckedAtMs: Date.now(),
+        lastError: 'Missing endpoint URL',
+        updatedAtMs: Date.now(),
+      };
+      this.persistEffectiveBox(updated);
+      return { ok: false, id, status: 'unavailable', error: 'Missing endpoint URL', box: publicBoxRecord(updated) };
+    }
+    const secrets = [derived.token, derived.edgeCookie].filter((s): s is string => Boolean(s));
+    const client = new BoxdClient(derived, this.getFetchImpl());
+    try {
+      const health = await client.health(Boolean(derived.token), 4000);
+      const ready = health.ready !== false && health.ok !== false;
+      const status: RegisteredBoxStatus = ready ? 'running' : 'starting';
+      const updated: RegisteredBoxRecord = {
+        ...entry,
+        status,
+        lastCheckedAtMs: Date.now(),
+        lastError: null,
+        updatedAtMs: Date.now(),
+      };
+      this.persistEffectiveBox(updated);
+      return { ok: ready, id, status, health, box: publicBoxRecord(updated) };
+    } catch (err) {
+      const msg = redactBoxSecrets(err instanceof Error ? err.message : String(err), secrets);
+      const updated: RegisteredBoxRecord = {
+        ...entry,
+        status: 'unavailable',
+        lastCheckedAtMs: Date.now(),
+        lastError: msg,
+        updatedAtMs: Date.now(),
+      };
+      this.persistEffectiveBox(updated);
+      return { ok: false, id, status: 'unavailable', error: msg, box: publicBoxRecord(updated) };
+    }
+  }
+
+  private invalidateAgentBoxRow(agentId: string): void {
+    try {
+      this.db.db.prepare('DELETE FROM boxes WHERE agent_id = ?').run(agentId);
+    } catch {
+      // ignore
+    }
+  }
+
+  private invalidateAgentBoxesForBoxId(boxId: string): void {
+    const state = this.readRegistryState();
+    for (const [botId, bound] of Object.entries(state.botBindings)) {
+      if (bound === boxId) this.invalidateAgentBoxRow(botId);
+    }
+    for (const [userId, cfg] of Object.entries(state.userBoxes)) {
+      if (cfg.executionBoxId === boxId) this.invalidateAgentBoxesForUser(userId);
+    }
+  }
+
+  private invalidateAgentBoxesForUser(userId: string): void {
+    try {
+      const agents = this.db.db
+        .prepare('SELECT id FROM agents WHERE owner_user_id = ?')
+        .all(userId) as Array<{ id: string }>;
+      for (const a of agents) {
+        this.invalidateAgentBoxRow(a.id);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  listBotBindings(): Record<string, string> {
+    return { ...this.readRegistryState().botBindings };
+  }
+
+  getBotBinding(botId: string): string | null {
+    return this.readRegistryState().botBindings[botId] ?? null;
+  }
+
+  setBotBinding(botId: string, executionBoxId: unknown): { botId: string; executionBoxId: string | null } {
+    const safeBotId = validateBotId(botId);
+    const raw = String(executionBoxId ?? '').trim();
+    const state = this.readRegistryState();
+    if (!raw || raw.toLowerCase() === 'default') {
+      delete state.botBindings[safeBotId];
+      this.writeRegistryState(state);
+      this.invalidateAgentBoxRow(safeBotId);
+      return { botId: safeBotId, executionBoxId: null };
+    }
+    if (raw.toLowerCase() === 'none' || raw.toLowerCase() === 'host') {
+      state.botBindings[safeBotId] = raw.toLowerCase();
+      this.writeRegistryState(state);
+      this.invalidateAgentBoxRow(safeBotId);
+      return { botId: safeBotId, executionBoxId: raw.toLowerCase() };
+    }
+    const safeBoxId = validateBoxId(raw);
+    const eff = this.getEffectiveRegistryState();
+    if (!eff.boxes.some((b) => b.id === safeBoxId)) {
+      throw new HttpError(404, `Box "${safeBoxId}" not found`);
+    }
+    state.botBindings[safeBotId] = safeBoxId;
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxRow(safeBotId);
+    return { botId: safeBotId, executionBoxId: safeBoxId };
+  }
+
+  clearBotBinding(botId: string): { botId: string; executionBoxId: null } {
+    const safeBotId = validateBotId(botId);
+    const state = this.readRegistryState();
+    delete state.botBindings[safeBotId];
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxRow(safeBotId);
+    return { botId: safeBotId, executionBoxId: null };
+  }
+
+  getTenantBoxPolicy(): TenantBoxPolicy {
+    return this.getEffectiveRegistryState().tenantBoxPolicy;
+  }
+
+  updateTenantBoxPolicy(patch: unknown): TenantBoxPolicy {
+    const state = this.readRegistryState();
+    const next = validateTenantBoxPolicy(patch, state.tenantBoxPolicy);
+    state.tenantBoxPolicy = next;
+    this.writeRegistryState(state);
+    return next;
+  }
+
+  listUserBoxes(): Record<string, UserBoxConfig> {
+    return { ...this.readRegistryState().userBoxes };
+  }
+
+  getUserBoxConfig(userId: string): UserBoxConfig | null {
+    return this.readRegistryState().userBoxes[userId] ?? null;
+  }
+
+  updateUserBoxConfig(userId: string, patch: Record<string, unknown>): UserBoxConfig {
+    const state = this.readRegistryState();
+    const prev = state.userBoxes[userId] ?? null;
+    const defaultPreset =
+      state.tenantBoxPolicy.mode === 'advanced'
+        ? state.tenantBoxPolicy.advanced.pool.defaultPreset
+        : state.tenantBoxPolicy.perUser.defaultPreset;
+    const next = validateUserBoxConfig(patch, prev, defaultPreset);
+    if (
+      next.executionBoxId &&
+      next.executionBoxId !== 'none' &&
+      next.executionBoxId !== 'host'
+    ) {
+      const eff = this.getEffectiveRegistryState();
+      if (!eff.boxes.some((b) => b.id === next.executionBoxId)) {
+        throw new HttpError(404, `Box "${next.executionBoxId}" not found`);
+      }
+    }
+    state.userBoxes[userId] = next;
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxesForUser(userId);
+    return next;
+  }
+
+  clearUserBoxConfig(userId: string): { ok: true; userId: string } {
+    const state = this.readRegistryState();
+    delete state.userBoxes[userId];
+    this.writeRegistryState(state);
+    this.invalidateAgentBoxesForUser(userId);
+    return { ok: true, userId };
+  }
+
+  private resolveExplicitBoxId(
+    boxId: string,
+    source: 'bot' | 'user' | 'global',
+    eff: BoxRegistryState,
+    cfg: BoxRuntimeConfig,
+  ): ResolvedAgentBox {
+    const entry = eff.boxes.find((b) => b.id === boxId);
+    if (!entry) {
+      return {
+        kind: 'unavailable',
+        source,
+        mode: cfg.mode,
+        boxId,
+        errorCode: 'E_BOX_UNAVAILABLE',
+        reason: `Bound box "${boxId}" was deleted or not found. Refusing to fall back to another box.`,
+      };
+    }
+    if (entry.enabled === false || entry.status === 'disabled') {
+      return {
+        kind: 'unavailable',
+        source,
+        mode: entry.kind === 'local' ? 'local' : 'remote',
+        boxId: entry.id,
+        boxName: entry.name,
+        boxKind: entry.kind,
+        errorCode: 'E_BOX_UNAVAILABLE',
+        reason: `Bound box "${entry.name}" (${entry.id}) is disabled. Refusing to fall back to another box.`,
+      };
+    }
+    const endpoint = deriveEndpointsFromBox(entry, cfg.remoteToken);
+    if (!endpoint) {
+      return {
+        kind: 'unavailable',
+        source,
+        mode: entry.kind === 'local' ? 'local' : 'remote',
+        boxId: entry.id,
+        boxName: entry.name,
+        boxKind: entry.kind,
+        errorCode: 'E_BOX_UNAVAILABLE',
+        reason: `Bound box "${entry.name}" (${entry.id}) has no valid endpoint.`,
+      };
+    }
+    return {
+      kind: 'box',
+      source,
+      mode: entry.kind === 'local' ? 'local' : 'remote',
+      boxId: entry.id,
+      boxName: entry.name,
+      boxKind: entry.kind,
+      endpoint,
+    };
+  }
+
+  resolveBoxForUser(userId: string): ResolvedAgentBox {
+    const cfg = this.getConfig();
+    const eff = this.getEffectiveRegistryState();
+    const userCfg = eff.userBoxes[userId];
+    if (userCfg) {
+      if (userCfg.enabled === false || userCfg.executionBoxId === 'none') {
+        return {
+          kind: 'none',
+          source: 'user',
+          mode: 'none',
+          errorCode: 'E_NO_BOX',
+          reason: `User "${userId}" has Box disabled (executionBoxId="none").`,
+        };
+      }
+      if (userCfg.executionBoxId === 'host') {
+        return { kind: 'host', source: 'user', mode: 'host' };
+      }
+      if (userCfg.executionBoxId) {
+        return this.resolveExplicitBoxId(userCfg.executionBoxId, 'user', eff, cfg);
+      }
+      if (userCfg.dedicatedHost) {
+        const fake: RegisteredBoxRecord = {
+          id: `user-${userId}`,
+          name: `User Box (${userId})`,
+          kind: isLocalHostUrl(userCfg.dedicatedHost) ? 'local' : 'remote',
+          enabled: true,
+          isDefault: false,
+          hasDesktop: true,
+          status: 'unknown',
+          endpoint: { url: userCfg.dedicatedHost, privateNetwork: isLocalHostUrl(userCfg.dedicatedHost) },
+          createdAtMs: userCfg.updatedAtMs,
+          updatedAtMs: userCfg.updatedAtMs,
+        };
+        const ep = deriveEndpointsFromBox(fake, cfg.remoteToken);
+        if (ep) {
+          return {
+            kind: 'box',
+            source: 'user',
+            mode: fake.kind === 'local' ? 'local' : 'remote',
+            boxId: fake.id,
+            boxName: fake.name,
+            boxKind: fake.kind,
+            endpoint: ep,
+          };
+        }
+      }
+    }
+    const advOverride = eff.tenantBoxPolicy.advanced.perUserOverrides[userId];
+    if (advOverride?.executionBoxId) {
+      if (advOverride.executionBoxId === 'none') {
+        return { kind: 'none', source: 'user', mode: 'none', errorCode: 'E_NO_BOX' };
+      }
+      if (advOverride.executionBoxId === 'host') {
+        return { kind: 'host', source: 'user', mode: 'host' };
+      }
+      return this.resolveExplicitBoxId(advOverride.executionBoxId, 'user', eff, cfg);
+    }
+    if (cfg.mode === 'none') return { kind: 'none', source: 'global', mode: 'none' };
+    if (cfg.mode === 'host') return { kind: 'host', source: 'global', mode: 'host' };
+    const defBox = eff.boxes.find((b) => b.isDefault && b.enabled !== false) ?? eff.boxes.find((b) => b.enabled !== false);
+    if (defBox) {
+      const ep = deriveEndpointsFromBox(defBox, cfg.remoteToken);
+      if (ep) {
+        return {
+          kind: 'box',
+          source: 'global',
+          mode: defBox.kind === 'local' ? 'local' : cfg.mode,
+          boxId: defBox.id,
+          boxName: defBox.name,
+          boxKind: defBox.kind,
+          endpoint: ep,
+        };
+      }
+    }
+    return { kind: 'unavailable', source: 'global', mode: cfg.mode, reason: 'No box endpoint configured' };
+  }
+
+  resolveBoxForAgent(agentId: string, userId?: string): ResolvedAgentBox {
+    const cfg = this.getConfig();
+    const eff = this.getEffectiveRegistryState();
+    const botBinding = eff.botBindings[agentId];
+    if (botBinding) {
+      if (botBinding === 'none') {
+        return {
+          kind: 'none',
+          source: 'bot',
+          mode: 'none',
+          errorCode: 'E_NO_BOX',
+          reason: `Bot "${agentId}" is configured in no-box mode (executionBoxId="none").`,
+        };
+      }
+      if (botBinding === 'host') {
+        return { kind: 'host', source: 'bot', mode: 'host' };
+      }
+      return this.resolveExplicitBoxId(botBinding, 'bot', eff, cfg);
+    }
+    let ownerUserId = userId;
+    if (!ownerUserId) {
+      try {
+        const agRow = this.db.db.prepare('SELECT owner_user_id FROM agents WHERE id = ?').get(agentId) as
+          | { owner_user_id?: string }
+          | undefined;
+        if (agRow?.owner_user_id) ownerUserId = agRow.owner_user_id;
+      } catch {
+        // ignore
+      }
+    }
+    if (ownerUserId) {
+      return this.resolveBoxForUser(ownerUserId);
+    }
+    if (cfg.mode === 'none') return { kind: 'none', source: 'global', mode: 'none' };
+    if (cfg.mode === 'host') return { kind: 'host', source: 'global', mode: 'host' };
+    const defBox = eff.boxes.find((b) => b.isDefault && b.enabled !== false) ?? eff.boxes.find((b) => b.enabled !== false);
+    if (defBox) {
+      const ep = deriveEndpointsFromBox(defBox, cfg.remoteToken);
+      if (ep) {
+        return {
+          kind: 'box',
+          source: 'global',
+          mode: defBox.kind === 'local' ? 'local' : cfg.mode,
+          boxId: defBox.id,
+          boxName: defBox.name,
+          boxKind: defBox.kind,
+          endpoint: ep,
+        };
+      }
+    }
+    return { kind: 'unavailable', source: 'global', mode: cfg.mode, reason: 'No box endpoint configured' };
+  }
+
+  isBoxDisabledForAgent(agentId: string, userId?: string): boolean {
+    const resolved = this.resolveBoxForAgent(agentId, userId);
+    return resolved.kind === 'none';
   }
 
   getMode(): BoxMode {
@@ -563,7 +1316,13 @@ export class BoxManager {
 
   getDefaultEndpoint(): BoxdEndpoint | null {
     const cfg = this.getConfig();
-    if (cfg.mode !== 'remote') return null;
+    if (cfg.mode === 'none' || cfg.mode === 'host') return null;
+    const eff = this.getEffectiveRegistryState();
+    const defBox = eff.boxes.find((b) => b.isDefault && b.enabled !== false) ?? eff.boxes.find((b) => b.enabled !== false);
+    if (defBox) {
+      const derived = deriveEndpointsFromBox(defBox, cfg.remoteToken);
+      if (derived) return derived;
+    }
     const execUrl = cfg.remoteExecUrl;
     const windowUrl = cfg.remoteWindowUrl;
     const token = cfg.remoteToken;
@@ -584,26 +1343,39 @@ export class BoxManager {
     };
   }
 
-  getClientForAgent(agentId: string): BoxClientLike | null {
-    const mode = this.getMode();
-    if (mode === 'none') return null;
-    if (mode === 'host') return this.getOrCreateHostClient(agentId);
+  getClientForAgent(agentId: string, userId?: string): BoxClientLike | null {
+    const resolved = this.resolveBoxForAgent(agentId, userId);
+    if (resolved.kind === 'none' || resolved.kind === 'unavailable') return null;
+    if (resolved.kind === 'host') return this.getOrCreateHostClient(agentId);
+    const targetEndpoint = resolved.endpoint;
+    if (!targetEndpoint) return null;
+
+    // Only reuse a per-agent fork row when it belongs to the exact same resolved Box host/endpoint
     const row = this.db.db.prepare('SELECT * FROM boxes WHERE agent_id = ?').get(agentId) as
       | Record<string, unknown>
       | undefined;
-    if (row && String(row.exec_url) && String(row.exec_url) !== 'host://local') {
-      const def = this.getDefaultEndpoint();
-      const cfg = this.getConfig();
-      return new BoxdClient({
-        execBaseUrl: String(row.exec_url),
-        windowBaseUrl: String(row.gui_url || String(row.exec_url).replace(':1337', ':1339')),
-        vncBaseUrl: String(row.vnc_url || def?.vncBaseUrl || String(row.exec_url).replace(':1337', ':6081')),
-        ...(def?.desktopVncBaseUrl ? { desktopVncBaseUrl: def.desktopVncBaseUrl } : {}),
-        token: String(row.token || cfg.remoteToken || ''),
-      });
+    if (row && row.fork_id && String(row.exec_url) && String(row.exec_url) !== 'host://local') {
+      try {
+        const rowHost = new URL(String(row.exec_url)).hostname;
+        const targetHost = new URL(targetEndpoint.execBaseUrl).hostname;
+        if (rowHost === targetHost) {
+          return new BoxdClient(
+            {
+              execBaseUrl: String(row.exec_url),
+              windowBaseUrl: String(row.gui_url || String(row.exec_url).replace(':1337', ':1339')),
+              vncBaseUrl: String(row.vnc_url || targetEndpoint.vncBaseUrl || String(row.exec_url).replace(':1337', ':6081')),
+              ...(targetEndpoint.desktopVncBaseUrl ? { desktopVncBaseUrl: targetEndpoint.desktopVncBaseUrl } : {}),
+              token: String(row.token || targetEndpoint.token || ''),
+              ...(targetEndpoint.edgeCookie ? { edgeCookie: targetEndpoint.edgeCookie } : {}),
+            },
+            this.getFetchImpl(),
+          );
+        }
+      } catch {
+        // ignore URL parse error and fall through to resolved endpoint
+      }
     }
-    const def = this.getDefaultEndpoint();
-    return def ? new BoxdClient(def) : null;
+    return new BoxdClient(targetEndpoint, this.getFetchImpl());
   }
 
   private pruneExpiredVncTickets(now = Date.now()): void {
@@ -618,7 +1390,7 @@ export class BoxManager {
     agentId: string,
     slot: 'desktop' | 'fork' = 'desktop',
     vncToken = '1',
-    binding?: { deviceId?: string; userId?: string },
+    binding?: { deviceId?: string; userId?: string; boxId?: string },
   ): string {
     this.pruneExpiredVncTickets();
     const ticket = newToken();
@@ -628,6 +1400,7 @@ export class BoxManager {
       token: vncToken,
       ...(binding?.deviceId ? { deviceId: binding.deviceId } : {}),
       ...(binding?.userId ? { userId: binding.userId } : {}),
+      ...(binding?.boxId ? { boxId: binding.boxId } : {}),
       expiresAtMs: Date.now() + VNC_TICKET_TTL_MS,
     });
     return ticket;
@@ -635,7 +1408,7 @@ export class BoxManager {
 
   validateVncTicket(
     ticket: string | null | undefined,
-  ): { agentId: string; slot: 'desktop' | 'fork'; token: string; userId?: string; deviceId?: string } | null {
+  ): { agentId: string; slot: 'desktop' | 'fork'; token: string; userId?: string; deviceId?: string; boxId?: string } | null {
     if (!ticket) return null;
     const now = Date.now();
     this.pruneExpiredVncTickets(now);
@@ -652,6 +1425,7 @@ export class BoxManager {
       token: entry.token,
       ...(entry.userId ? { userId: entry.userId } : {}),
       ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+      ...(entry.boxId ? { boxId: entry.boxId } : {}),
     };
   }
 
@@ -707,16 +1481,20 @@ export class BoxManager {
   }
 
   async getStatus(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
-    const mode = this.getMode();
+    const resolved = this.resolveBoxForAgent(agentId, binding?.userId);
     const hostVersion = this.opts.hostVersion ?? '0.0.0';
-    if (mode === 'none') {
+    if (resolved.kind === 'none') {
       return {
         agentId,
         state: 'disabled',
         mode: 'none',
+        boxId: null,
+        boxName: null,
+        boxKind: 'none',
+        ...(resolved.errorCode ? { errorCode: resolved.errorCode } : {}),
         guiAvailable: false,
         vncAvailable: false,
-        reason: 'Box is disabled on this Host (mode=none)',
+        reason: resolved.reason ?? 'Box is disabled on this Host (mode=none)',
         vncUrl: '',
         windows: [],
         imageUpdateAvailable: false,
@@ -726,7 +1504,28 @@ export class BoxManager {
       };
     }
 
-    if (mode === 'host') {
+    if (resolved.kind === 'unavailable' && resolved.errorCode === 'E_BOX_UNAVAILABLE') {
+      return {
+        agentId,
+        state: 'error',
+        mode: resolved.mode,
+        boxId: resolved.boxId ?? null,
+        boxName: resolved.boxName ?? null,
+        boxKind: resolved.boxKind,
+        errorCode: resolved.errorCode,
+        guiAvailable: false,
+        vncAvailable: false,
+        reason: resolved.reason ?? 'Bound box is unavailable',
+        vncUrl: '',
+        windows: [],
+        imageUpdateAvailable: false,
+        hostVersion,
+        hostUpdateAvailable: false,
+        handoff: null,
+      };
+    }
+
+    if (resolved.kind === 'host') {
       const cfg = this.getConfig();
       const client = this.getOrCreateHostClient(agentId);
       const gui = client.getGuiCapability();
@@ -740,6 +1539,9 @@ export class BoxManager {
         agentId,
         state: 'running',
         mode: 'host',
+        boxId: 'host',
+        boxName: os.hostname(),
+        boxKind: 'host',
         workspaceRoot: client.getWorkspaceRoot(),
         hostname: os.hostname(),
         guiAvailable: gui.available,
@@ -758,14 +1560,14 @@ export class BoxManager {
       | undefined;
     const slot: 'desktop' | 'fork' = row?.fork_id ? 'fork' : 'desktop';
     const vncToken = row?.vnc_token ? String(row.vnc_token) : '1';
-    const ticket = this.issueVncTicket(agentId, slot, vncToken, binding);
+    const ticket = this.issueVncTicket(agentId, slot, vncToken, { ...binding, ...(resolved.boxId ? { boxId: resolved.boxId } : {}) });
     const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? vncToken : undefined);
 
-    const client = this.getClientForAgent(agentId);
+    const client = this.getClientForAgent(agentId, binding?.userId);
     let state: ForeverBoxStatus['state'] = (row?.state as ForeverBoxStatus['state']) ?? 'stopped';
     if (client) {
       try {
-        const h = await client.health(false, 2500);
+        const h = await client.health(Boolean(resolved.endpoint?.token), 2500);
         state = h.ready ? 'running' : 'starting';
         if (state === 'running' && row?.fork_id && client instanceof BoxdClient) {
           void this.bootstrapForkDesktop(Number(row.fork_id), client);
@@ -775,11 +1577,15 @@ export class BoxManager {
       }
     }
 
+    const vncOrigin = this.resolveVncOriginForEndpoint(resolved.endpoint ?? null, slot);
     return {
       agentId,
       state,
-      mode: 'remote',
-      vncAvailable: Boolean(this.getRemoteVncOrigin(slot)),
+      mode: resolved.mode,
+      boxId: resolved.boxId ?? null,
+      boxName: resolved.boxName ?? null,
+      boxKind: resolved.boxKind,
+      vncAvailable: Boolean(vncOrigin),
       vncUrl,
       windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
@@ -790,16 +1596,41 @@ export class BoxManager {
   }
 
   async ensureBox(agentId: string, binding?: { deviceId?: string; userId?: string }): Promise<ForeverBoxStatus> {
-    const mode = this.getMode();
+    const resolved = this.resolveBoxForAgent(agentId, binding?.userId);
     const hostVersion = this.opts.hostVersion ?? '0.0.0';
-    if (mode === 'none') {
+    if (resolved.kind === 'none') {
       return {
         agentId,
         state: 'disabled',
         mode: 'none',
+        boxId: null,
+        boxName: null,
+        boxKind: 'none',
+        ...(resolved.errorCode ? { errorCode: resolved.errorCode } : {}),
         guiAvailable: false,
         vncAvailable: false,
-        reason: 'Box is disabled on this Host (mode=none)',
+        reason: resolved.reason ?? 'Box is disabled on this Host (mode=none)',
+        vncUrl: '',
+        windows: [],
+        imageUpdateAvailable: false,
+        hostVersion,
+        hostUpdateAvailable: false,
+        handoff: null,
+      };
+    }
+
+    if (resolved.kind === 'unavailable' && resolved.errorCode === 'E_BOX_UNAVAILABLE') {
+      return {
+        agentId,
+        state: 'error',
+        mode: resolved.mode,
+        boxId: resolved.boxId ?? null,
+        boxName: resolved.boxName ?? null,
+        boxKind: resolved.boxKind,
+        errorCode: resolved.errorCode,
+        guiAvailable: false,
+        vncAvailable: false,
+        reason: resolved.reason ?? 'Bound box is unavailable',
         vncUrl: '',
         windows: [],
         imageUpdateAvailable: false,
@@ -814,7 +1645,7 @@ export class BoxManager {
       | Record<string, unknown>
       | undefined;
 
-    if (mode === 'host') {
+    if (resolved.kind === 'host') {
       const cfg = this.getConfig();
       const client = this.getOrCreateHostClient(agentId);
       const workspaceRoot = client.getWorkspaceRoot();
@@ -843,6 +1674,9 @@ export class BoxManager {
         agentId,
         state: 'running',
         mode: 'host',
+        boxId: 'host',
+        boxName: os.hostname(),
+        boxKind: 'host',
         workspaceRoot,
         hostname: os.hostname(),
         guiAvailable: gui.available,
@@ -856,7 +1690,7 @@ export class BoxManager {
       };
     }
 
-    const def = this.getDefaultEndpoint();
+    const def = resolved.endpoint ?? null;
 
     let state: ForeverBoxStatus['state'] = 'running';
     let execUrl = def?.execBaseUrl ?? '';
@@ -867,18 +1701,28 @@ export class BoxManager {
     let vncToken: string | null = existing?.vnc_token ? String(existing.vnc_token) : '1';
 
     if (def) {
-      const client = new BoxdClient(def);
+      const client = new BoxdClient(def, this.getFetchImpl());
       try {
-        await client.health(false, 2500);
-        if (agentId !== 'main' && forkId && existing?.exec_url && String(existing.exec_url) !== def.execBaseUrl) {
+        await client.health(Boolean(def.token), 2500);
+        // Only try boxd forks on local/multi-port boxd (skip on single-port instabox gateways)
+        const allowFork = resolved.boxKind !== 'instabox' && agentId !== 'main';
+        if (!allowFork) {
+          forkId = null;
+          forkPort = null;
+          vncToken = '1';
+        } else if (forkId && existing?.exec_url && String(existing.exec_url) !== def.execBaseUrl) {
           const existingForkExec = String(existing.exec_url);
           const existingForkGui = String(existing.gui_url || existingForkExec);
           try {
-            const forkClient = new BoxdClient({
-              execBaseUrl: existingForkExec,
-              windowBaseUrl: existingForkGui,
-              token: def.token,
-            });
+            const forkClient = new BoxdClient(
+              {
+                execBaseUrl: existingForkExec,
+                windowBaseUrl: existingForkGui,
+                token: def.token,
+                ...(def.edgeCookie ? { edgeCookie: def.edgeCookie } : {}),
+              },
+              this.getFetchImpl(),
+            );
             await forkClient.health(false, 1500);
             execUrl = existingForkExec;
             guiUrl = existingForkGui;
@@ -890,19 +1734,21 @@ export class BoxManager {
             vncToken = '1';
           }
         }
-        // Create an isolated fork for non-main bots if boxd supports forks and fork port is reachable
-        if (agentId !== 'main' && !forkId) {
+        if (allowFork && !forkId) {
           try {
             const fork = await client.createFork({ name: agentId, gui: true });
             const u = new URL(def.execBaseUrl);
             u.port = String(fork.port);
             const forkExecUrl = u.toString().replace(/\/+$/, '');
             try {
-              const newForkClient = new BoxdClient({
-                execBaseUrl: forkExecUrl,
-                windowBaseUrl: forkExecUrl,
-                token: def.token,
-              });
+              const newForkClient = new BoxdClient(
+                {
+                  execBaseUrl: forkExecUrl,
+                  windowBaseUrl: forkExecUrl,
+                  token: def.token,
+                },
+                this.getFetchImpl(),
+              );
               await newForkClient.health(false, 1500);
               forkId = fork.id;
               forkPort = fork.port;
@@ -911,7 +1757,6 @@ export class BoxManager {
               guiUrl = forkExecUrl;
               await this.bootstrapForkDesktop(fork.id, newForkClient);
             } catch {
-              // Fork port (e.g. 14001) isn't published to Host — fall back cleanly to desktop slot
               try {
                 await client.deleteFork(fork.id, true);
               } catch {
@@ -932,7 +1777,6 @@ export class BoxManager {
         state = 'error';
       }
     } else {
-      // Built-in local virtual box state when no external boxd daemon is attached
       state = 'running';
     }
 
@@ -954,7 +1798,7 @@ export class BoxManager {
       .run(
         existing?.id ? String(existing.id) : uuid(),
         agentId,
-        `box-${agentId}`,
+        resolved.boxName || `box-${agentId}`,
         execUrl,
         guiUrl,
         vncUrlBase,
@@ -967,14 +1811,17 @@ export class BoxManager {
       );
 
     const slot: 'desktop' | 'fork' = forkId ? 'fork' : 'desktop';
-    const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1', binding);
+    const ticket = this.issueVncTicket(agentId, slot, vncToken ?? '1', { ...binding, ...(resolved.boxId ? { boxId: resolved.boxId } : {}) });
     const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? (vncToken ?? undefined) : undefined);
 
     return {
       agentId,
       state,
-      mode: 'remote',
-      vncAvailable: Boolean(this.getRemoteVncOrigin(slot)),
+      mode: resolved.mode,
+      boxId: resolved.boxId ?? null,
+      boxName: resolved.boxName ?? null,
+      boxKind: resolved.boxKind,
+      vncAvailable: Boolean(this.resolveVncOriginForEndpoint(def, slot)),
       vncUrl,
       windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,
@@ -1003,18 +1850,12 @@ export class BoxManager {
     return this.db.db.prepare('SELECT * FROM boxes ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[];
   }
 
-  getRemoteVncOrigin(slot: 'desktop' | 'fork'): string | null {
-    const cfg = this.getConfig();
-    if (cfg.mode === 'none') return null;
-    if (cfg.mode === 'host') {
-      return cfg.hostVncUrl ? cfg.hostVncUrl.replace(/\/+$/, '') : null;
-    }
-    const def = this.getDefaultEndpoint();
+  private resolveVncOriginForEndpoint(def: BoxdEndpoint | null, slot: 'desktop' | 'fork'): string | null {
+    if (!def) return null;
     if (slot === 'desktop') {
-      const explicitDesktop =
-        def?.desktopVncBaseUrl ?? cfg.remoteDesktopVncUrl ?? '';
+      const explicitDesktop = def.desktopVncBaseUrl ?? '';
       if (explicitDesktop) return explicitDesktop.replace(/\/+$/, '');
-      if (!def?.vncBaseUrl) return null;
+      if (!def.vncBaseUrl) return null;
       try {
         const u = new URL(def.vncBaseUrl);
         if (u.port === '6081') {
@@ -1032,37 +1873,141 @@ export class BoxManager {
         return def.vncBaseUrl.replace(/:6081(\/|$)/, ':6080$1').replace(/:16081(\/|$)/, ':16080$1');
       }
     }
-    return def?.vncBaseUrl ? def.vncBaseUrl.replace(/\/+$/, '') : null;
+    return def.vncBaseUrl ? def.vncBaseUrl.replace(/\/+$/, '') : null;
   }
 
-  async doctor(agentId = 'main'): Promise<Record<string, unknown>> {
-    const mode = this.getMode();
-    if (mode === 'none') {
+  getVncTargetForTicket(ticket: {
+    agentId: string;
+    slot: 'desktop' | 'fork';
+    token: string;
+    userId?: string;
+    boxId?: string;
+  }): VncTargetResult {
+    const cfg = this.getConfig();
+    if (ticket.boxId && ticket.boxId !== 'host') {
+      const eff = this.getEffectiveRegistryState();
+      const resolved = this.resolveExplicitBoxId(ticket.boxId, 'bot', eff, cfg);
+      if (resolved.kind === 'unavailable') {
+        return { origin: null, isHost: false, isDisabled: false, boxId: ticket.boxId, reason: resolved.reason };
+      }
+      if (resolved.endpoint) {
+        return {
+          origin: this.resolveVncOriginForEndpoint(resolved.endpoint, ticket.slot),
+          token: resolved.endpoint.token || undefined,
+          edgeCookie: resolved.endpoint.edgeCookie || undefined,
+          isHost: false,
+          isDisabled: false,
+          boxId: resolved.boxId,
+        };
+      }
+    }
+    const resolved = this.resolveBoxForAgent(ticket.agentId, ticket.userId);
+    if (resolved.kind === 'none') {
+      return { origin: null, isHost: false, isDisabled: true, reason: resolved.reason };
+    }
+    if (resolved.kind === 'host') {
+      return {
+        origin: cfg.hostVncUrl ? cfg.hostVncUrl.replace(/\/+$/, '') : null,
+        isHost: true,
+        isDisabled: false,
+        boxId: 'host',
+      };
+    }
+    if (resolved.kind === 'unavailable' || !resolved.endpoint) {
+      return { origin: null, isHost: false, isDisabled: false, boxId: resolved.boxId, reason: resolved.reason };
+    }
+    return {
+      origin: this.resolveVncOriginForEndpoint(resolved.endpoint, ticket.slot),
+      token: resolved.endpoint.token || undefined,
+      edgeCookie: resolved.endpoint.edgeCookie || undefined,
+      isHost: false,
+      isDisabled: false,
+      boxId: resolved.boxId,
+    };
+  }
+
+  getRemoteVncOrigin(slot: 'desktop' | 'fork'): string | null {
+    const cfg = this.getConfig();
+    if (cfg.mode === 'none') return null;
+    if (cfg.mode === 'host') {
+      return cfg.hostVncUrl ? cfg.hostVncUrl.replace(/\/+$/, '') : null;
+    }
+    const def = this.getDefaultEndpoint();
+    return this.resolveVncOriginForEndpoint(def, slot);
+  }
+
+  async doctor(agentId = 'main', explicitBoxId?: string): Promise<Record<string, unknown>> {
+    if (explicitBoxId) {
+      const tested = await this.testRegisteredBox(explicitBoxId);
+      return {
+        ok: tested.ok,
+        mode: tested.box.kind === 'local' ? 'local' : 'remote',
+        boxId: tested.box.id,
+        boxName: tested.box.name,
+        boxKind: tested.box.kind,
+        health: tested.health,
+        ...(tested.error ? { error: tested.error } : {}),
+        vncOrigin: this.resolveVncOriginForEndpoint(
+          deriveEndpointsFromBox(
+            this.getEffectiveRegistryState().boxes.find((b) => b.id === explicitBoxId)!,
+            this.getConfig().remoteToken,
+          ),
+          'desktop',
+        ),
+      };
+    }
+    const resolved = this.resolveBoxForAgent(agentId);
+    if (resolved.kind === 'none') {
       return {
         ok: true,
         mode: 'none',
-        message: 'Box is disabled on this Host (mode=none). Cloud computer tools are hidden.',
+        message: resolved.reason ?? 'Box is disabled on this Host (mode=none). Cloud computer tools are hidden.',
       };
     }
-    if (mode === 'host') {
+    if (resolved.kind === 'host') {
       return this.getOrCreateHostClient(agentId).doctor();
+    }
+    if (resolved.kind === 'unavailable') {
+      return {
+        ok: false,
+        mode: resolved.mode,
+        boxId: resolved.boxId,
+        boxName: resolved.boxName,
+        boxKind: resolved.boxKind,
+        errorCode: resolved.errorCode,
+        error: resolved.reason ?? 'Box is not configured (set ROKBOT_BOX_EXEC_URL or switch to host/none mode).',
+      };
     }
     const client = this.getClientForAgent(agentId);
     if (!client) {
       return {
         ok: false,
-        mode: 'remote',
-        error: 'Remote boxd is not configured (set ROKBOT_BOX_EXEC_URL or switch to host/none mode).',
+        mode: resolved.mode,
+        error: 'Box is not configured (set ROKBOT_BOX_EXEC_URL or switch to host/none mode).',
       };
     }
     try {
-      const health = await client.health(true, 3000);
-      return { ok: true, mode: 'remote', health, vncOrigin: this.getRemoteVncOrigin('desktop') };
+      const health = await client.health(Boolean(resolved.endpoint?.token), 3000);
+      return {
+        ok: true,
+        mode: resolved.mode,
+        boxId: resolved.boxId,
+        boxName: resolved.boxName,
+        boxKind: resolved.boxKind,
+        health,
+        vncOrigin: this.resolveVncOriginForEndpoint(resolved.endpoint ?? null, 'desktop'),
+      };
     } catch (err) {
       return {
         ok: false,
-        mode: 'remote',
-        error: err instanceof Error ? err.message : String(err),
+        mode: resolved.mode,
+        boxId: resolved.boxId,
+        boxName: resolved.boxName,
+        boxKind: resolved.boxKind,
+        error: redactBoxSecrets(err instanceof Error ? err.message : String(err), [
+          resolved.endpoint?.token,
+          resolved.endpoint?.edgeCookie,
+        ]),
       };
     }
   }

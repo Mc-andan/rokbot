@@ -121,12 +121,13 @@ enum class SettingsSubpageRoute(val route: String) {
 internal fun friendlySoundLabel(soundKey: String, isZh: Boolean): String {
     val norm = soundKey.trim().lowercase().replace('-', '_')
     return when (norm) {
-        "ping_1_open_blip", "1_open_blip" -> if (isZh) "清脆提示音" else "Open Blip"
-        "ping_2_tick", "2_tick" -> if (isZh) "轻柔滴答" else "Soft Tick"
-        "ping_3_double_tick", "3_double_tick" -> if (isZh) "双音滴答" else "Double Tick"
-        "ping_4_chime_a", "4_chime_a" -> if (isZh) "柔和铃音 A" else "Chime A"
-        "ping_5_chime_b", "5_chime_b" -> if (isZh) "清亮铃音 B" else "Chime B"
-        else -> if (isZh) "清脆提示音" else "Open Blip"
+        "ping_1_open_blip", "1_open_blip" -> if (isZh) "轻柔提示音" else "Open Blip"
+        "ping_2_tick", "2_tick" -> if (isZh) "清脆滴答" else "Tick"
+        "ping_3_double_tick", "3_double_tick" -> if (isZh) "双响提示" else "Double Tick"
+        "ping_4_chime_a", "4_chime_a" -> if (isZh) "铃音 A" else "Chime A"
+        "ping_5_chime_b", "5_chime_b" -> if (isZh) "铃音 B" else "Chime B"
+        "custom" -> if (isZh) "自定义" else "Custom"
+        else -> if (isZh) "轻柔提示音" else "Open Blip"
     }
 }
 
@@ -650,11 +651,125 @@ fun SoundPreviewSubpage(
     val haptics = rememberRokBotHaptics()
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var playingSoundKey by remember { mutableStateOf<String?>(null) }
+    var customSoundName by remember {
+        mutableStateOf(
+            Storage.getStringPref(context, NotificationService.PREF_CUSTOM_SOUND_NAME, "").orEmpty()
+        )
+    }
+    var hasCustomSound by remember {
+        mutableStateOf(NotificationService.getCustomSoundFile(context) != null)
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             activePlayer?.release()
             playingSoundKey = null
+        }
+    }
+
+    fun playCustomPreview() {
+        val file = NotificationService.getCustomSoundFile(context) ?: return
+        runCatching {
+            activePlayer?.release()
+            playingSoundKey = NotificationService.SOUND_KEY_CUSTOM
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { finished ->
+                    finished.release()
+                    if (activePlayer === finished) activePlayer = null
+                    if (playingSoundKey == NotificationService.SOUND_KEY_CUSTOM) playingSoundKey = null
+                }
+                prepare()
+                start()
+            }
+            activePlayer = mp
+        }.onFailure {
+            playingSoundKey = null
+            Toast.makeText(
+                context,
+                if (isZh) "无法播放该音频文件" else "Could not play custom audio",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val customSoundPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val cr = context.contentResolver
+                    var displayName = if (isZh) "自定义提示音" else "Custom sound"
+                    cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) {
+                                c.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                            }
+                        }
+                    }
+                    val mime = cr.getType(uri).orEmpty().lowercase()
+                    val ext = when {
+                        displayName.contains('.') -> displayName.substringAfterLast('.').lowercase().replace(Regex("[^a-z0-9]"), "").take(8)
+                        mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
+                        mime.contains("ogg") -> "ogg"
+                        mime.contains("mp4") || mime.contains("m4a") -> "m4a"
+                        else -> "wav"
+                    }.ifBlank { "wav" }
+
+                    val maxBytes = 5L * 1024L * 1024L
+                    val dir = java.io.File(context.filesDir, "notification_sounds").apply { mkdirs() }
+                    val outFile = java.io.File(dir, "custom_${System.currentTimeMillis()}.$ext")
+                    var total = 0L
+                    cr.openInputStream(uri)?.use { input ->
+                        java.io.FileOutputStream(outFile).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    throw IllegalArgumentException(
+                                        if (isZh) "音频文件不能超过 5MB" else "Audio file must be under 5 MB"
+                                    )
+                                }
+                                output.write(buf, 0, read)
+                            }
+                        }
+                    } ?: error(if (isZh) "无法读取音频文件" else "Could not read audio file")
+                    if (total <= 0L) {
+                        outFile.delete()
+                        error(if (isZh) "音频文件为空" else "Audio file is empty")
+                    }
+                    // Delete previous custom sound file(s)
+                    dir.listFiles()?.forEach { f ->
+                        if (f.absolutePath != outFile.absolutePath) runCatching { f.delete() }
+                    }
+                    val prevRev = Storage.getStringPref(context, NotificationService.PREF_CUSTOM_SOUND_REV, "1")
+                        ?.toLongOrNull() ?: 1L
+                    Storage.setStringPref(context, NotificationService.PREF_CUSTOM_SOUND_PATH, outFile.absolutePath)
+                    Storage.setStringPref(context, NotificationService.PREF_CUSTOM_SOUND_NAME, displayName)
+                    Storage.setStringPref(context, NotificationService.PREF_CUSTOM_SOUND_REV, (prevRev + 1L).toString())
+                    displayName
+                }
+            }
+            saved.onSuccess { name ->
+                customSoundName = name
+                hasCustomSound = true
+                repository.setSelectedSound(NotificationService.SOUND_KEY_CUSTOM)
+                runCatching { NotificationService.createChannels(context) }
+                haptics.confirm()
+                playCustomPreview()
+            }.onFailure { err ->
+                haptics.reject()
+                Toast.makeText(
+                    context,
+                    err.message ?: if (isZh) "导入自定义提示音失败" else "Failed to import custom sound",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -681,7 +796,10 @@ fun SoundPreviewSubpage(
                     runCatching { NotificationService.createChannels(context) }
                     scope.launch {
                         runCatching {
-                            repository.api.updateNotificationSettings(playSound = enabled)
+                            repository.api.updateNotificationSettings(
+                                frequency = repository.getCachedNotifFrequency(),
+                                playSound = enabled
+                            )
                         }
                     }
                 }
@@ -727,7 +845,83 @@ fun SoundPreviewSubpage(
                         }
                         scope.launch {
                             runCatching {
-                                repository.api.updateNotificationSettings(sound = soundKeyToHostId(key))
+                                repository.api.updateNotificationSettings(
+                                    frequency = repository.getCachedNotifFrequency(),
+                                    sound = soundKeyToHostId(key)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        SectionLabel(tr("自定义提示音", "Custom Sound"))
+        InsetGroup {
+            if (hasCustomSound) {
+                val selected = state.selectedSoundResName == NotificationService.SOUND_KEY_CUSTOM
+                val isPlaying = playingSoundKey == NotificationService.SOUND_KEY_CUSTOM
+                InsetNavRow(
+                    title = customSoundName.ifBlank { tr("自定义提示音", "Custom sound") },
+                    leadingIcon = if (isPlaying) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.AudioFile,
+                    trailingText = when {
+                        isPlaying -> tr("播放中…", "Playing…")
+                        selected -> tr("已选", "Selected")
+                        else -> tr("试听", "Play")
+                    },
+                    trailingIcon = when {
+                        isPlaying -> Icons.Rounded.GraphicEq
+                        selected -> Icons.Rounded.Check
+                        else -> Icons.Rounded.PlayArrow
+                    },
+                    enabled = state.playNotificationSound,
+                    onClick = {
+                        haptics.tick()
+                        repository.setSelectedSound(NotificationService.SOUND_KEY_CUSTOM)
+                        runCatching { NotificationService.createChannels(context) }
+                        playCustomPreview()
+                    }
+                )
+                InsetDivider()
+            }
+            InsetNavRow(
+                title = if (hasCustomSound) tr("更换自定义音频…", "Replace custom audio…") else tr("选择自定义音频…", "Choose custom audio…"),
+                leadingIcon = Icons.Rounded.UploadFile,
+                enabled = state.playNotificationSound,
+                onClick = {
+                    haptics.lightClick()
+                    customSoundPicker.launch(arrayOf("audio/*"))
+                }
+            )
+            if (hasCustomSound) {
+                InsetDivider()
+                InsetNavRow(
+                    title = tr("清除自定义提示音", "Clear custom sound"),
+                    leadingIcon = Icons.Rounded.DeleteOutline,
+                    titleColor = RokBotPalette.danger,
+                    trailingIcon = null,
+                    onClick = {
+                        haptics.tick()
+                        runCatching {
+                            activePlayer?.release()
+                            activePlayer = null
+                            playingSoundKey = null
+                            val dir = java.io.File(context.filesDir, "notification_sounds")
+                            dir.listFiles()?.forEach { runCatching { it.delete() } }
+                        }
+                        Storage.setStringPref(context, NotificationService.PREF_CUSTOM_SOUND_PATH, "")
+                        Storage.setStringPref(context, NotificationService.PREF_CUSTOM_SOUND_NAME, "")
+                        hasCustomSound = false
+                        customSoundName = ""
+                        if (state.selectedSoundResName == NotificationService.SOUND_KEY_CUSTOM) {
+                            repository.setSelectedSound("ping_1_open_blip")
+                            runCatching { NotificationService.createChannels(context) }
+                            scope.launch {
+                                runCatching {
+                                    repository.api.updateNotificationSettings(
+                                        frequency = repository.getCachedNotifFrequency(),
+                                        sound = soundKeyToHostId("ping_1_open_blip")
+                                    )
+                                }
                             }
                         }
                     }

@@ -714,7 +714,7 @@ export const LibraryListResponseSchema = z.object({
 });
 export type LibraryListResponse = z.infer<typeof LibraryListResponseSchema>;
 
-export const BoxModeSchema = z.enum(['remote', 'host', 'none']);
+export const BoxModeSchema = z.enum(['local', 'remote', 'host', 'none']);
 export type BoxMode = z.infer<typeof BoxModeSchema>;
 
 export const ForeverBoxStatusResponseSchema = z.object({

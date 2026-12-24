@@ -313,13 +313,14 @@ export async function synthesizeSpeechFromConfig(
     headers.model = cfg.tts.model;
   }
 
+  const fishRefId = target.referenceId || (isFish && target.voice ? target.voice : '');
   const body = isFish
     ? JSON.stringify({
         text: opts.text,
         format: 'mp3',
         latency: cfg.tts?.latency ?? 'balanced',
         prosody: { speed },
-        ...(target.referenceId ? { reference_id: target.referenceId } : {}),
+        ...(fishRefId ? { reference_id: fishRefId } : {}),
       })
     : JSON.stringify({
         model: cfg.tts?.model || 'tts-1',

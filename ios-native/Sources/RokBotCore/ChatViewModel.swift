@@ -753,6 +753,9 @@ public final class ChatViewModel {
             computeFirstNewDivider()
             let cleanTail = entries.filter { $0.localSendStatus == nil }
             session.updateTranscriptTailCache(agentId: agentId, entries: cleanTail)
+            let readWatermarkMs = max(Date().timeIntervalSince1970 * 1000, cleanTail.last?.timestampMs ?? 0)
+            session.home.markAgentReadLocally(id: agentId, nowMs: readWatermarkMs)
+            try? await http.markAgentViewed(id: agentId)
             try? await http.markAgentRead(id: agentId)
             if !hostId.isEmpty {
                 try? await store.saveTail(cleanTail, hostId: hostId, agentId: agentId)
@@ -803,6 +806,9 @@ public final class ChatViewModel {
             }
             let cleanTail = entries.filter { $0.localSendStatus == nil }
             session.updateTranscriptTailCache(agentId: agentId, entries: cleanTail)
+            let readWatermarkMs = max(Date().timeIntervalSince1970 * 1000, cleanTail.last?.timestampMs ?? 0)
+            session.home.markAgentReadLocally(id: agentId, nowMs: readWatermarkMs)
+            try? await http.markAgentViewed(id: agentId)
             try? await http.markAgentRead(id: agentId)
             if !hostId.isEmpty {
                 try? await store.saveTail(cleanTail, hostId: hostId, agentId: agentId)

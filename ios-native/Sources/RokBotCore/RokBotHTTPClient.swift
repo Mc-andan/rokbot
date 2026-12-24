@@ -2751,8 +2751,40 @@ public actor RokBotHTTPClient {
 
     public func fetchAuthenticatedBytes(pathOrUrl: String) async throws -> Data {
         let req = try buildRequest(method: "GET", path: pathOrUrl, body: nil, timeout: 12)
-        let (data, _) = try await execute(req, retryOnceOnTransportReset: true)
+        // Do NOT reset the shared URLSession on individual avatar/media failures (prevents cancelling concurrent RPCs).
+        let (data, _) = try await execute(req, retryOnceOnTransportReset: false)
         return data
+    }
+
+    public func getVoiceCall(agentId: String, callId: String) async throws -> VoiceCallRecord? {
+        let json = try await rpc(
+            "getVoiceCall",
+            args: .object([
+                "id": .string(agentId),
+                "callId": .string(callId),
+            ]),
+            timeout: 15
+        )
+        return Self.parseGetVoiceCallResponse(json, callId: callId)
+    }
+
+    public static func parseGetVoiceCallResponse(_ json: JSONValue, callId: String) -> VoiceCallRecord? {
+        if json.isNull { return nil }
+        // Legacy Host returns direct SandVoiceCallRecord { callId, startedAtMs, endedAtMs, durationMs, ending, turns: [...] }
+        if json["turns"]?.array != nil || json["callId"]?.text != nil {
+            return VoiceCallRecord(json: json, fallbackId: callId)
+        }
+        // host-native returns { active, lastCall: { id, callId?, turns: [...] } | null }
+        if let lastCall = json["lastCall"], lastCall.object != nil {
+            let lastId = lastCall["callId"]?.text ?? lastCall["id"]?.text ?? ""
+            if callId.isEmpty || lastId == callId {
+                return VoiceCallRecord(json: lastCall, fallbackId: callId)
+            }
+        }
+        if let callObj = json["call"], callObj.object != nil {
+            return VoiceCallRecord(json: callObj, fallbackId: callId)
+        }
+        return nil
     }
 
     public func resolveAbsoluteURL(pathOrUrl: String) -> URL? {

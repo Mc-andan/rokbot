@@ -90,6 +90,7 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   UpdaterController,
   applyStagedDesktopUpdate,
+  consumePendingUpdateToast,
 } from './updater.js';
 import {
   DiskAssetCache,
@@ -845,8 +846,10 @@ async function main(): Promise<void> {
   };
 
   const updateStagingDir = path.join(userDataDir, 'updates');
+  let pendingJustUpdated = await consumePendingUpdateToast(userDataDir, app.getVersion());
   const updater = new UpdaterController({
     prefsFilePath: path.join(userDataDir, 'updater-prefs.json'),
+    userDataDir,
     currentVersion: app.getVersion(),
     platform: desktopPlatform(),
     hostBridge,
@@ -1720,6 +1723,9 @@ async function main(): Promise<void> {
       }
     }
 
+    const justUpdated = windowRole === 'main' ? pendingJustUpdated : null;
+    if (justUpdated) pendingJustUpdated = null;
+
     return {
       windowState: getWindowStateSnapshot(senderWin ?? mainWindow),
       appVersion: app.getVersion(),
@@ -1734,6 +1740,7 @@ async function main(): Promise<void> {
       activeAccountId: credentialStore.getActiveAccountIdSync(),
       windowRole,
       popoutAgentId,
+      ...(justUpdated ? { justUpdated } : {}),
     };
   });
 

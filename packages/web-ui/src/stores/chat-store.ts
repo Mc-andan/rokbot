@@ -162,6 +162,15 @@ export function deriveTranscriptEntryKey(e: TolerantTranscriptEntry): string {
   return `derived:${parts.join('|')}`;
 }
 
+function extractVoiceCallId(e: TolerantTranscriptEntry): string | undefined {
+  const r = e as {
+    callId?: string;
+    call?: { callId?: string } | null;
+    message?: { callId?: string; call?: { callId?: string } | null } | null;
+  };
+  return r.callId || r.call?.callId || r.message?.callId || r.message?.call?.callId || undefined;
+}
+
 export function mergeTranscriptEntries(
   existing: TolerantTranscriptEntry[],
   incoming: TolerantTranscriptEntry[],
@@ -179,7 +188,7 @@ export function mergeTranscriptEntries(
   for (const e of normalised) {
     const k = e.kind as string;
     if ((k === 'voice-call' || k === 'voice-call-receipt') && !e.id?.startsWith('opt-vcall-')) {
-      const cid = (e as { callId?: string }).callId;
+      const cid = extractVoiceCallId(e);
       if (cid) incomingVoiceCallIds.add(cid);
     }
   }
@@ -188,7 +197,7 @@ export function mergeTranscriptEntries(
     const key = deriveTranscriptEntryKey(e);
     if (
       key.startsWith('opt-vcall-') &&
-      incomingVoiceCallIds.has((e as { callId?: string }).callId ?? '')
+      incomingVoiceCallIds.has(extractVoiceCallId(e) ?? '')
     ) {
       return;
     }
@@ -1927,7 +1936,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const hasServerReceipt = cur.some((e) => {
         const k = e.kind as string;
         if (k !== 'voice-call' && k !== 'voice-call-receipt') return false;
-        const cid = (e as { callId?: string }).callId;
+        const cid = extractVoiceCallId(e);
         return cid === receipt.callId && !e.id?.startsWith('opt-vcall-');
       });
       if (hasServerReceipt) return s;

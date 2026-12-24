@@ -32,7 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.rokbot.app.data.model.VoiceCallRecord
 import dev.rokbot.app.data.model.VoiceCallTurn
+import java.util.concurrent.ConcurrentHashMap
 import dev.rokbot.app.data.remote.HostHttpException
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
@@ -163,9 +165,12 @@ fun VoiceCallReceiptBubble(
 
 private enum class TurnReplayState { IDLE, LOADING, PLAYING, ERROR }
 
+private val voiceCallDetailCache = ConcurrentHashMap<String, VoiceCallRecord>()
+
 /**
  * Playable Voice Call transcript bottom sheet:
  *  - Shows every recorded turn (`user` / `assistant`) as a selectable bubble
+ *  - Lazily fetches full call turns via `POST /api/getVoiceCall` for Legacy Host summary-only receipts
  *  - Adjacent 36dp circular Play / Stop / Loading / Error replay button calling `POST /local/voice/replay`
  *  - Header `"Play Full Call"` sequential playback mode
  *  - Single active `MediaPlayer` guarded by monotonic `requestSeq` token
@@ -186,7 +191,37 @@ fun VoiceCallTranscriptSheet(
     val botTint = LocalBotTint.current
     val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
 
-    val activeTurns = remember(receipt.turns) { dedupeConsecutiveVoiceTurns(receipt.turns) }
+    val cacheKey = remember(agentId, receipt.callId) { "$agentId:${receipt.callId}" }
+    var fetchedRecord by remember(cacheKey) { mutableStateOf(voiceCallDetailCache[cacheKey]) }
+    var isLoadingTurns by remember(cacheKey) { mutableStateOf(false) }
+
+    LaunchedEffect(agentId, receipt.callId) {
+        val currentTurnsCount = fetchedRecord?.turns?.takeIf { it.size > receipt.turns.size }?.size ?: receipt.turns.size
+        val needsFetch = receipt.callId.isNotBlank() &&
+            (receipt.turnCount == null || receipt.turnCount > 0) &&
+            (currentTurnsCount == 0 || (receipt.turnCount != null && currentTurnsCount < receipt.turnCount))
+        if (!needsFetch) return@LaunchedEffect
+        voiceCallDetailCache[cacheKey]?.let {
+            fetchedRecord = it
+            return@LaunchedEffect
+        }
+        isLoadingTurns = true
+        val loaded = runCatching { repository.api.getVoiceCall(agentId, receipt.callId) }.getOrNull()
+        if (loaded != null && loaded.turns.isNotEmpty()) {
+            voiceCallDetailCache[cacheKey] = loaded
+            fetchedRecord = loaded
+        }
+        isLoadingTurns = false
+    }
+
+    val mergedTurns = remember(receipt.turns, fetchedRecord) {
+        val fetched = fetchedRecord?.turns
+        if (fetched != null && fetched.size > receipt.turns.size) fetched else receipt.turns
+    }
+    val activeTurns = remember(mergedTurns) { dedupeConsecutiveVoiceTurns(mergedTurns) }
+    val effectiveDurationMs = if (receipt.durationMs > 0L) receipt.durationMs else (fetchedRecord?.durationMs ?: 0L)
+    val effectiveStartedAtMs = if (receipt.startedAtMs > 0L) receipt.startedAtMs else (fetchedRecord?.startedAtMs ?: 0L)
+    val effectiveSummary = receipt.summary ?: fetchedRecord?.summary
 
     var activeTurnIdx by remember { mutableIntStateOf(-1) }
     var activeState by remember { mutableStateOf(TurnReplayState.IDLE) }
@@ -397,9 +432,9 @@ fun VoiceCallTranscriptSheet(
                         fontWeight = FontWeight.Bold
                     )
                     val meta = buildList {
-                        add(formatVoiceCallDuration(receipt.durationMs, isZh))
-                        if (receipt.startedAtMs > 0L) {
-                            add(TimeFormatter.formatSeparatorTimestamp(receipt.startedAtMs, isZh))
+                        add(formatVoiceCallDuration(effectiveDurationMs, isZh))
+                        if (effectiveStartedAtMs > 0L) {
+                            add(TimeFormatter.formatSeparatorTimestamp(effectiveStartedAtMs, isZh))
                         }
                         if (activeTurns.isNotEmpty()) {
                             add(if (isZh) "${activeTurns.size} 条对话" else "${activeTurns.size} turns")
@@ -493,8 +528,31 @@ fun VoiceCallTranscriptSheet(
 
             HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
 
-            if (activeTurns.isEmpty()) {
-                val fallbackSummary = receipt.summary?.trim()?.takeIf { s ->
+            if (isLoadingTurns && activeTurns.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp, horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.textSecondary
+                        )
+                        Text(
+                            text = tr("正在加载通话记录…", "Loading transcript…"),
+                            color = colors.textMuted,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            } else if (activeTurns.isEmpty()) {
+                val fallbackSummary = effectiveSummary?.trim()?.takeIf { s ->
                     s.isNotBlank() && !s.startsWith("Voice call (", ignoreCase = true)
                 }
                 Box(

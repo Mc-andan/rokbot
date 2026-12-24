@@ -2571,6 +2571,17 @@ class HostApiService(
         }, timeoutSeconds = 60L)
     }
 
+    suspend fun getVoiceCall(
+        agentId: String,
+        callId: String? = null
+    ): VoiceCallRecord? {
+        val raw = postJsonRaw("/api/getVoiceCall", buildJsonObject {
+            put("id", agentId)
+            if (!callId.isNullOrBlank()) put("callId", callId)
+        })
+        return parseVoiceCallResponse(raw, callId)
+    }
+
     suspend fun recordVoiceCall(
         agentId: String,
         callId: String? = null,
@@ -4052,6 +4063,78 @@ class HostApiService(
                 if (!parsed.ok) return null
                 parsed.resolve(fallbackAgentId)
             }.getOrNull()
+        }
+
+        internal fun parseVoiceCallResponse(
+            raw: String,
+            requestedCallId: String? = null
+        ): VoiceCallRecord? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed == "null") return null
+            val elem = runCatching { HostEventDecoder.json.parseToJsonElement(trimmed) }.getOrNull()
+                ?: return null
+            val obj = elem as? JsonObject ?: return null
+
+            fun decodeRecord(target: JsonObject): VoiceCallRecord? {
+                val direct = runCatching {
+                    HostEventDecoder.json.decodeFromJsonElement<VoiceCallRecord>(target)
+                }.getOrNull()
+                val rawTurns = (target["turns"] as? JsonArray)?.mapIndexedNotNull { idx, te ->
+                    val tObj = te as? JsonObject ?: return@mapIndexedNotNull null
+                    val text = tObj["text"]?.str ?: tObj["content"]?.str ?: return@mapIndexedNotNull null
+                    val atMs = tObj["atMs"]?.longVal ?: 0L
+                    VoiceCallTurn(
+                        id = tObj["id"]?.str ?: "${requestedCallId ?: "vc"}-t$idx",
+                        speaker = tObj["speaker"]?.str ?: tObj["role"]?.str ?: "assistant",
+                        text = text,
+                        atMs = atMs,
+                        timestampMs = tObj["timestampMs"]?.longVal ?: atMs,
+                        hasCachedAudio = tObj["hasCachedAudio"]?.boolVal == true
+                    )
+                }.orEmpty()
+                val callId = direct?.callId?.takeIf { it.isNotBlank() }
+                    ?: direct?.id?.takeIf { it.isNotBlank() }
+                    ?: target["callId"]?.str?.takeIf { it.isNotBlank() }
+                    ?: target["id"]?.str?.takeIf { it.isNotBlank() }
+                    ?: requestedCallId.orEmpty()
+                val turns = if (direct != null && direct.turns.isNotEmpty()) direct.turns else rawTurns
+                val startedAt = direct?.startedAtMs?.takeIf { it > 0L } ?: target["startedAtMs"]?.longVal ?: 0L
+                val endedAt = direct?.endedAtMs?.takeIf { it > 0L } ?: target["endedAtMs"]?.longVal ?: 0L
+                val durationMs = direct?.durationMs?.takeIf { it > 0L } ?: target["durationMs"]?.longVal
+                    ?: if (startedAt > 0L && endedAt > startedAt) endedAt - startedAt else 0L
+                return VoiceCallRecord(
+                    callId = callId,
+                    id = direct?.id?.takeIf { it.isNotBlank() } ?: target["id"]?.str.orEmpty(),
+                    durationMs = durationMs,
+                    startedAtMs = startedAt,
+                    endedAtMs = endedAt,
+                    ending = direct?.ending ?: target["ending"]?.str,
+                    description = direct?.description ?: target["description"]?.str,
+                    summary = direct?.summary ?: target["summary"]?.str,
+                    turnCount = direct?.turnCount ?: target["turnCount"]?.longVal?.toInt(),
+                    turns = turns
+                )
+            }
+
+            // Native Host wrapper: { active, callId?, startedAt?, lastCall }
+            if (obj.containsKey("lastCall") || (obj.containsKey("active") && !obj.containsKey("turns") && !obj.containsKey("callId"))) {
+                val last = obj["lastCall"] as? JsonObject ?: return null
+                val lastId = last["callId"]?.str?.takeIf { it.isNotBlank() }
+                    ?: last["id"]?.str?.takeIf { it.isNotBlank() }
+                if (!requestedCallId.isNullOrBlank() && !lastId.isNullOrBlank() && lastId != requestedCallId) {
+                    return null
+                }
+                return decodeRecord(last)
+            }
+
+            // Optional { call: { ... } } wrapper
+            val nestedCall = obj["call"] as? JsonObject
+            if (nestedCall != null && obj["turns"] !is JsonArray) {
+                return decodeRecord(nestedCall)
+            }
+
+            // Legacy Host direct object: { callId, startedAtMs, endedAtMs, durationMs, ending, turns }
+            return decodeRecord(obj)
         }
     }
 }

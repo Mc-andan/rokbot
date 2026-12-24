@@ -1,10 +1,14 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+
+const execFileAsync = promisify(execFile);
 import type {
   DesktopPlatform,
   DesktopUpdateInfo,
@@ -37,6 +41,16 @@ export interface UpdateAsarBundle {
   deltas?: UpdateDeltaEntry[];
 }
 
+export interface UpdateBundleDeltaEntry {
+  format?: string;
+  fromVersion?: string;
+  baseFingerprint: string;
+  targetFingerprint: string;
+  url: string;
+  sha256: string;
+  size: number;
+}
+
 export interface UpdateManifest {
   ok?: boolean;
   disabled?: boolean;
@@ -58,11 +72,529 @@ export interface UpdateManifest {
   pubDate?: string;
   track?: DesktopUpdateTrack;
   deltas?: UpdateDeltaEntry[];
+  bundleDeltas?: UpdateBundleDeltaEntry[];
   asar?: UpdateAsarBundle;
 }
 
 const RBDELTA_MAGIC = Buffer.from('RBDELTA1', 'ascii');
 const GBDELTA_MAGIC = Buffer.from('GBDELTA1', 'ascii');
+const RBBUNDLE_MAGIC = Buffer.from('RBBUNDLE1', 'ascii');
+const STREAM_BUF_SIZE = 64 * 1024;
+const MAX_RBBUNDLE_HEADER_LEN = 32 * 1024 * 1024;
+
+export const PENDING_UPDATE_TOAST_FILENAME = 'pending-update-toast.json';
+export const PENDING_UPDATE_TOAST_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface PendingUpdateToastPayload {
+  fromVersion?: string;
+  toVersion: string;
+  updatedAtMs: number;
+}
+
+/** Persists pending-update-toast.json in userData right before relaunching into an update. */
+export async function writePendingUpdateToast(
+  userDataDir: string,
+  payload: { fromVersion?: string; toVersion: string; updatedAtMs?: number },
+): Promise<void> {
+  const filePath = path.join(userDataDir, PENDING_UPDATE_TOAST_FILENAME);
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  const data: PendingUpdateToastPayload = {
+    ...(payload.fromVersion ? { fromVersion: payload.fromVersion } : {}),
+    toVersion: payload.toVersion,
+    updatedAtMs: payload.updatedAtMs ?? Date.now(),
+  };
+  await fs.mkdir(userDataDir, { recursive: true });
+  await fs.writeFile(tmpPath, JSON.stringify(data), 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
+/**
+ * Atomically reads and unlinks pending-update-toast.json ONCE on startup.
+ * Valid only when age < 10 min and (toVersion === currentVersion || toVersion !== fromVersion).
+ */
+export async function consumePendingUpdateToast(
+  userDataDir: string,
+  currentVersion: string,
+  nowMs: number = Date.now(),
+): Promise<{ fromVersion?: string; toVersion: string } | null> {
+  const filePath = path.join(userDataDir, PENDING_UPDATE_TOAST_FILENAME);
+  const claimedPath = `${filePath}.consuming-${process.pid}-${nowMs}`;
+  try {
+    await fs.rename(filePath, claimedPath);
+  } catch {
+    return null;
+  }
+  try {
+    const raw = await fs.readFile(claimedPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PendingUpdateToastPayload>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const toVersion = typeof parsed.toVersion === 'string' ? parsed.toVersion.trim() : '';
+    const fromVersion = typeof parsed.fromVersion === 'string' ? parsed.fromVersion.trim() : undefined;
+    const updatedAtMs = typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : NaN;
+    if (!toVersion || !Number.isFinite(updatedAtMs)) return null;
+    const ageMs = nowMs - updatedAtMs;
+    if (ageMs < 0 || ageMs >= PENDING_UPDATE_TOAST_MAX_AGE_MS) return null;
+    const versionMatches = toVersion === currentVersion;
+    const versionChanged = Boolean(fromVersion && toVersion !== fromVersion);
+    if (!versionMatches && !versionChanged) return null;
+    return {
+      ...(fromVersion ? { fromVersion } : {}),
+      toVersion,
+    };
+  } catch {
+    return null;
+  } finally {
+    await fs.unlink(claimedPath).catch(() => undefined);
+  }
+}
+
+/** Resolves the enclosing macOS `.app` bundle path from an executable path (e.g. .../RokBot.app/Contents/MacOS/RokBot). */
+export function resolveMacInstalledAppPath(execPath?: string): string | undefined {
+  if (!execPath) return undefined;
+  const resolved = path.resolve(execPath, '../../..');
+  return resolved.endsWith('.app') ? resolved : undefined;
+}
+
+/** Computes sha256(Contents/_CodeSignature/CodeResources + "\0" + Contents/Info.plist) for a macOS .app bundle. */
+export async function computeBundleFingerprint(appDir: string): Promise<string> {
+  const codeResBuf = await fs.readFile(path.join(appDir, 'Contents', '_CodeSignature', 'CodeResources'));
+  const infoPlistBuf = await fs.readFile(path.join(appDir, 'Contents', 'Info.plist'));
+  return crypto
+    .createHash('sha256')
+    .update(codeResBuf)
+    .update(Buffer.from([0x00]))
+    .update(infoPlistBuf)
+    .digest('hex');
+}
+
+export interface RbBundleOp {
+  op: 'delete' | 'symlink' | 'replace' | 'delta';
+  path: string;
+  mode?: number;
+  target?: string;
+  offset?: number;
+  length?: number;
+  sha256?: string;
+  baseSha256?: string;
+}
+
+export interface RbBundleManifest {
+  format: 'RBBUNDLE1';
+  fromVersion?: string;
+  toVersion?: string;
+  baseFingerprint: string;
+  targetFingerprint: string;
+  ops: RbBundleOp[];
+}
+
+class BufferedFdReader {
+  private readonly fd: fs.FileHandle;
+  private readonly endOffset: number;
+  private filePos: number;
+  private readonly buf: Buffer;
+  private bufPos = 0;
+  private bufLen = 0;
+
+  constructor(fd: fs.FileHandle, startOffset: number, endOffset: number, bufSize: number = STREAM_BUF_SIZE) {
+    this.fd = fd;
+    this.filePos = startOffset;
+    this.endOffset = endOffset;
+    this.buf = Buffer.allocUnsafe(bufSize);
+  }
+
+  private async refill(): Promise<number> {
+    if (this.filePos >= this.endOffset) return 0;
+    const toRead = Math.min(this.buf.length, this.endOffset - this.filePos);
+    const { bytesRead } = await this.fd.read(this.buf, 0, toRead, this.filePos);
+    this.filePos += bytesRead;
+    this.bufPos = 0;
+    this.bufLen = bytesRead;
+    return bytesRead;
+  }
+
+  async readExact(len: number): Promise<Buffer> {
+    const out = Buffer.allocUnsafe(len);
+    let written = 0;
+    while (written < len) {
+      if (this.bufPos >= this.bufLen) {
+        const n = await this.refill();
+        if (n === 0) throw new Error('Unexpected EOF reading delta stream');
+      }
+      const avail = this.bufLen - this.bufPos;
+      const take = Math.min(avail, len - written);
+      this.buf.copy(out, written, this.bufPos, this.bufPos + take);
+      this.bufPos += take;
+      written += take;
+    }
+    return out;
+  }
+
+  async readByte(): Promise<number> {
+    if (this.bufPos >= this.bufLen) {
+      const n = await this.refill();
+      if (n === 0) return -1;
+    }
+    return this.buf[this.bufPos++]!;
+  }
+
+  async pipeTo(len: number, onChunk: (chunk: Buffer) => Promise<void>): Promise<void> {
+    let remaining = len;
+    while (remaining > 0) {
+      if (this.bufPos >= this.bufLen) {
+        const n = await this.refill();
+        if (n === 0) throw new Error('Unexpected EOF reading delta payload');
+      }
+      const avail = this.bufLen - this.bufPos;
+      const take = Math.min(avail, remaining);
+      await onChunk(this.buf.subarray(this.bufPos, this.bufPos + take));
+      this.bufPos += take;
+      remaining -= take;
+    }
+  }
+}
+
+async function writeAll(fd: fs.FileHandle, buf: Buffer): Promise<void> {
+  let written = 0;
+  while (written < buf.length) {
+    const res = await fd.write(buf, written, buf.length - written, null);
+    if (res.bytesWritten <= 0) throw new Error('Short write to output file');
+    written += res.bytesWritten;
+  }
+}
+
+/**
+ * Streaming 64 KB FD-based RBDELTA1 applier for raw uncompressed RBDELTA1 blobs
+ * (e.g. embedded inside RBBUNDLE1). Keeps peak RAM < 2 MB even on 200+ MB binaries.
+ */
+export async function applyRbDeltaFile(options: {
+  basePath: string;
+  deltaPath: string;
+  outPath: string;
+  deltaOffset?: number;
+  deltaLength?: number;
+  expectedSha256?: string;
+}): Promise<{ sha256: string; bytesWritten: number }> {
+  const baseStat = await fs.stat(options.basePath);
+  const deltaStat = await fs.stat(options.deltaPath);
+  const startOff = options.deltaOffset ?? 0;
+  const endOff =
+    options.deltaLength !== undefined ? startOff + options.deltaLength : deltaStat.size;
+  if (startOff < 0 || endOff > deltaStat.size || endOff - startOff < 45) {
+    throw new Error('Delta slice out of bounds or truncated');
+  }
+
+  const baseFd = await fs.open(options.basePath, 'r');
+  const deltaFd = await fs.open(options.deltaPath, 'r');
+  const outFd = await fs.open(options.outPath, 'w');
+  const hash = crypto.createHash('sha256');
+  const ioBuf = Buffer.allocUnsafe(STREAM_BUF_SIZE);
+  let outPos = 0;
+
+  try {
+    const reader = new BufferedFdReader(deltaFd, startOff, endOff, STREAM_BUF_SIZE);
+    const header = await reader.readExact(44);
+    const magic = header.subarray(0, 8);
+    if (!magic.equals(RBDELTA_MAGIC) && !magic.equals(GBDELTA_MAGIC)) {
+      throw new Error('Invalid RBDELTA1 magic header');
+    }
+    const baseSize = Number(header.readBigUInt64BE(8));
+    const targetSize = Number(header.readBigUInt64BE(16));
+    if (baseSize !== baseStat.size) {
+      throw new Error(`Delta base size mismatch: expected ${baseSize}, got ${baseStat.size}`);
+    }
+    if (targetSize < 0 || targetSize > 1024 * 1024 * 1024) {
+      throw new Error(`Invalid delta target size: ${targetSize}`);
+    }
+
+    let sawEof = false;
+    while (true) {
+      const op = await reader.readByte();
+      if (op < 0) break;
+      if (op === 0x00) {
+        sawEof = true;
+        break;
+      }
+      if (op === 0x01) {
+        const args = await reader.readExact(12);
+        const baseOff = Number(args.readBigUInt64BE(0));
+        const len = args.readUInt32BE(8);
+        if (baseOff < 0 || baseOff + len > baseStat.size || outPos + len > targetSize) {
+          throw new Error('OP_COPY bounds violation');
+        }
+        let rem = len;
+        let curBase = baseOff;
+        while (rem > 0) {
+          const toRead = Math.min(ioBuf.length, rem);
+          const { bytesRead } = await baseFd.read(ioBuf, 0, toRead, curBase);
+          if (bytesRead <= 0) throw new Error('Unexpected EOF reading base file');
+          const slice = ioBuf.subarray(0, bytesRead);
+          hash.update(slice);
+          await writeAll(outFd, slice);
+          curBase += bytesRead;
+          outPos += bytesRead;
+          rem -= bytesRead;
+        }
+      } else if (op === 0x02) {
+        const lenBuf = await reader.readExact(4);
+        const len = lenBuf.readUInt32BE(0);
+        if (outPos + len > targetSize) {
+          throw new Error('OP_INSERT bounds violation');
+        }
+        await reader.pipeTo(len, async (chunk) => {
+          hash.update(chunk);
+          await writeAll(outFd, chunk);
+          outPos += chunk.length;
+        });
+      } else {
+        throw new Error(`Unknown delta opcode: 0x${op.toString(16)}`);
+      }
+    }
+
+    if (!sawEof || outPos !== targetSize) {
+      throw new Error('Incomplete RBDELTA1 reconstruction');
+    }
+    const sha256 = hash.digest('hex');
+    if (options.expectedSha256 && sha256 !== options.expectedSha256.toLowerCase()) {
+      throw new Error(`Delta output SHA-256 mismatch: expected ${options.expectedSha256}, got ${sha256}`);
+    }
+    return { sha256, bytesWritten: outPos };
+  } finally {
+    await baseFd.close().catch(() => undefined);
+    await deltaFd.close().catch(() => undefined);
+    await outFd.close().catch(() => undefined);
+  }
+}
+
+function assertSafeRelativeBundlePath(relPath: string): string {
+  if (!relPath || relPath.includes('\0') || path.isAbsolute(relPath)) {
+    throw new Error(`Unsafe bundle path: ${relPath}`);
+  }
+  const norm = path.posix.normalize(relPath.replace(/\\/g, '/'));
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || path.posix.isAbsolute(norm)) {
+    throw new Error(`Escaping bundle path: ${relPath}`);
+  }
+  return norm;
+}
+
+function isStaplerOfflineError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('could not reach') ||
+    lower.includes('offline') ||
+    lower.includes('not connected to the internet') ||
+    lower.includes('network') ||
+    lower.includes('nsurlerror') ||
+    lower.includes('-1009') ||
+    lower.includes('timed out') ||
+    lower.includes('server could not be found') ||
+    lower.includes('failed to download')
+  );
+}
+
+async function cloneAppBundle(srcAppPath: string, dstAppPath: string): Promise<void> {
+  await fs.rm(dstAppPath, { recursive: true, force: true });
+  await fs.mkdir(path.dirname(dstAppPath), { recursive: true });
+  if (process.platform === 'darwin') {
+    try {
+      await execFileAsync('cp', ['-cR', srcAppPath, dstAppPath], { maxBuffer: 8 * 1024 * 1024 });
+      return;
+    } catch {
+      await fs.rm(dstAppPath, { recursive: true, force: true });
+    }
+  }
+  await fs.cp(srcAppPath, dstAppPath, { recursive: true, verbatimSymlinks: true });
+}
+
+async function streamSliceToFile(
+  srcPath: string,
+  offset: number,
+  length: number,
+  outPath: string,
+  expectedSha256?: string,
+): Promise<string> {
+  const srcFd = await fs.open(srcPath, 'r');
+  const outFd = await fs.open(outPath, 'w');
+  const hash = crypto.createHash('sha256');
+  const ioBuf = Buffer.allocUnsafe(STREAM_BUF_SIZE);
+  try {
+    let rem = length;
+    let cur = offset;
+    while (rem > 0) {
+      const toRead = Math.min(ioBuf.length, rem);
+      const { bytesRead } = await srcFd.read(ioBuf, 0, toRead, cur);
+      if (bytesRead <= 0) throw new Error('Unexpected EOF reading RBBUNDLE1 payload');
+      const slice = ioBuf.subarray(0, bytesRead);
+      hash.update(slice);
+      await writeAll(outFd, slice);
+      cur += bytesRead;
+      rem -= bytesRead;
+    }
+    const sha256 = hash.digest('hex');
+    if (expectedSha256 && sha256 !== expectedSha256.toLowerCase()) {
+      throw new Error(`Replaced file SHA-256 mismatch: expected ${expectedSha256}, got ${sha256}`);
+    }
+    return sha256;
+  } finally {
+    await srcFd.close().catch(() => undefined);
+    await outFd.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Applies a gzipped `RBBUNDLE1` patch onto a cloned copy of `installedAppPath` at `stagedAppPath`.
+ * Strictly verifies targetFingerprint and (on darwin) codesign --verify --deep --strict.
+ */
+export async function applyRbBundlePatch(
+  installedAppPath: string,
+  patchGzPath: string,
+  stagedAppPath: string,
+  options?: { verifySignature?: boolean; notarized?: boolean },
+): Promise<{ targetFingerprint: string; manifest: RbBundleManifest }> {
+  const rawPatchPath = `${stagedAppPath}.raw-${process.pid}-${Date.now()}.rbbundle`;
+  let patchCreated = false;
+  try {
+    await fs.mkdir(path.dirname(stagedAppPath), { recursive: true });
+    await pipeline(
+      createReadStream(patchGzPath),
+      zlib.createGunzip(),
+      createWriteStream(rawPatchPath),
+    );
+    patchCreated = true;
+
+    const rawStat = await fs.stat(rawPatchPath);
+    if (rawStat.size < RBBUNDLE_MAGIC.length + 4) {
+      throw new Error('RBBUNDLE1 stream truncated');
+    }
+
+    const patchFd = await fs.open(rawPatchPath, 'r');
+    let manifest: RbBundleManifest;
+    let payloadBaseOffset = 0;
+    try {
+      const prefix = Buffer.allocUnsafe(RBBUNDLE_MAGIC.length + 4);
+      const { bytesRead: pRead } = await patchFd.read(prefix, 0, prefix.length, 0);
+      if (pRead !== prefix.length || !prefix.subarray(0, RBBUNDLE_MAGIC.length).equals(RBBUNDLE_MAGIC)) {
+        throw new Error('Invalid RBBUNDLE1 magic header');
+      }
+      const headerLen = prefix.readUInt32BE(RBBUNDLE_MAGIC.length);
+      if (headerLen <= 0 || headerLen > MAX_RBBUNDLE_HEADER_LEN || RBBUNDLE_MAGIC.length + 4 + headerLen > rawStat.size) {
+        throw new Error(`Invalid RBBUNDLE1 header length: ${headerLen}`);
+      }
+      const headerBuf = Buffer.allocUnsafe(headerLen);
+      const { bytesRead: hRead } = await patchFd.read(headerBuf, 0, headerLen, prefix.length);
+      if (hRead !== headerLen) throw new Error('Truncated RBBUNDLE1 manifest');
+      manifest = JSON.parse(headerBuf.toString('utf8')) as RbBundleManifest;
+      payloadBaseOffset = prefix.length + headerLen;
+    } finally {
+      await patchFd.close().catch(() => undefined);
+    }
+
+    if (!manifest || manifest.format !== 'RBBUNDLE1' || !Array.isArray(manifest.ops)) {
+      throw new Error('Malformed RBBUNDLE1 manifest');
+    }
+
+    const baseFp = await computeBundleFingerprint(installedAppPath);
+    if (manifest.baseFingerprint && baseFp !== manifest.baseFingerprint.toLowerCase()) {
+      throw new Error(
+        `Bundle base fingerprint mismatch: expected ${manifest.baseFingerprint}, got ${baseFp}`,
+      );
+    }
+
+    await cloneAppBundle(installedAppPath, stagedAppPath);
+
+    for (const op of manifest.ops) {
+      const safeRel = assertSafeRelativeBundlePath(op.path);
+      const destPath = path.join(stagedAppPath, ...safeRel.split('/'));
+      const baseFilePath = path.join(installedAppPath, ...safeRel.split('/'));
+
+      if (op.op === 'delete') {
+        await fs.rm(destPath, { recursive: true, force: true });
+      } else if (op.op === 'symlink') {
+        if (typeof op.target !== 'string' || !op.target || op.target.includes('\0') || path.isAbsolute(op.target)) {
+          throw new Error(`Invalid symlink target for ${safeRel}`);
+        }
+        const resolvedTarget = path.resolve(path.dirname(destPath), op.target);
+        const relCheck = path.relative(stagedAppPath, resolvedTarget);
+        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+          throw new Error(`Symlink escapes bundle root: ${safeRel} -> ${op.target}`);
+        }
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.rm(destPath, { recursive: true, force: true });
+        await fs.symlink(op.target, destPath);
+      } else if (op.op === 'replace') {
+        const offset = op.offset ?? 0;
+        const length = op.length ?? 0;
+        if (offset < 0 || length < 0 || payloadBaseOffset + offset + length > rawStat.size) {
+          throw new Error(`Replace payload bounds violation for ${safeRel}`);
+        }
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        const tmpFile = `${destPath}.rbpatch-tmp`;
+        await streamSliceToFile(rawPatchPath, payloadBaseOffset + offset, length, tmpFile, op.sha256);
+        if (typeof op.mode === 'number') {
+          await fs.chmod(tmpFile, op.mode & 0o7777);
+        }
+        await fs.rm(destPath, { recursive: true, force: true });
+        await fs.rename(tmpFile, destPath);
+      } else if (op.op === 'delta') {
+        const offset = op.offset ?? 0;
+        const length = op.length ?? 0;
+        if (offset < 0 || length < 0 || payloadBaseOffset + offset + length > rawStat.size) {
+          throw new Error(`Delta payload bounds violation for ${safeRel}`);
+        }
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        const tmpFile = `${destPath}.rbpatch-tmp`;
+        await applyRbDeltaFile({
+          basePath: baseFilePath,
+          deltaPath: rawPatchPath,
+          outPath: tmpFile,
+          deltaOffset: payloadBaseOffset + offset,
+          deltaLength: length,
+          expectedSha256: op.sha256,
+        });
+        if (typeof op.mode === 'number') {
+          await fs.chmod(tmpFile, op.mode & 0o7777);
+        }
+        await fs.rm(destPath, { recursive: true, force: true });
+        await fs.rename(tmpFile, destPath);
+      } else {
+        throw new Error(`Unknown RBBUNDLE1 op: ${String((op as { op?: unknown }).op)}`);
+      }
+    }
+
+    const stagedFp = await computeBundleFingerprint(stagedAppPath);
+    if (manifest.targetFingerprint && stagedFp !== manifest.targetFingerprint.toLowerCase()) {
+      throw new Error(
+        `Bundle target fingerprint mismatch: expected ${manifest.targetFingerprint}, got ${stagedFp}`,
+      );
+    }
+
+    const shouldVerifySig = options?.verifySignature !== false && process.platform === 'darwin';
+    if (shouldVerifySig) {
+      await execFileAsync('codesign', ['--verify', '--deep', '--strict', stagedAppPath], {
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      try {
+        await execFileAsync('xcrun', ['stapler', 'validate', stagedAppPath], {
+          maxBuffer: 8 * 1024 * 1024,
+        });
+      } catch (err) {
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        const combined = `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`;
+        if (!isStaplerOfflineError(combined)) {
+          throw err;
+        }
+      }
+    }
+
+    return { targetFingerprint: stagedFp, manifest };
+  } catch (err) {
+    await fs.rm(stagedAppPath, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  } finally {
+    if (patchCreated) {
+      await fs.unlink(rawPatchPath).catch(() => undefined);
+    }
+  }
+}
 
 /** Pure-Node RBDELTA1 patch applier matching publish-cf-release.mjs & Android DeltaPatcher.java. */
 export function applyRbDeltaBuffer(baseBuf: Buffer, deltaGzipBuf: Buffer): Buffer {
@@ -174,6 +706,7 @@ async function downloadToBufferWithProgress(
 
 /**
  * Stages a desktop update package strictly in-app using:
+ * 0) macOS `bundle-delta` (RBBUNDLE1 against installed RokBot.app bundle)
  * 1) Windows `asar-delta` (RBDELTA1 against installed resources/app.asar)
  * 2) Windows `asar-full` (gzipped resources/app.asar)
  * 3) ZIP `zip-delta` (RBDELTA1 against cached baseline ZIP)
@@ -186,6 +719,9 @@ export async function stageDesktopUpdatePackage(options: {
   platform?: DesktopPlatform;
   currentElectronVersion?: string;
   installedAsarPath?: string;
+  installedAppPath?: string;
+  targetAppPath?: string;
+  verifyBundleSignature?: boolean;
   fetchImpl?: typeof fetch;
   onProgress?: (p: StageProgressPayload) => void;
 }): Promise<{
@@ -206,6 +742,77 @@ export async function stageDesktopUpdatePackage(options: {
   ) => {
     options.onProgress?.({ downloadedBytes, totalBytes, percent, usedDelta, updateKind, phase });
   };
+
+  // 0) macOS RBBUNDLE1 bundle-delta (patches directly from installed RokBot.app, ~1 MB)
+  if (
+    options.platform === 'darwin' &&
+    options.installedAppPath &&
+    Array.isArray(options.manifest.bundleDeltas) &&
+    options.manifest.bundleDeltas.length > 0
+  ) {
+    let patchGzPath = '';
+    let stagedAppPath = '';
+    try {
+      const installedFp = await computeBundleFingerprint(options.installedAppPath);
+      const match = options.manifest.bundleDeltas.find(
+        (d) =>
+          (d.baseFingerprint ?? '').toLowerCase() === installedFp &&
+          Boolean(d.url),
+      );
+      if (match) {
+        const ts = Date.now();
+        let stageParentDir = path.dirname(options.outPath);
+        if (options.targetAppPath) {
+          const siblingDir = path.dirname(options.targetAppPath);
+          try {
+            await fs.access(siblingDir, fsConstants.W_OK);
+            stageParentDir = siblingDir;
+          } catch {
+            // Fall back to outPath directory when /Applications isn't writable yet
+          }
+        }
+        await fs.mkdir(path.dirname(options.outPath), { recursive: true });
+        patchGzPath = path.join(path.dirname(options.outPath), `bundle-patch-${ts}.rbbundle.gz`);
+        stagedAppPath = path.join(stageParentDir, `.RokBot-update-${ts}.app`);
+
+        const patchBuf = await downloadToBufferWithProgress(
+          match.url,
+          f,
+          match.size || 0,
+          (dl, tot, pct) => emit('downloading', dl, tot, pct, true, 'bundle-delta'),
+        );
+        emit('verifying', patchBuf.length, match.size || patchBuf.length, 100, true, 'bundle-delta');
+
+        const patchSha = crypto.createHash('sha256').update(patchBuf).digest('hex');
+        if (match.sha256 && patchSha !== match.sha256.toLowerCase()) {
+          throw new Error('Downloaded RBBUNDLE1 SHA-256 mismatch');
+        }
+        await fs.writeFile(patchGzPath, patchBuf);
+        const applied = await applyRbBundlePatch(options.installedAppPath, patchGzPath, stagedAppPath, {
+          verifySignature: options.verifyBundleSignature,
+          notarized: options.manifest.notarized,
+        });
+        if (
+          match.targetFingerprint &&
+          applied.targetFingerprint !== match.targetFingerprint.toLowerCase()
+        ) {
+          throw new Error('Reconstructed bundle fingerprint mismatch');
+        }
+        await fs.unlink(patchGzPath).catch(() => undefined);
+        return {
+          usedDelta: true,
+          updateKind: 'bundle-delta',
+          downloadBytes: patchBuf.length,
+          sha256: applied.targetFingerprint,
+          outPath: stagedAppPath,
+        };
+      }
+    } catch {
+      if (patchGzPath) await fs.unlink(patchGzPath).catch(() => undefined);
+      if (stagedAppPath) await fs.rm(stagedAppPath, { recursive: true, force: true }).catch(() => undefined);
+      // Fall through cleanly to zip-delta -> zip-full
+    }
+  }
 
   // 1 & 2) Fast Windows app.asar delta / gzipped replacement (when Electron ABI matches)
   const asarBundle = options.manifest.asar;
@@ -681,8 +1288,45 @@ export function buildMacAppUpdateScript(params: {
   targetAppPath: string;
   extractDir: string;
   baselineZipPath: string;
+  updateKind?: DesktopUpdateKind;
 }): string {
   const prevApp = `${params.targetAppPath}.prev`;
+  if (params.updateKind === 'bundle-delta') {
+    return [
+      '#!/bin/sh',
+      'set -u',
+      `PARENT_PID=${shQuote(String(params.parentPid))}`,
+      `STAGED=${shQuote(params.stagedZipPath)}`,
+      `TARGET=${shQuote(params.targetAppPath)}`,
+      `PREV=${shQuote(prevApp)}`,
+      `BASELINE=${shQuote(params.baselineZipPath)}`,
+      'i=0',
+      'while [ "$i" -lt 15 ] && kill -0 "$PARENT_PID" 2>/dev/null; do',
+      '  sleep 1',
+      '  i=$((i + 1))',
+      'done',
+      'rm -rf "$PREV"',
+      'if [ -d "$STAGED" ]; then',
+      '  if [ -d "$TARGET" ]; then',
+      '    if mv "$TARGET" "$PREV"; then',
+      '      if mv "$STAGED" "$TARGET"; then',
+      '        xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
+      '        rm -rf "$PREV" "$BASELINE"',
+      '      else',
+      '        [ -d "$PREV" ] && mv "$PREV" "$TARGET"',
+      '      fi',
+      '    fi',
+      '  elif mv "$STAGED" "$TARGET"; then',
+      '    xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
+      '    rm -f "$BASELINE"',
+      '  fi',
+      'fi',
+      'rm -rf "$STAGED"',
+      'open -n "$TARGET"',
+      'rm -f "$0"',
+      '',
+    ].join('\n');
+  }
   return [
     '#!/bin/sh',
     'set -u',
@@ -791,6 +1435,7 @@ export async function applyStagedDesktopUpdate(params: {
       targetAppPath,
       extractDir: path.join(os.tmpdir(), `rokbot-extract-${ts}`),
       baselineZipPath,
+      updateKind: params.updateKind,
     });
     await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
     const child = spawn('/bin/sh', [scriptPath], {
@@ -1038,6 +1683,7 @@ export async function checkUpdateManifest(options: {
  */
 export class UpdaterController {
   private readonly prefsStore: UpdaterPreferencesStore;
+  private readonly userDataDir: string;
   private readonly currentVersion: string;
   private readonly platform: DesktopPlatform;
   private readonly hostBridge: HostBridge;
@@ -1046,7 +1692,9 @@ export class UpdaterController {
   private readonly stagingDir?: string;
   private readonly execPath?: string;
   private readonly installedAsarPath?: string;
+  private readonly installedAppPath?: string;
   private readonly currentElectronVersion?: string;
+  private readonly verifyBundleSignature?: boolean;
   private readonly applyUpdate?: (params: {
     stagedPath: string;
     updateKind: DesktopUpdateKind;
@@ -1069,6 +1717,7 @@ export class UpdaterController {
 
   constructor(options: {
     prefsFilePath: string;
+    userDataDir?: string;
     currentVersion: string;
     platform: DesktopPlatform;
     hostBridge: HostBridge;
@@ -1077,7 +1726,9 @@ export class UpdaterController {
     stagingDir?: string;
     execPath?: string;
     installedAsarPath?: string;
+    installedAppPath?: string;
     currentElectronVersion?: string;
+    verifyBundleSignature?: boolean;
     applyUpdate?: (params: {
       stagedPath: string;
       updateKind: DesktopUpdateKind;
@@ -1089,6 +1740,7 @@ export class UpdaterController {
     onStateChange?: (info: DesktopUpdateInfo) => void;
   }) {
     this.prefsStore = new UpdaterPreferencesStore(options.prefsFilePath);
+    this.userDataDir = options.userDataDir ?? path.dirname(options.prefsFilePath);
     this.currentVersion = options.currentVersion;
     this.platform = options.platform;
     this.hostBridge = options.hostBridge;
@@ -1097,7 +1749,9 @@ export class UpdaterController {
     this.stagingDir = options.stagingDir;
     this.execPath = options.execPath;
     this.installedAsarPath = options.installedAsarPath;
+    this.installedAppPath = options.installedAppPath;
     this.currentElectronVersion = options.currentElectronVersion;
+    this.verifyBundleSignature = options.verifyBundleSignature;
     this.applyUpdate = options.applyUpdate;
     this.onExitForUpdate = options.onExitForUpdate;
     this.onOpenDownload = options.onOpenDownload;
@@ -1238,6 +1892,18 @@ export class UpdaterController {
           const targetVer = info.latestVersion ?? 'next';
           const outPath = path.join(this.stagingDir, `staged-${targetVer}.${ext}`);
           const baselinePath = path.join(this.stagingDir, 'installed-baseline.zip');
+          const installedAppPath =
+            this.platform === 'darwin'
+              ? this.installedAppPath ?? resolveMacInstalledAppPath(this.execPath)
+              : undefined;
+          const targetAppPath =
+            this.platform === 'darwin'
+              ? installedAppPath &&
+                !installedAppPath.startsWith('/Volumes/') &&
+                !installedAppPath.includes('/AppTranslocation/')
+                ? installedAppPath
+                : '/Applications/RokBot.app'
+              : undefined;
           const staged = await stageDesktopUpdatePackage({
             manifest: this.lastManifest,
             baselinePath,
@@ -1245,6 +1911,9 @@ export class UpdaterController {
             platform: this.platform,
             currentElectronVersion: this.currentElectronVersion,
             installedAsarPath: this.installedAsarPath,
+            installedAppPath,
+            targetAppPath,
+            verifyBundleSignature: this.verifyBundleSignature,
             fetchImpl: this.fetchImpl,
             onProgress: (p) => {
               this.status = p.phase;
@@ -1346,6 +2015,7 @@ export class UpdaterController {
           const stagedPath = this.lastInfo.stagedPath;
           const updateKind = this.lastInfo.updateKind;
           if (this.applyUpdate && stagedPath && updateKind) {
+            const targetVersion = this.lastInfo.latestVersion ?? this.currentVersion;
             this.installTriggered = true;
             this.status = 'installing';
             this.lastInfo = { ...this.lastInfo, status: 'installing', progressPercent: 100 };
@@ -1353,8 +2023,13 @@ export class UpdaterController {
             await this.applyUpdate({
               stagedPath,
               updateKind,
-              version: this.lastInfo.latestVersion ?? this.currentVersion,
+              version: targetVersion,
             });
+            await writePendingUpdateToast(this.userDataDir, {
+              fromVersion: this.currentVersion,
+              toVersion: targetVersion,
+              updatedAtMs: Date.now(),
+            }).catch(() => undefined);
             if (this.onExitForUpdate) {
               this.onExitForUpdate();
             } else {

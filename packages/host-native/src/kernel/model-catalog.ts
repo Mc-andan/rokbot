@@ -159,10 +159,14 @@ export function classifyModelModality(
 
   if (
     bare === 'codex-transcribe' ||
+    bare === 'asr' ||
     bare.includes('whisper') ||
     bare.includes('transcribe') ||
     bare.includes('sensevoice') ||
     bare.includes('paraformer') ||
+    bare.startsWith('scribe_') ||
+    bare === 'nova-3' ||
+    bare === 'nova-2' ||
     bare.endsWith('-asr') ||
     bare.includes('-asr-')
   ) {
@@ -173,9 +177,15 @@ export function classifyModelModality(
     bare.startsWith('tts-') ||
     bare.includes('-tts') ||
     bare.includes('fish-speech') ||
+    bare.startsWith('s3-pro') ||
+    bare.startsWith('s2.1-pro') ||
+    bare.startsWith('s2-pro') ||
+    bare.startsWith('speech-1.6') ||
+    bare === 's1' ||
     bare.includes('cosyvoice') ||
     bare.includes('kokoro') ||
     bare.startsWith('eleven_') ||
+    bare.startsWith('aura-') ||
     bare.includes('speech-0')
   ) {
     return 'tts';

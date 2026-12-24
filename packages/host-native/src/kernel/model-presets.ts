@@ -402,14 +402,15 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
       connectedProfileIds.push(id);
     }
 
-    const primaryProfileId = connectedProfileIds[0]!;
-    const nextDefaultRoute = setAsDefault
-      ? {
-          profileId: primaryProfileId,
-          effort: cur.defaultRoute?.effort ?? ('default' as const),
-          fallbacks: cur.defaultRoute?.fallbacks ?? [],
-        }
-      : cur.defaultRoute;
+    const primaryProfileId = connectedProfileIds[0] ?? '';
+    const nextDefaultRoute =
+      setAsDefault && primaryProfileId
+        ? {
+            profileId: primaryProfileId,
+            effort: cur.defaultRoute?.effort ?? ('default' as const),
+            fallbacks: cur.defaultRoute?.fallbacks ?? [],
+          }
+        : cur.defaultRoute;
 
     return {
       config: {
@@ -478,7 +479,7 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
     providerId,
     profileId: primaryProfileId,
     profileIds: connectedProfileIds,
-    defaultRouteChanged: setAsDefault,
+    defaultRouteChanged: setAsDefault && Boolean(primaryProfileId),
     config: sanitizeModelConfig(mutated.config),
     configured: Boolean(mutated.config.defaultRoute),
     reload: {

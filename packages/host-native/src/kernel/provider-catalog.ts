@@ -3,7 +3,7 @@
  * with authentic icon keys, default models, and built-in media model metadata.
  */
 
-export type ProviderCategory = 'global' | 'cn' | 'aggregator' | 'local';
+export type ProviderCategory = 'global' | 'cn' | 'aggregator' | 'local' | 'media';
 
 export interface ProviderCatalogMediaModel {
   id: string;
@@ -20,6 +20,7 @@ export interface CommonProviderPreset {
   apiFormat: 'openai' | 'openai-responses' | 'anthropic';
   baseUrl: string;
   requiresKey: boolean;
+  freeTier?: boolean;
   models: string[];
   mediaModels?: ProviderCatalogMediaModel[];
   badge?: string;
@@ -81,6 +82,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     requiresKey: true,
+    freeTier: true,
     models: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     mediaModels: [
       { id: 'imagen-3.0-generate-002', displayName: 'Imagen 3', modality: 'image' },
@@ -119,6 +121,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://api.groq.com/openai/v1',
     requiresKey: true,
+    freeTier: true,
     models: ['llama-3.3-70b-versatile', 'qwen-qwq-32b'],
     mediaModels: [
       { id: 'whisper-large-v3-turbo', displayName: 'Whisper Large v3 Turbo', modality: 'stt' },
@@ -203,6 +206,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     requiresKey: true,
+    freeTier: true,
     models: ['deepseek-ai/deepseek-r1', 'meta/llama-3.3-70b-instruct'],
     badge: 'Free Credits',
     description: 'NVIDIA hosted NIM catalog for frontier open models.',
@@ -219,6 +223,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://api.cerebras.ai/v1',
     requiresKey: true,
+    freeTier: true,
     models: ['llama-3.3-70b', 'qwen-3-32b'],
     badge: 'Wafer Speed',
     description: 'Wafer-scale ultra-low-latency Llama & Qwen inference.',
@@ -235,6 +240,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://models.inference.ai.azure.com',
     requiresKey: true,
+    freeTier: true,
     models: ['gpt-4o', 'gpt-4o-mini', 'DeepSeek-R1'],
     badge: 'GitHub PAT',
     description: 'Connect with a GitHub PAT for GPT-4o, o-series & DeepSeek-R1.',
@@ -340,6 +346,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://api.siliconflow.cn/v1',
     requiresKey: true,
+    freeTier: true,
     models: [
       'deepseek-ai/DeepSeek-V3',
       'deepseek-ai/DeepSeek-R1',
@@ -479,6 +486,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://api-inference.modelscope.cn/v1',
     requiresKey: true,
+    freeTier: true,
     models: ['Qwen/Qwen2.5-Coder-32B-Instruct', 'deepseek-ai/DeepSeek-R1'],
     badge: '免费额度',
     description: 'Alibaba ModelScope free inference API for open-source models.',
@@ -497,6 +505,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
     requiresKey: true,
+    freeTier: true,
     models: [
       'anthropic/claude-sonnet-4',
       'openai/gpt-4.1',
@@ -565,6 +574,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'http://host.docker.internal:11434/v1',
     requiresKey: false,
+    freeTier: true,
     models: ['qwen2.5:14b', 'llama3.2'],
     badge: '免 Key',
     description: 'Local Ollama server via host.docker.internal:11434.',
@@ -581,6 +591,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'http://host.docker.internal:1234/v1',
     requiresKey: false,
+    freeTier: true,
     models: ['local-model'],
     badge: '免 Key',
     description: 'Local LM Studio OpenAI-compatible server on port 1234.',
@@ -597,6 +608,7 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'http://host.docker.internal:8000/v1',
     requiresKey: false,
+    freeTier: true,
     models: ['default-model'],
     badge: '免 Key',
     description: 'Local or LAN vLLM OpenAI-compatible serving endpoint.',
@@ -613,12 +625,104 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     apiFormat: 'openai',
     baseUrl: 'http://host.docker.internal:8080/v1',
     requiresKey: false,
+    freeTier: true,
     models: ['default-model'],
     badge: '免 Key',
     description: 'Local llama-server OpenAI-compatible endpoint on port 8080.',
     descriptionZh: '本地 llama-server 轻量推理服务（端口 8080）。',
     websiteUrl: 'https://github.com/ggml-org/llama.cpp',
     docsUrl: 'https://github.com/ggml-org/llama.cpp',
+  },
+
+  /* ----------------------------- Voice & Media ----------------------------- */
+  {
+    id: 'fish-audio',
+    name: 'Fish Audio',
+    nameZh: 'Fish Audio 语音',
+    category: 'media',
+    iconKey: 'fishaudio',
+    apiFormat: 'openai',
+    baseUrl: 'https://api.fish.audio/v1',
+    requiresKey: true,
+    freeTier: true,
+    models: [],
+    mediaModels: [
+      { id: 's3-pro-free', displayName: 'Fish S3 Pro (免费推荐)', modality: 'tts' },
+      { id: 's2.1-pro-free', displayName: 'Fish S2.1 Pro (免费)', modality: 'tts' },
+      { id: 's3-pro', displayName: 'Fish S3 Pro', modality: 'tts' },
+      { id: 's2.1-pro', displayName: 'Fish S2.1 Pro', modality: 'tts' },
+      { id: 's2-pro', displayName: 'Fish S2 Pro', modality: 'tts' },
+      { id: 'speech-1.6', displayName: 'Speech 1.6', modality: 'tts' },
+      { id: 's1', displayName: 'OpenAudio S1', modality: 'tts' },
+      { id: 'asr', displayName: 'Fish ASR', modality: 'stt' },
+    ],
+    badge: '免费 TTS / 音色克隆',
+    description: 'Fish Audio high-realism TTS, voice cloning & instant voice list sync (defaults to free s3-pro-free).',
+    descriptionZh: 'Fish Audio 高拟真语音合成与音色克隆，默认接入免费模型 s3-pro-free，支持一键获取音色。',
+    websiteUrl: 'https://fish.audio',
+    docsUrl: 'https://fish.audio/app/api-keys/',
+  },
+  {
+    id: 'elevenlabs',
+    name: 'ElevenLabs',
+    nameZh: 'ElevenLabs 语音',
+    category: 'media',
+    iconKey: 'elevenlabs',
+    apiFormat: 'openai',
+    baseUrl: 'https://api.elevenlabs.io/v1',
+    requiresKey: true,
+    models: [],
+    mediaModels: [
+      { id: 'eleven_multilingual_v2', displayName: 'Multilingual v2', modality: 'tts' },
+      { id: 'eleven_flash_v2_5', displayName: 'Flash v2.5', modality: 'tts' },
+      { id: 'scribe_v1', displayName: 'Scribe v1', modality: 'stt' },
+    ],
+    badge: 'TTS / STT',
+    description: 'ElevenLabs multilingual expressive TTS & Scribe STT.',
+    descriptionZh: 'ElevenLabs 多语种高表现力语音合成与 Scribe 语音识别。',
+    websiteUrl: 'https://elevenlabs.io',
+    docsUrl: 'https://elevenlabs.io/app/settings/api-keys',
+  },
+  {
+    id: 'deepgram',
+    name: 'Deepgram',
+    nameZh: 'Deepgram 语音',
+    category: 'media',
+    iconKey: 'deepgram',
+    apiFormat: 'openai',
+    baseUrl: 'https://api.deepgram.com/v1',
+    requiresKey: true,
+    models: [],
+    mediaModels: [
+      { id: 'nova-3', displayName: 'Nova 3', modality: 'stt' },
+      { id: 'nova-2', displayName: 'Nova 2', modality: 'stt' },
+      { id: 'aura-2-thalia-en', displayName: 'Aura 2 Thalia', modality: 'tts' },
+    ],
+    badge: 'STT / TTS',
+    description: 'Deepgram ultra-low-latency Nova-3 STT and Aura TTS.',
+    descriptionZh: 'Deepgram 超低延迟 Nova-3 语音识别与 Aura 语音合成。',
+    websiteUrl: 'https://deepgram.com',
+    docsUrl: 'https://console.deepgram.com/',
+  },
+  {
+    id: 'fal-ai',
+    name: 'Fal.ai',
+    nameZh: 'Fal.ai 图像',
+    category: 'media',
+    iconKey: 'fal',
+    apiFormat: 'openai',
+    baseUrl: 'https://fal.run',
+    requiresKey: true,
+    models: [],
+    mediaModels: [
+      { id: 'fal-ai/flux-pro/v1.1', displayName: 'FLUX Pro v1.1', modality: 'image' },
+      { id: 'fal-ai/flux/schnell', displayName: 'FLUX Schnell', modality: 'image' },
+    ],
+    badge: 'Image Gen',
+    description: 'Fast serverless FLUX image generation on Fal.ai.',
+    descriptionZh: 'Fal.ai 高速 Serverless FLUX 图像生成接口。',
+    websiteUrl: 'https://fal.ai',
+    docsUrl: 'https://fal.ai/dashboard/keys',
   },
 ];
 

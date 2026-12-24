@@ -15,6 +15,7 @@ public enum VoiceCallState: String, Sendable, Equatable {
 
 public enum VoiceOutputRoute: String, Sendable, Equatable {
     case speaker
+    case bluetooth
     case earpiece
 }
 
@@ -246,6 +247,10 @@ public final class VoiceCallEngine {
     public private(set) var isMuted: Bool = false
     public private(set) var isSpeakerOn: Bool = true
     public private(set) var outputRoute: VoiceOutputRoute = .speaker
+    public private(set) var hasBluetoothAudio: Bool = false
+    public private(set) var rmsHistory: [Float] = Array(repeating: 0, count: 18)
+    public private(set) var hasUncommittedSpeech: Bool = false
+    public private(set) var selectedLanguage: String = "auto"
     public private(set) var vadEnabled: Bool = true
     public private(set) var isAudioInterrupted: Bool = false
     public private(set) var userTranscript: String = ""
@@ -393,13 +398,16 @@ public final class VoiceCallEngine {
         }
     }
 
-    public func sendSessionUpdate(voiceId: String? = nil, speed: Double? = nil, vadEnabled: Bool? = nil) {
+    public func sendSessionUpdate(voiceId: String? = nil, speed: Double? = nil, vadEnabled: Bool? = nil, language: String? = nil) {
         var sessionObj: [String: Any] = [:]
         if let voiceId, !voiceId.isEmpty {
             sessionObj["voice"] = voiceId
         }
         if let speed {
             sessionObj["speed"] = speed
+        }
+        if let language, !language.isEmpty {
+            sessionObj["language"] = language
         }
         if let vadEnabled {
             if vadEnabled {
@@ -416,6 +424,25 @@ public final class VoiceCallEngine {
             "type": "session.update",
             "session": sessionObj,
         ])
+    }
+
+    public func updateLanguage(_ lang: String) {
+        let normalized = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedLanguage = normalized.isEmpty ? "auto" : normalized
+        if isCallActive {
+            sendSessionUpdate(language: selectedLanguage)
+        }
+    }
+
+    public func commitInputAudio() {
+        hasUncommittedSpeech = false
+        vad.reset()
+        guard isCallActive else { return }
+        sendEvent(["type": "input_audio_buffer.commit"])
+        sendEvent(["type": "response.create"])
+        if state == .userSpeaking {
+            state = .listening
+        }
     }
 
     public func startCall(agentId: String, voiceId: String? = nil, speed: Double? = nil, preserveTurns: Bool = false) async {
@@ -437,6 +464,8 @@ public final class VoiceCallEngine {
         lastCompletedReceipt = nil
         isAudioInterrupted = false
         speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
         resetAudioTurnTracking()
         vad.reset()
         startAudioSessionObservers()
@@ -539,6 +568,8 @@ public final class VoiceCallEngine {
         inputLevel = 0
         outputLevel = 0
         speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
         isAudioInterrupted = false
         vad.reset()
         resetAudioTurnTracking()
@@ -610,21 +641,45 @@ public final class VoiceCallEngine {
         }
     }
 
-    public func toggleSpeaker() {
-        isSpeakerOn.toggle()
-        outputRoute = isSpeakerOn ? .speaker : .earpiece
-        let speaker = isSpeakerOn
+    public func refreshAvailableAudioRoutes() {
+#if os(iOS) && !targetEnvironment(simulator)
+        let inputs = AVAudioSession.sharedInstance().availableInputs ?? []
+        hasBluetoothAudio = inputs.contains { port in
+            port.portType == .bluetoothHFP || port.portType == .bluetoothLE || port.portType == .bluetoothA2DP
+        }
+#else
+        hasBluetoothAudio = false
+#endif
+    }
+
+    public func cycleAudioRoute() {
+        refreshAvailableAudioRoutes()
+        let next: VoiceOutputRoute
+        switch outputRoute {
+        case .speaker:
+            next = hasBluetoothAudio ? .bluetooth : .earpiece
+        case .bluetooth:
+            next = .earpiece
+        case .earpiece:
+            next = .speaker
+        }
+        applyAudioRoute(next)
+    }
+
+    public func applyAudioRoute(_ route: VoiceOutputRoute) {
+        outputRoute = route
+        isSpeakerOn = (route == .speaker)
         Task.detached(priority: .userInitiated) {
-            try? Self.configureAudioSessionOffMain(speaker: speaker)
+            try? Self.configureAudioSessionOffMain(route: route)
         }
     }
 
+    public func toggleSpeaker() {
+        applyAudioRoute(isSpeakerOn ? .earpiece : .speaker)
+    }
+
     public func applyOutputRoute(speaker: Bool) {
-        isSpeakerOn = speaker
-        outputRoute = speaker ? .speaker : .earpiece
-        Task.detached(priority: .userInitiated) {
-            try? Self.configureAudioSessionOffMain(speaker: speaker)
-        }
+        applyAudioRoute(speaker ? .speaker : .earpiece)
     }
 
     /// Converts scheduled/played 24kHz PCM16 byte count into milliseconds.
@@ -699,6 +754,8 @@ public final class VoiceCallEngine {
         resetAudioTurnTracking()
         outputLevel = 0
         speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
         onPlaybackStoppedForTesting?()
     }
 
@@ -765,6 +822,16 @@ public final class VoiceCallEngine {
     private var lastInputLevelUpdateNs: UInt64 = 0
     private var lastOutputLevelUpdateNs: UInt64 = 0
 
+    private func pushRMSSample(_ value: Float) {
+        let clamped = max(0, min(1, value))
+        var next = rmsHistory
+        if next.count >= 18 {
+            next.removeFirst(next.count - 17)
+        }
+        next.append(clamped)
+        rmsHistory = next
+    }
+
     private func setInputLevelThrottled(_ next: Float, force: Bool = false) {
         let clamped = max(0, min(1, next))
         let nowNs = DispatchTime.now().uptimeNanoseconds
@@ -776,6 +843,9 @@ public final class VoiceCallEngine {
         }
         lastInputLevelUpdateNs = nowNs
         inputLevel = clamped
+        if state != .botSpeaking {
+            pushRMSSample(clamped)
+        }
     }
 
     private func setOutputLevelThrottled(_ next: Float, bins: [Float], force: Bool = false) {
@@ -790,6 +860,9 @@ public final class VoiceCallEngine {
         lastOutputLevelUpdateNs = nowNs
         outputLevel = clamped
         speakerWaveformBins = bins
+        if state == .botSpeaking || clamped > 0.02 {
+            pushRMSSample(clamped)
+        }
     }
 
     /// Testable entry point for feeding mic RMS levels into the client silence VAD state machine.
@@ -807,13 +880,16 @@ public final class VoiceCallEngine {
         case .none:
             break
         case .speechStarted:
+            hasUncommittedSpeech = true
             if state == .listening {
                 state = .userSpeaking
             }
         case .bargeIn:
+            hasUncommittedSpeech = true
             interruptAssistant()
             state = .userSpeaking
         case .commitSilence:
+            hasUncommittedSpeech = false
             sendEvent(["type": "input_audio_buffer.commit"])
             if state == .userSpeaking {
                 state = .listening
@@ -940,14 +1016,28 @@ public final class VoiceCallEngine {
     }
 
     private nonisolated static func configureAudioSessionOffMain(speaker: Bool) throws {
+        try configureAudioSessionOffMain(route: speaker ? .speaker : .earpiece)
+    }
+
+    private nonisolated static func configureAudioSessionOffMain(route: VoiceOutputRoute) throws {
 #if os(iOS) && !targetEnvironment(simulator)
         let session = AVAudioSession.sharedInstance()
         var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
-        if speaker { options.insert(.defaultToSpeaker) }
+        if route == .speaker { options.insert(.defaultToSpeaker) }
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
         try? session.setPreferredSampleRate(24_000)
         try session.setActive(true)
-        try? session.overrideOutputAudioPort(speaker ? .speaker : .none)
+        if route == .bluetooth {
+            if let bt = (session.availableInputs ?? []).first(where: {
+                $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE || $0.portType == .bluetoothA2DP
+            }) {
+                try? session.setPreferredInput(bt)
+            }
+            try? session.overrideOutputAudioPort(.none)
+        } else {
+            try? session.setPreferredInput(nil)
+            try? session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)
+        }
 #endif
     }
 
@@ -1103,14 +1193,24 @@ public final class VoiceCallEngine {
         let type = json["type"]?.string ?? ""
         switch type {
         case "input_audio_buffer.speech_started":
+            hasUncommittedSpeech = true
             if state == .botSpeaking {
                 interruptAssistant()
             }
             userTranscript = ""
             state = .userSpeaking
         case "input_audio_buffer.speech_stopped":
+            hasUncommittedSpeech = false
             if state == .userSpeaking {
                 state = .listening
+            }
+        case "input_audio_buffer.committed":
+            hasUncommittedSpeech = false
+        case "voice.transferred":
+            let note = json["message"]?.text ?? json["summary"]?.text ?? json["reason"]?.text
+            if let note, !note.isEmpty {
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                recordedTurns.append(VoiceCallTurn(id: "sys-\(recordedTurns.count)", speaker: "assistant", text: note, atMs: nowMs))
             }
         case "conversation.item.input_audio_transcription.delta":
             if let delta = json["delta"]?.string, !delta.isEmpty {
@@ -1184,6 +1284,8 @@ public final class VoiceCallEngine {
             if !audioStillPlaying {
                 outputLevel = 0
                 speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
                 sendPlaybackDoneIfNeeded()
                 if state != .ended && state != .idle && state != .error {
                     state = .listening
@@ -1193,6 +1295,8 @@ public final class VoiceCallEngine {
             commitPendingBotTranscriptIfNeeded()
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
             if state == .botSpeaking {
                 state = .listening
             }
@@ -1225,6 +1329,8 @@ public final class VoiceCallEngine {
             activeMP3DataForTesting = nil
             outputLevel = 0
             speakerWaveformBins = Array(repeating: 0, count: 12)
+        rmsHistory = Array(repeating: 0, count: 18)
+        hasUncommittedSpeech = false
             if responseDoneReceivedForItem {
                 sendPlaybackDoneIfNeeded()
             }

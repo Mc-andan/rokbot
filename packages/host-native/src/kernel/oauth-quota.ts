@@ -15,7 +15,9 @@ import {
   extractChatGptAccountIdFromToken,
   formatPlanTypeLabel,
 } from './model-catalog.js';
+import type { MagpiePluginHost } from './magpie-plugin-host.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from './oauth-providers.js';
+import { fetchCursorUsage } from './providers/cursor-adapter.js';
 import type { FetchLike } from './providers/types.js';
 
 const QUOTA_CACHE_TTL_MS = 60_000;
@@ -30,6 +32,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   'anthropic-claude': 'Claude',
   'google-gemini': 'Gemini',
   'github-copilot': 'GitHub Copilot',
+  cursor: 'Cursor',
   'qwen-portal': 'Qwen',
   'custom-oauth': 'Custom OAuth',
 };
@@ -53,6 +56,13 @@ function windowLabelZh(spanSec: number | null | undefined, name: string): string
   if (low.includes('5 hour')) return name.replace(/5 hours/i, '5 小时');
   if (low.includes('premium')) return '高级请求';
   if (low.includes('chat')) return '对话';
+  if (low.includes('weekly')) return '本周额度';
+  if (low.includes('monthly')) return '本月额度';
+  if (low.includes('included')) return '套餐额度';
+  if (low.includes('cursor model')) return 'Cursor 模型';
+  if (low.includes('other model')) return '第三方模型';
+  if (low.includes('on-demand')) return '按量计费';
+  if (low.includes('free usage')) return '赠送额度';
   return name;
 }
 
@@ -189,6 +199,7 @@ export class OAuthQuotaService {
     private readonly db: HostDatabase,
     private readonly oauthManager: ModelOAuthManager,
     fetchImpl?: FetchLike,
+    private readonly magpiePlugins?: MagpiePluginHost,
   ) {
     this.fetchImpl = fetchImpl ?? (globalThis.fetch as FetchLike);
   }
@@ -415,11 +426,18 @@ export class OAuthQuotaService {
     const oauthProviderId = String(row.oauth_provider_id);
     const providerId = String(row.provider_id);
     const accountLabel = String(row.account_label ?? '');
-    const providerName = PROVIDER_DISPLAY_NAMES[oauthProviderId] ?? oauthProviderId;
+    const isMagpieProvider = oauthProviderId.startsWith('magpie:');
+    const providerName = isMagpieProvider
+      ? this.magpiePlugins?.getProviderDisplayName(oauthProviderId.slice('magpie:'.length)) ??
+        oauthProviderId.slice('magpie:'.length)
+      : PROVIDER_DISPLAY_NAMES[oauthProviderId] ?? oauthProviderId;
     const isActive = Number(row.is_active ?? 1) !== 0;
     const policy = safeParseJson<Record<string, unknown>>(row.policy_json, {});
 
-    if (!['openai-codex', 'anthropic-claude', 'github-copilot'].includes(oauthProviderId)) {
+    if (
+      !['openai-codex', 'anthropic-claude', 'github-copilot', 'cursor'].includes(oauthProviderId) &&
+      !(isMagpieProvider && this.magpiePlugins)
+    ) {
       const card = this.mapCachedOrBaseCard(row, range, null);
       this.db.db
         .prepare('UPDATE model_oauth_accounts SET last_quota_at_ms = ? WHERE id = ?')
@@ -608,6 +626,35 @@ export class OAuthQuotaService {
               ? { display: `${Math.max(0, Math.round(ent - rem))} / ${Math.round(ent)}` }
               : {}),
           });
+        }
+      } else if (oauthProviderId === 'cursor') {
+        const meta = await this.oauthManager.resolveAccessTokenWithMeta(accountId);
+        const { config } = this.db.getModelConfigRow();
+        const modelIds = config.profiles
+          .filter((p) => p.providerId === providerId)
+          .map((p) => p.model);
+        const cursorUsage = await fetchCursorUsage(
+          meta.token,
+          modelIds,
+          this.fetchImpl !== globalThis.fetch ? this.fetchImpl : undefined,
+        );
+        if (cursorUsage.planType) planType = cursorUsage.planType;
+        if (cursorUsage.windows.length > 0) {
+          rawWindows.push(...cursorUsage.windows);
+        }
+        if (cursorUsage.error && cursorUsage.windows.length === 0) {
+          throw new Error(cursorUsage.error);
+        }
+      } else if (isMagpieProvider && this.magpiePlugins) {
+        const mpId = oauthProviderId.slice('magpie:'.length);
+        const mpUsage = await this.magpiePlugins.fetchUsage(mpId, accountId);
+        if (mpUsage.planType) planType = mpUsage.planType;
+        if (typeof mpUsage.creditsBalance === 'number') creditsBalance = mpUsage.creditsBalance;
+        if (mpUsage.windows.length > 0) {
+          rawWindows.push(...mpUsage.windows);
+        }
+        if (mpUsage.error && mpUsage.windows.length === 0) {
+          throw new Error(mpUsage.error);
         }
       }
 

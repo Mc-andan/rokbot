@@ -997,7 +997,7 @@ export class ToolRunner {
 
   getToolsForAgent(agentId: string): ToolSpec[] {
     const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
-    const boxDisabled = this.boxManager.isBoxDisabled();
+    const boxDisabled = this.boxManager.isBoxDisabledForAgent(agentId);
     const botPerms = this.connectors?.getBotToolPermissions(agentId);
     const specs: ToolSpec[] = (
       excludeDemo
@@ -1360,15 +1360,15 @@ export class ToolRunner {
     };
   }
 
-  private async ensureBoxClient(agentId: string): Promise<BoxClientLike | null> {
-    const existingClient = this.boxManager.getClientForAgent(agentId);
+  private async ensureBoxClient(agentId: string, userId?: string): Promise<BoxClientLike | null> {
+    const existingClient = this.boxManager.getClientForAgent(agentId, userId);
     if (!existingClient) return null;
     const row = this.db.db.prepare('SELECT state FROM boxes WHERE agent_id = ?').get(agentId) as
       | { state?: string }
       | undefined;
     if (!row || row.state !== 'running') {
-      await this.boxManager.ensureBox(agentId);
-      return this.boxManager.getClientForAgent(agentId);
+      await this.boxManager.ensureBox(agentId, userId ? { userId } : undefined);
+      return this.boxManager.getClientForAgent(agentId, userId);
     }
     return existingClient;
   }
@@ -1720,8 +1720,29 @@ export class ToolRunner {
       return { output: { ok: true, content } };
     }
 
-    if (this.boxManager.isBoxDisabled() && BOX_DISABLED_TOOLS.has(toolName)) {
-      return { output: { error: BOX_DISABLED_MSG }, isError: true };
+    if (BOX_DISABLED_TOOLS.has(toolName)) {
+      const resolvedBox = this.boxManager.resolveBoxForAgent(convId, userId);
+      if (resolvedBox.kind === 'none') {
+        return {
+          output: {
+            error: resolvedBox.source === 'global'
+              ? BOX_DISABLED_MSG
+              : `${resolvedBox.errorCode ?? 'E_NO_BOX'}: ${resolvedBox.reason ?? BOX_DISABLED_MSG} (boxMode=none)`,
+            ...(resolvedBox.errorCode ? { code: resolvedBox.errorCode } : {}),
+          },
+          isError: true,
+        };
+      }
+      if (resolvedBox.kind === 'unavailable' && resolvedBox.errorCode === 'E_BOX_UNAVAILABLE') {
+        return {
+          output: {
+            error: `${resolvedBox.errorCode}: ${resolvedBox.reason ?? 'Bound box is unavailable'}`,
+            code: resolvedBox.errorCode,
+            ...(resolvedBox.boxId ? { boxId: resolvedBox.boxId } : {}),
+          },
+          isError: true,
+        };
+      }
     }
 
     if (toolName === 'CopyToBox') {
@@ -1752,7 +1773,7 @@ export class ToolRunner {
       if (!allowedRoots.some((root) => realResolved.startsWith(root + path.sep) || realResolved === root)) {
         return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
       }
-      const client = await this.ensureBoxClient(convId);
+      const client = await this.ensureBoxClient(convId, userId);
       if (!client) {
         return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
       }
@@ -2348,10 +2369,14 @@ export class ToolRunner {
         } else if (resolvedLocal.startsWith(path.resolve(this.db.agentsDir) + path.sep)) {
           return { output: { error: 'access denied to other agent storage' }, isError: true };
         } else {
-          if (this.boxManager.isBoxDisabled()) {
+          const resolvedForSend = this.boxManager.resolveBoxForAgent(convId, userId);
+          if (resolvedForSend.kind === 'none') {
             return { output: { error: BOX_DISABLED_MSG }, isError: true };
           }
-          const client = await this.ensureBoxClient(convId);
+          if (resolvedForSend.kind === 'unavailable' && resolvedForSend.errorCode === 'E_BOX_UNAVAILABLE') {
+            return { output: { error: `${resolvedForSend.errorCode}: ${resolvedForSend.reason ?? 'Bound box is unavailable'}`, code: resolvedForSend.errorCode }, isError: true };
+          }
+          const client = await this.ensureBoxClient(convId, userId);
           if (!client) {
             return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
           }
@@ -2446,7 +2471,7 @@ export class ToolRunner {
           isError: true,
         };
       }
-      const client = await this.ensureBoxClient(convId);
+      const client = await this.ensureBoxClient(convId, userId);
       if (!client) {
         return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
       }

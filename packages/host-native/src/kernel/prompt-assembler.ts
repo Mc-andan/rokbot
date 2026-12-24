@@ -825,10 +825,14 @@ export class PromptAssembler {
         ].join('\n'),
       });
     } else {
+      const boxHeading =
+        params.boxMode === 'local'
+          ? '## Local Box computer & storage (`boxMode=local`)'
+          : '## Remote computer & storage';
       const boxLines = [
-        `## Remote computer & storage`,
+        boxHeading,
         `- Workspace directory: \`/workspace\`, Home directory: \`/home/box\``,
-        `- Cloud computer status: ${params.boxAvailable ? 'connected' : 'check with box_exec / box_list_files when needed'}`,
+        `- Computer status: ${params.boxAvailable ? 'connected' : 'check with box_exec / box_list_files when needed'}`,
       ];
       if (memoryMounts) {
         boxLines.push(

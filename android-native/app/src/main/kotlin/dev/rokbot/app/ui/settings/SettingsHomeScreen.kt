@@ -174,7 +174,7 @@ fun SettingsHomeScreen(
         runCatching { repository.api.getNotificationSettings() }
             .onSuccess {
                 notifFreq = it.frequency
-                repository.setCachedNotifFrequency(it.frequency)
+                repository.syncNotificationSettingsFromHost(it)
             }
     }
 

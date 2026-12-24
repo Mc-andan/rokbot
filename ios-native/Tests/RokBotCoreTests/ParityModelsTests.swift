@@ -119,4 +119,139 @@ struct ParityModelsTests {
         #expect(ContextWindowFormatting.formatTokens(128_400) == "128K")
         #expect(ContextWindowFormatting.formatTokens(1_000_000) == "1M")
     }
+
+    @Test("HomeViewModel.markAgentReadLocally clears unread and advances lastViewedAt")
+    @MainActor
+    func markAgentReadLocallyAdvancesWatermark() async throws {
+        let http = RokBotHTTPClient()
+        let store = try PersistenceStore()
+        let vm = HomeViewModel(http: http, store: store)
+        let agent = AgentSummary(
+            id: "bot-unread-1",
+            name: "Unread Bot",
+            hasUnread: true,
+            unreadCount: 3,
+            lastMessageAt: 1000,
+            lastViewedAt: 100
+        )
+        await vm.applyFreshData(agents: [agent], settings: HostSettings())
+        vm.markAgentReadLocally(id: "bot-unread-1", nowMs: 2500)
+        let updated = vm.agent(for: "bot-unread-1")
+        #expect(updated?.hasUnread == false)
+        #expect(updated?.unreadCount == 0)
+        #expect((updated?.lastViewedAt ?? 0) >= 2500)
+    }
+
+    @Test("VoiceCallEngine cycles audio route and initializes 18-slot RMS history")
+    @MainActor
+    func voiceCallEngineRouteAndRMS() {
+        let http = RokBotHTTPClient()
+        let engine = VoiceCallEngine(http: http)
+        #expect(engine.rmsHistory.count == 18)
+        #expect(engine.outputRoute == .speaker)
+        engine.cycleAudioRoute()
+        #expect(engine.outputRoute == .earpiece)
+        engine.cycleAudioRoute()
+        #expect(engine.outputRoute == .speaker)
+        engine.commitInputAudio()
+        #expect(engine.hasUncommittedSpeech == false)
+    }
+
+    @Test("SSEStreamClient.buildStreamURL preserves baseURL path prefix")
+    func sseStreamURLPreservesPrefix() {
+        let base = URL(string: "https://example.com/rokbot")!
+        let url = SSEStreamClient.buildStreamURL(baseURL: base, path: "/events")
+        #expect(url?.absoluteString == "https://example.com/rokbot/events")
+        let notifUrl = SSEStreamClient.buildStreamURL(baseURL: base, path: "/notifications/events?a=1")
+        #expect(notifUrl?.absoluteString == "https://example.com/rokbot/notifications/events?a=1")
+    }
+
+    @Test("SilenceWatchdog returns true on expiry and false on cancel")
+    func silenceWatchdogExpiryAndCancel() async {
+        let watchdog = SilenceWatchdog(timeout: 0.12)
+        let expired = await watchdog.waitForTimeout()
+        #expect(expired == true)
+
+        let cancelWatchdog = SilenceWatchdog(timeout: 5.0)
+        let task = Task { await cancelWatchdog.waitForTimeout() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+        let result = await task.value
+        #expect(result == false)
+    }
+
+    @Test("Legacy Host summary-only voice-call receipt parses duration, startedAtMs, turnCount and getVoiceCall shapes")
+    func legacyVoiceCallReceiptAndRPC() throws {
+        let entryJson = try JSONValue.decode(Data(#"""
+        {
+          "kind": "voice-call",
+          "id": "voice-call-abc-123",
+          "timestampMs": 1735000077000,
+          "call": {
+            "callId": "abc-123",
+            "durationMs": 77000,
+            "endedAtMs": 1735000077000,
+            "ending": "hung-up",
+            "turnCount": 2
+          }
+        }
+        """#.utf8))
+        let entry = try #require(TranscriptNormaliser.normalise(entryJson))
+        let receipt = try #require(entry.voiceCallReceipt)
+        #expect(receipt.callId == "abc-123")
+        #expect(receipt.durationMs == 77000)
+        #expect(receipt.endedAtMs == 1735000077000)
+        #expect(receipt.startedAtMs == 1735000000000)
+        #expect(receipt.turnCount == 2)
+        #expect(receipt.turns.isEmpty)
+
+        let legacyRpc = try JSONValue.decode(Data(#"""
+        {
+          "callId": "abc-123",
+          "startedAtMs": 1735000000000,
+          "endedAtMs": 1735000077000,
+          "durationMs": 77000,
+          "turns": [
+            { "id": "t1", "speaker": "user", "text": "你好", "atMs": 1735000005000 },
+            { "id": "t2", "speaker": "assistant", "text": "你好！", "atMs": 1735000008000 }
+          ]
+        }
+        """#.utf8))
+        let parsedLegacy = RokBotHTTPClient.parseGetVoiceCallResponse(legacyRpc, callId: "abc-123")
+        #expect(parsedLegacy?.turns.count == 2)
+
+        let nativeRpc = try JSONValue.decode(Data(#"""
+        {
+          "active": false,
+          "lastCall": {
+            "id": "abc-123",
+            "turns": [
+              { "id": "t1", "speaker": "user", "text": "hi", "atMs": 1735000005000 }
+            ]
+          }
+        }
+        """#.utf8))
+        let parsedNative = RokBotHTTPClient.parseGetVoiceCallResponse(nativeRpc, callId: "abc-123")
+        #expect(parsedNative?.turns.count == 1)
+    }
+
+    @Test("NotificationSettings tracks explicit field presence and NotificationSoundCatalog normalizes keys")
+    func notificationSettingsAndCatalog() throws {
+        let legacyJson = try JSONValue.decode(Data(#"{"frequency":"action-needed"}"#.utf8))
+        let legacy = NotificationSettings(json: legacyJson)
+        #expect(legacy.frequency == "action-needed")
+        #expect(legacy.hasSoundField == false)
+        #expect(legacy.hasPlaySoundField == false)
+
+        let nativeJson = try JSONValue.decode(Data(#"{"frequency":"every-reply","sound":"ping_4_chime_a","playSound":false}"#.utf8))
+        let native = NotificationSettings(json: nativeJson)
+        #expect(native.hasSoundField == true)
+        #expect(native.hasPlaySoundField == true)
+        #expect(native.sound == "ping-4-chime-a")
+        #expect(native.playSound == false)
+
+        #expect(NotificationSoundCatalog.normalize("3_double_tick") == "ping-3-double-tick")
+        #expect(NotificationSoundCatalog.normalize("custom") == "custom")
+        #expect(NotificationSoundCatalog.normalize("unknown-sound") == "ping-1-open-blip")
+    }
 }

@@ -27,7 +27,6 @@ struct HomeView: View {
     @State private var listWidth: CGFloat = 390
     @State private var avatarPressed: Bool = false
     @State private var failedOutboxCount: Int = 0
-    @State private var isHomeListScrolling: Bool = false
 
     // Full-screen in-place crossfade Search state (1:1 r7-android-search.png)
     @State private var isSearchActive: Bool = false
@@ -79,7 +78,7 @@ struct HomeView: View {
                                         containerWidth: listWidth,
                                         home: home,
                                         session: session,
-                                        isOffline: session.connectionState != .connected || session.isSnapshotStale,
+                                        isOffline: session.shouldShowOfflineUI,
                                         onOpenAgent: { onOpenAgent($0) },
                                         menuContent: { agent in
                                             rowMenu(agent: agent, isPinned: true)
@@ -111,7 +110,7 @@ struct HomeView: View {
                                             containerWidth: listWidth,
                                             home: home,
                                             session: session,
-                                            isOffline: session.connectionState != .connected || session.isSnapshotStale,
+                                            isOffline: session.shouldShowOfflineUI,
                                             onOpenAgent: { onOpenAgent($0) },
                                             menuContent: { agent in
                                                 rowMenu(agent: agent, isPinned: true)
@@ -167,16 +166,6 @@ struct HomeView: View {
                             }
 
                             Spacer().frame(height: 88)
-                        }
-                        .animation(.easeInOut(duration: RokBotMotion.durBase), value: home.listArrangement)
-                        .animation(.interpolatingSpring(stiffness: 1000, damping: 63), value: home.settings.pinnedAgentIds)
-                    }
-                    .modifier(TrackScrollPhaseModifier(isScrolling: $isHomeListScrolling))
-                    .onChange(of: isHomeListScrolling) { _, scrolling in
-                        if scrolling && openSwipeAgentId != nil {
-                            withAnimation(RokBotMotion.swipe) {
-                                openSwipeAgentId = nil
-                            }
                         }
                     }
                     .background(
@@ -235,15 +224,15 @@ struct HomeView: View {
                         } label: {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "square.grid.2x2")
-                                    .font(.system(size: 18, weight: .semibold))
+                                    .font(.system(size: 21, weight: .semibold))
                                     .foregroundStyle(p.textPrimary)
                                 Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(p.textPrimary)
                                     .background(p.bgCard.clipShape(Circle()))
                                     .offset(x: 5, y: -4)
                             }
-                            .frame(width: 44, height: 44)
+                            .frame(width: 48, height: 48)
                             .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
@@ -272,23 +261,23 @@ struct HomeView: View {
                                 isSearchActive = true
                             }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 9) {
                                 Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 16, weight: .medium))
+                                    .font(.system(size: 20, weight: .medium))
                                     .foregroundStyle(p.textSecondary)
                                 Text(L10n.t("搜索", "Search"))
-                                    .font(.system(size: RokBotType.inputSize))
+                                    .font(.system(size: 16))
                                     .foregroundStyle(p.textMuted)
                                 Spacer()
                             }
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
+                            .padding(.horizontal, 18)
+                            .frame(height: 48)
                             .rokBotGlassPill(in: Capsule(), palette: p, scheme: scheme)
                         }
                         .buttonStyle(RokBotTactileButtonStyle())
                         .accessibilityLabel(L10n.t("搜索", "Search"))
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 18)
                     .padding(.bottom, 10)
                 }
                 .transition(.opacity)
@@ -539,7 +528,7 @@ struct HomeView: View {
                 UserProfileAvatarView(
                     name: session.profileDisplayName ?? session.hostProfile?.user?.displayName ?? "R",
                     dataUrl: session.profileAvatarDataUrl,
-                    size: 38
+                    size: 40
                 )
                 .padding(2)
                 .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
@@ -623,16 +612,16 @@ struct HomeView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(p.textPrimary)
-                    .frame(width: 42, height: 42)
+                    .frame(width: 44, height: 44)
                     .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
                     .contentShape(Circle())
             }
             .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
             .accessibilityLabel(L10n.t("新建", "New"))
         }
-        .padding(.horizontal, RokBotPad.headerHorizontal)
+        .padding(.horizontal, 18)
         .padding(.vertical, RokBotPad.headerVertical)
     }
 
@@ -697,7 +686,7 @@ struct HomeView: View {
                 }
             }
 
-            if session.connectionState != .connected || session.isSnapshotStale {
+            if session.shouldShowOfflineUI {
                 HStack {
                     Image(systemName: "wifi.slash")
                         .font(.system(size: 13))
@@ -761,7 +750,6 @@ struct HomeView: View {
             agent: agent,
             isPinned: pinned,
             containerWidth: listWidth,
-            isListScrolling: isHomeListScrolling,
             openSwipeAgentId: $openSwipeAgentId,
             onOpen: { onOpenAgent(agent.id) },
             onTogglePin: {
@@ -806,7 +794,7 @@ struct HomeView: View {
                 draft: home.draftsByAgentId[agent.id],
                 isPinned: pinned,
                 isMain: isMain,
-                isOffline: session.connectionState != .connected || session.isSnapshotStale,
+                isOffline: session.shouldShowOfflineUI,
                 globalStyle: session.globalAvatarStyle,
                 timeZone: resolvedTimeZone,
                 http: session.http
@@ -935,7 +923,7 @@ struct HomeView: View {
                 Text(L10n.t("正在同步 Bot 列表…", "Loading Bots…"))
                     .font(.system(size: 14.5))
                     .foregroundStyle(p.textSecondary)
-            } else if session.connectionState != .connected && session.home.agents.isEmpty {
+            } else if session.shouldShowOfflineUI && session.home.agents.isEmpty {
                 Image(systemName: "wifi.slash")
                     .font(.system(size: 44))
                     .foregroundStyle(p.textMuted)
@@ -1340,8 +1328,8 @@ private struct PinnedStrip<MenuContent: View>: View {
     @ViewBuilder let menuContent: (AgentSummary) -> MenuContent
 
     var body: some View {
-        let cellWidth = max(100, (containerWidth - 16) / 3.0)
-        PinnedCenteredGridLayout(columns: 3, cellWidth: cellWidth, rowSpacing: 4) {
+        let cellWidth = max(100, (containerWidth - 24) / 3.0)
+        PinnedCenteredGridLayout(columns: 3, cellWidth: cellWidth, rowSpacing: 8) {
             ForEach(agents) { agent in
                 PinnedTile(
                     agent: agent,
@@ -1355,8 +1343,7 @@ private struct PinnedStrip<MenuContent: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .center)
-        .animation(.interpolatingSpring(stiffness: 1000, damping: 63), value: pinnedIds)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 12)
         .padding(.vertical, 12)
     }
 }
@@ -1391,7 +1378,7 @@ private struct PinnedTile<MenuContent: View>: View {
                     AgentAvatarView(
                         agent: agent,
                         members: members,
-                        size: 96,
+                        size: 100,
                         showRunningDot: false,
                         dimmed: isOffline,
                         globalStyle: session.globalAvatarStyle,
@@ -1403,11 +1390,11 @@ private struct PinnedTile<MenuContent: View>: View {
                             .offset(x: -3, y: -3)
                     }
                 }
-                .frame(width: 96, height: 96)
+                .frame(width: 100, height: 100)
 
                 HStack(spacing: 5) {
                     Text(agent.name)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(p.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1415,15 +1402,15 @@ private struct PinnedTile<MenuContent: View>: View {
                     if isUnread {
                         Circle()
                             .fill(p.blueAccent)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 10.5, height: 10.5)
                     }
                 }
                 .padding(.horizontal, 4)
             }
-            .frame(width: cellWidth, height: 136)
+            .frame(width: cellWidth, height: 142)
             .contentShape(Rectangle())
         }
-        .buttonStyle(RokBotRowPressStyle(pressedScale: 0.96))
+        .buttonStyle(RokBotFlatRowPressStyle(palette: p))
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu {
             menuContent()
@@ -1561,7 +1548,6 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
     let agent: AgentSummary
     let isPinned: Bool
     var containerWidth: CGFloat = 390
-    var isListScrolling: Bool = false
     @Binding var openSwipeAgentId: String?
     let onOpen: () -> Void
     let onTogglePin: () -> Void
@@ -1705,7 +1691,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                     .background(p.bgPaper)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(RokBotRowPressStyle(pressedScale: 0.985))
+            .buttonStyle(RokBotFlatRowPressStyle(palette: p))
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
             .contextMenu {
                 contextMenuContent()
@@ -1734,34 +1720,20 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                 trailingFullSwipeArmed = false
             }
         }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20, coordinateSpace: .local)
-                .onChanged { val in
-                    guard !isHiding, !isListScrolling else { return }
-                    if axisLock == nil {
-                        let dx = abs(val.translation.width)
-                        let dy = abs(val.translation.height)
-                        if dx > dy * 1.6 {
-                            axisLock = .horizontal
-                            dragStartOffset = offsetX
-                            if openSwipeAgentId != nil && openSwipeAgentId != agent.id {
-                                withAnimation(RokBotMotion.swipe) {
-                                    openSwipeAgentId = nil
-                                }
+        .background(
+            HomeRowHorizontalSwipeOverlay(
+                isEnabled: !isHiding,
+                onChanged: { tx in
+                    if dragStartOffset == nil {
+                        dragStartOffset = offsetX
+                        if openSwipeAgentId != nil && openSwipeAgentId != agent.id {
+                            withAnimation(RokBotMotion.swipe) {
+                                openSwipeAgentId = nil
                             }
-                        } else {
-                            axisLock = .vertical
-                            if openSwipeAgentId != nil {
-                                withAnimation(RokBotMotion.swipe) {
-                                    openSwipeAgentId = nil
-                                }
-                            }
-                            return
                         }
                     }
-                    guard axisLock == .horizontal else { return }
                     let base = dragStartOffset ?? 0
-                    let raw = base + val.translation.width
+                    let raw = base + tx
                     let next: CGFloat
                     if raw < 0 {
                         next = rokBotRubberBand(raw, limit: trailingFullSwipeThreshold + 24)
@@ -1800,20 +1772,16 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         }
                     }
                     offsetX = next
-                }
-                .onEnded { val in
-                    let wasHorizontal = axisLock == .horizontal
-                    let base = dragStartOffset ?? 0
+                },
+                onEnded: { _, vx in
                     let armed = fullSwipeArmed
                     let trailingArmed = trailingFullSwipeArmed
-                    axisLock = nil
                     dragStartOffset = nil
                     fullSwipeArmed = false
                     trailingDetentFired = false
-                    guard wasHorizontal, !isHiding else { return }
+                    guard !isHiding else { return }
 
-                    let predicted = base + val.predictedEndTranslation.width
-                    if armed || (offsetX >= leadingFullSwipeThreshold) || (offsetX > 36 && predicted >= leadingFullSwipeThreshold) {
+                    if armed || (offsetX >= leadingFullSwipeThreshold) || (offsetX > 36 && vx >= 520) {
                         RokBotHaptics.confirm()
                         onToggleRead()
                         withAnimation(RokBotMotion.swipe) {
@@ -1827,7 +1795,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                             offsetX = leadingOpenWidth
                             openSwipeAgentId = agent.id
                         }
-                    } else if offsetX <= trailingDetent || (offsetX < -24 && predicted <= -trailingOpenWidth * 0.65) {
+                    } else if offsetX <= trailingDetent || (offsetX < -24 && vx <= -420) {
                         withAnimation(RokBotMotion.swipe) {
                             trailingFullSwipeArmed = false
                             offsetX = -trailingOpenWidth
@@ -1841,6 +1809,7 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
                         }
                     }
                 }
+            )
         )
         .onChange(of: openSwipeAgentId) { _, newId in
             if newId != agent.id && offsetX != 0 && !isHiding {
@@ -1875,10 +1844,11 @@ private struct AgentSwipeRow<Content: View, MenuContent: View, PreviewContent: V
 private struct TypingDots: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { idx in
@@ -1904,7 +1874,10 @@ private struct HomeHiddenCallButtonHost: View {
             durationSeconds: session.voiceCall.durationSeconds,
             compact: true,
             agent: session.voiceCallAgentId.flatMap { session.home.agent(for: $0) },
-            avatarStyle: session.globalAvatarStyle
+            avatarStyle: session.globalAvatarStyle,
+            isMuted: session.voiceCall.isMuted,
+            callState: session.voiceCall.state,
+            http: session.http
         ) {
             session.expandVoiceCall()
         }
@@ -2107,7 +2080,7 @@ private struct AgentListRow: View, Equatable {
                     AgentAvatarView(
                         agent: agent,
                         members: members,
-                        size: 48,
+                        size: 52,
                         showRunningDot: false,
                         dimmed: isOffline,
                         globalStyle: globalStyle,
@@ -2123,17 +2096,17 @@ private struct AgentListRow: View, Equatable {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(agent.name)
-                        .font(.system(size: RokBotType.listTitleSize, weight: RokBotType.listTitleWeight))
+                        .font(.system(size: 17.5, weight: RokBotType.listTitleWeight))
                         .foregroundStyle(p.textPrimary)
                         .lineLimit(1)
                     if isPinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(p.textMuted)
                     }
                     Spacer()
                     Text(HomeRowPreviewCache.timestamp(agentId: agent.id, sortTimestamp: agent.sortTimestamp, timeZone: timeZone))
-                        .font(.system(size: RokBotType.timestampSize))
+                        .font(.system(size: 13.5))
                         .foregroundStyle(p.textMuted)
                 }
 
@@ -2151,7 +2124,7 @@ private struct AgentListRow: View, Equatable {
                                 weight: .regular
                             ))
                         }
-                        .font(.system(size: RokBotType.listPreviewSize))
+                        .font(.system(size: 15.5))
                         .lineLimit(1)
                     } else if groupKey == .running {
                         ActivityLabel(text: previewText)
@@ -2164,6 +2137,7 @@ private struct AgentListRow: View, Equatable {
                             palette: p,
                             weight: groupKey == .pending ? .medium : .regular
                         ))
+                        .font(.system(size: 15.5))
                         .lineLimit(1)
                     }
 
@@ -2172,14 +2146,14 @@ private struct AgentListRow: View, Equatable {
                     if groupKey == .unread || agent.hasUnread || agent.unreadCount > 0 {
                         Circle()
                             .fill(p.blueAccent)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 10.5, height: 10.5)
                     }
                 }
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
-        .frame(minHeight: 80)
+        .frame(minHeight: 82)
     }
 
     private var rowPreview: String {

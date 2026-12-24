@@ -151,6 +151,7 @@ export type DesktopUpdateStatus =
   | 'downloaded'
   | 'error';
 export type DesktopUpdateKind =
+  | 'bundle-delta'
   | 'asar-delta'
   | 'asar-full'
   | 'zip-delta'
@@ -234,6 +235,7 @@ export interface DesktopBootSnapshot {
   activeAccountId?: string | null;
   windowRole?: 'main' | 'popout' | 'spotlight';
   popoutAgentId?: string | null;
+  justUpdated?: { fromVersion?: string; toVersion: string };
 }
 
 export interface DesktopContextMenuItem {

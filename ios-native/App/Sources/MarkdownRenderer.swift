@@ -104,7 +104,7 @@ enum MarkdownInlineAttributedBuilder {
 
     private static let cache: NSCache<NSString, AttributedBox> = {
         let c = NSCache<NSString, AttributedBox>()
-        c.countLimit = 400
+        c.countLimit = 2000
         return c
     }()
 
@@ -142,7 +142,7 @@ enum MarkdownInlineAttributedBuilder {
         let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let (sortedBotsList, currentBotsRev) = markdown.contains("@") ? sortedBots(for: knownBots) : ([], 0)
         let cacheKey: NSString?
-        if markdown.count <= 2000 && !isActiveFindEntry {
+        if markdown.count <= 12000 && !isActiveFindEntry {
             cacheKey = "\(p.isDark ? 1 : 0)|\(Int(fontSize * 10))|\(currentBotsRev)|\(q)|\(markdown)" as NSString
             if let hit = cache.object(forKey: cacheKey!) {
                 return hit.value
@@ -281,9 +281,9 @@ struct MarkdownRenderer: View {
                 .padding(.top, level <= 3 ? 4 : 2)
 
         case .paragraph(_, let content):
-            inlineText(content, palette: p, fontSize: 17)
-                .font(.system(size: 17))
-                .lineSpacing(4)
+            inlineText(content, palette: p, fontSize: 17.5)
+                .font(.system(size: 17.5))
+                .lineSpacing(5)
                 .foregroundStyle(textColor)
                 .tint(accentColor)
                 .frame(maxWidth: wrapContentWidth ? nil : .infinity, alignment: .leading)

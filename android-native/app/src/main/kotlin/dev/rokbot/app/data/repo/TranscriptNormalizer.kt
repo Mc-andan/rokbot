@@ -313,6 +313,7 @@ interface NormalizedChatItem {
         val ending: String?,
         val summary: String?,
         val turns: List<VoiceCallTurn>,
+        val turnCount: Int? = null,
         override val isDeletable: Boolean = false
     ) : NormalizedChatItem {
         override val key: String get() = "vcall:$entryId"
@@ -1300,6 +1301,23 @@ object TranscriptNormalizer {
         return out
     }
 
+    private fun parseVoiceCallTurns(arr: JsonArray?, entryId: String): List<VoiceCallTurn> {
+        if (arr == null) return emptyList()
+        return arr.mapIndexedNotNull { idx, elem ->
+            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
+            val text = obj["text"]?.str ?: obj["content"]?.str ?: return@mapIndexedNotNull null
+            val atMs = obj["atMs"]?.longVal ?: 0L
+            VoiceCallTurn(
+                id = obj["id"]?.str ?: "$entryId-t$idx",
+                speaker = obj["speaker"]?.str ?: obj["role"]?.str ?: "assistant",
+                text = text,
+                atMs = atMs,
+                timestampMs = obj["timestampMs"]?.longVal ?: atMs,
+                hasCachedAudio = obj["hasCachedAudio"]?.boolVal == true
+            )
+        }
+    }
+
     private fun normalizeVoiceCallReceipt(
         entry: TranscriptEntry,
         msg: JsonObject?
@@ -1309,34 +1327,37 @@ object TranscriptNormalizer {
         val src = nestedCall ?: msg
         val turns: List<VoiceCallTurn> = when {
             callObj != null && callObj.turns.isNotEmpty() -> callObj.turns
-            src != null -> (src["turns"] as? JsonArray)?.mapIndexedNotNull { idx, elem ->
-                val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
-                val text = obj["text"]?.str ?: obj["content"]?.str ?: return@mapIndexedNotNull null
-                VoiceCallTurn(
-                    id = obj["id"]?.str ?: "${entry.id}-t$idx",
-                    speaker = obj["speaker"]?.str ?: obj["role"]?.str ?: "assistant",
-                    text = text,
-                    atMs = obj["atMs"]?.longVal ?: 0L,
-                    timestampMs = obj["timestampMs"]?.longVal ?: obj["atMs"]?.longVal ?: 0L,
-                    hasCachedAudio = obj["hasCachedAudio"]?.boolVal == true
-                )
-            } ?: emptyList()
-            else -> emptyList()
+            src != null && (src["turns"] as? JsonArray)?.isNotEmpty() == true ->
+                parseVoiceCallTurns(src["turns"] as? JsonArray, entry.id)
+            (entry.turns as? JsonArray)?.isNotEmpty() == true ->
+                parseVoiceCallTurns(entry.turns as? JsonArray, entry.id)
+            (msg?.get("turns") as? JsonArray)?.isNotEmpty() == true ->
+                parseVoiceCallTurns(msg?.get("turns") as? JsonArray, entry.id)
+            else -> parseVoiceCallTurns(entry.conversation?.get("turns") as? JsonArray, entry.id)
         }
+        val entryIdFallback = entry.id.removePrefix("voice-call-").takeIf { it.isNotBlank() } ?: entry.id
         val callId = callObj?.callId?.takeIf { it.isNotBlank() }
+            ?: callObj?.id?.takeIf { it.isNotBlank() }
             ?: src?.get("callId")?.str?.takeIf { it.isNotBlank() }
-            ?: entry.id
-        val startedAt = callObj?.startedAtMs?.takeIf { it > 0L }
-            ?: src?.get("startedAtMs")?.longVal
+            ?: entry.callId?.takeIf { it.isNotBlank() }
+            ?: entryIdFallback
+        val rawEndedAt = callObj?.endedAtMs?.takeIf { it > 0L }
+            ?: src?.get("endedAtMs")?.longVal?.takeIf { it > 0L }
+            ?: entry.endedAtMs?.takeIf { it > 0L }
             ?: entry.effectiveTimestampMs
-        val endedAt = callObj?.endedAtMs?.takeIf { it > 0L }
-            ?: src?.get("endedAtMs")?.longVal
-            ?: entry.effectiveTimestampMs
-        val durationMs = callObj?.durationMs?.takeIf { it > 0L }
-            ?: src?.get("durationMs")?.longVal
-            ?: entry.durationMs
-            ?: (endedAt - startedAt).coerceAtLeast(0L)
-        val ending = callObj?.ending ?: src?.get("ending")?.str
+        val rawStartedAt = callObj?.startedAtMs?.takeIf { it > 0L }
+            ?: src?.get("startedAtMs")?.longVal?.takeIf { it > 0L }
+            ?: entry.startedAtMs?.takeIf { it > 0L }
+        val rawDurationMs = callObj?.durationMs?.takeIf { it > 0L }
+            ?: src?.get("durationMs")?.longVal?.takeIf { it > 0L }
+            ?: entry.durationMs?.takeIf { it > 0L }
+        val durationMs = rawDurationMs
+            ?: if (rawStartedAt != null && rawEndedAt > rawStartedAt) rawEndedAt - rawStartedAt else 0L
+        val startedAt = rawStartedAt
+            ?: if (durationMs > 0L) (rawEndedAt - durationMs).coerceAtLeast(0L) else rawEndedAt
+        val endedAt = rawEndedAt
+        val ending = callObj?.ending ?: src?.get("ending")?.str ?: entry.ending
+        val turnCount = callObj?.turnCount ?: src?.get("turnCount")?.longVal?.toInt()
         val summary = callObj?.description?.takeIf { it.isNotBlank() }
             ?: callObj?.summary?.takeIf { it.isNotBlank() }
             ?: src?.get("description")?.str?.takeIf { it.isNotBlank() }
@@ -1354,7 +1375,8 @@ object TranscriptNormalizer {
             endedAtMs = endedAt,
             ending = ending,
             summary = summary,
-            turns = turns
+            turns = turns,
+            turnCount = turnCount
         )
     }
 

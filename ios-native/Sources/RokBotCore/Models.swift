@@ -3188,6 +3188,7 @@ public struct VoiceCallRecord: Sendable, Hashable, Codable {
     public var description: String?
     public var summary: String?
     public var turns: [VoiceCallTurn]
+    public var turnCount: Int?
 
     public init(
         callId: String = "",
@@ -3197,7 +3198,8 @@ public struct VoiceCallRecord: Sendable, Hashable, Codable {
         ending: String? = nil,
         description: String? = nil,
         summary: String? = nil,
-        turns: [VoiceCallTurn] = []
+        turns: [VoiceCallTurn] = [],
+        turnCount: Int? = nil
     ) {
         self.callId = callId
         self.durationMs = durationMs
@@ -3207,6 +3209,7 @@ public struct VoiceCallRecord: Sendable, Hashable, Codable {
         self.description = description
         self.summary = summary
         self.turns = turns
+        self.turnCount = turnCount
     }
 
     public init?(json: JSONValue, fallbackId: String = "") {
@@ -3215,19 +3218,20 @@ public struct VoiceCallRecord: Sendable, Hashable, Codable {
             VoiceCallTurn(json: item, fallbackId: "\(fallbackId)-t\(idx)")
         }
         self.init(
-            callId: json["callId"]?.text ?? fallbackId,
+            callId: json["callId"]?.text ?? json["id"]?.text ?? fallbackId,
             durationMs: json["durationMs"]?.double ?? 0,
             startedAtMs: json["startedAtMs"]?.double ?? 0,
             endedAtMs: json["endedAtMs"]?.double ?? 0,
             ending: json["ending"]?.text,
             description: json["description"]?.text,
             summary: json["summary"]?.text,
-            turns: turnsArr
+            turns: turnsArr,
+            turnCount: json["turnCount"]?.int
         )
     }
 
     enum CodingKeys: String, CodingKey {
-        case callId, durationMs, startedAtMs, endedAtMs, ending, description, summary, turns
+        case callId, durationMs, startedAtMs, endedAtMs, ending, description, summary, turns, turnCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -3240,7 +3244,8 @@ public struct VoiceCallRecord: Sendable, Hashable, Codable {
             ending: try c.decodeIfPresent(String.self, forKey: .ending),
             description: try c.decodeIfPresent(String.self, forKey: .description),
             summary: try c.decodeIfPresent(String.self, forKey: .summary),
-            turns: try c.decodeIfPresent([VoiceCallTurn].self, forKey: .turns) ?? []
+            turns: try c.decodeIfPresent([VoiceCallTurn].self, forKey: .turns) ?? [],
+            turnCount: try c.decodeIfPresent(Int.self, forKey: .turnCount)
         )
     }
 }
@@ -3255,6 +3260,7 @@ public struct VoiceCallReceipt: Sendable, Hashable, Codable, Identifiable {
     public var ending: String?
     public var summary: String?
     public var turns: [VoiceCallTurn]
+    public var turnCount: Int?
 
     public init(
         entryId: String,
@@ -3264,7 +3270,8 @@ public struct VoiceCallReceipt: Sendable, Hashable, Codable, Identifiable {
         endedAtMs: Double,
         ending: String? = nil,
         summary: String? = nil,
-        turns: [VoiceCallTurn] = []
+        turns: [VoiceCallTurn] = [],
+        turnCount: Int? = nil
     ) {
         self.entryId = entryId
         self.callId = callId
@@ -3274,6 +3281,7 @@ public struct VoiceCallReceipt: Sendable, Hashable, Codable, Identifiable {
         self.ending = ending
         self.summary = summary
         self.turns = turns
+        self.turnCount = turnCount
     }
 }
 
@@ -3739,22 +3747,63 @@ public struct QuickPhrasesResponse: Sendable, Hashable, Codable {
     }
 }
 
+public enum NotificationSoundCatalog {
+    public static let defaultSoundId = "ping-1-open-blip"
+    public static let builtinIds: [String] = [
+        "ping-1-open-blip",
+        "ping-2-tick",
+        "ping-3-double-tick",
+        "ping-4-chime-a",
+        "ping-5-chime-b",
+    ]
+
+    public static func normalize(_ raw: String?) -> String {
+        guard let raw else { return defaultSoundId }
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        switch norm {
+        case "ping-1-open-blip", "1-open-blip": return "ping-1-open-blip"
+        case "ping-2-tick", "2-tick": return "ping-2-tick"
+        case "ping-3-double-tick", "3-double-tick": return "ping-3-double-tick"
+        case "ping-4-chime-a", "4-chime-a": return "ping-4-chime-a"
+        case "ping-5-chime-b", "5-chime-b": return "ping-5-chime-b"
+        case "custom": return "custom"
+        default: return defaultSoundId
+        }
+    }
+}
+
 public struct NotificationSettings: Sendable, Hashable, Codable {
     public var frequency: String
     public var sound: String
     public var playSound: Bool
+    public var hasSoundField: Bool
+    public var hasPlaySoundField: Bool
 
-    public init(frequency: String = "every-reply", sound: String = "ping-1-open-blip", playSound: Bool = true) {
+    public init(
+        frequency: String = "every-reply",
+        sound: String = NotificationSoundCatalog.defaultSoundId,
+        playSound: Bool = true,
+        hasSoundField: Bool = false,
+        hasPlaySoundField: Bool = false
+    ) {
         self.frequency = frequency
-        self.sound = sound
+        self.sound = NotificationSoundCatalog.normalize(sound)
         self.playSound = playSound
+        self.hasSoundField = hasSoundField
+        self.hasPlaySoundField = hasPlaySoundField
     }
 
     public init(json: JSONValue) {
+        let rawSound = json["sound"]?.text
+        let rawPlaySound = json["playSound"]?.bool
         self.init(
             frequency: json["frequency"]?.text ?? "every-reply",
-            sound: json["sound"]?.text ?? "ping-1-open-blip",
-            playSound: json["playSound"]?.bool ?? true
+            sound: rawSound ?? NotificationSoundCatalog.defaultSoundId,
+            playSound: rawPlaySound ?? true,
+            hasSoundField: rawSound != nil,
+            hasPlaySoundField: rawPlaySound != nil
         )
     }
 
@@ -3764,10 +3813,14 @@ public struct NotificationSettings: Sendable, Hashable, Codable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawSound = try c.decodeIfPresent(String.self, forKey: .sound)
+        let rawPlaySound = try c.decodeIfPresent(Bool.self, forKey: .playSound)
         self.init(
             frequency: try c.decodeIfPresent(String.self, forKey: .frequency) ?? "every-reply",
-            sound: try c.decodeIfPresent(String.self, forKey: .sound) ?? "ping-1-open-blip",
-            playSound: try c.decodeIfPresent(Bool.self, forKey: .playSound) ?? true
+            sound: rawSound ?? NotificationSoundCatalog.defaultSoundId,
+            playSound: rawPlaySound ?? true,
+            hasSoundField: rawSound != nil,
+            hasPlaySoundField: rawPlaySound != nil
         )
     }
 }

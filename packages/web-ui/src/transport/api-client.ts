@@ -213,6 +213,21 @@ export interface VoiceOptionsResponse {
   defaults?: { voiceId?: string; speed?: number };
 }
 
+export interface VoiceCallRecordPayload {
+  callId?: string;
+  id?: string;
+  agentId?: string;
+  startedAtMs?: number;
+  endedAtMs?: number;
+  durationMs?: number;
+  ending?: string;
+  status?: string;
+  summary?: string;
+  turnCount?: number;
+  turns?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
 export interface SearchConversationItem {
   entryId: string;
   agentId?: string;
@@ -3024,6 +3039,35 @@ export class RokBotApi {
       body,
     });
     return r.data;
+  }
+
+  async getVoiceCall(
+    agentId: string,
+    callId?: string,
+  ): Promise<VoiceCallRecordPayload | null> {
+    const args: Record<string, unknown> = { id: agentId };
+    if (callId) args.callId = callId;
+    const raw = await this.transport.rpc<unknown>('getVoiceCall', args);
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    // Native Host wrapper: { active, callId?, startedAt?, lastCall }
+    if ('lastCall' in obj || ('active' in obj && !('turns' in obj) && !('callId' in obj))) {
+      const last = obj.lastCall;
+      if (!last || typeof last !== 'object') return null;
+      const lastObj = last as Record<string, unknown>;
+      const lastId =
+        (typeof lastObj.callId === 'string' && lastObj.callId) ||
+        (typeof lastObj.id === 'string' && lastObj.id) ||
+        '';
+      if (callId && lastId && lastId !== callId) return null;
+      return lastObj as VoiceCallRecordPayload;
+    }
+    // Optional { call: { ... } } wrapper
+    if (obj.call && typeof obj.call === 'object' && !Array.isArray(obj.turns)) {
+      return obj.call as VoiceCallRecordPayload;
+    }
+    // Legacy Host direct object: { callId, startedAtMs, endedAtMs, durationMs, ending, turns }
+    return obj as VoiceCallRecordPayload;
   }
 
   // Avatar generation

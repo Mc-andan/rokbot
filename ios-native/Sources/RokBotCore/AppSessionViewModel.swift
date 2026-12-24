@@ -233,6 +233,12 @@ public final class AppSessionViewModel {
     public var hapticsEnabled: Bool = true
     public private(set) var isForegroundScene: Bool = true
     public var onIncomingNotification: (@MainActor @Sendable (HostNotification) -> Void)?
+    /// Injected by the iOS app target to wrap background SQLite WAL writes inside `beginBackgroundTask`.
+    public var backgroundTaskRunner: (@MainActor (@escaping @Sendable (@escaping @Sendable () -> Void) -> Void) -> Void)?
+    /// Called after Host notification settings are fetched (when `sound` or `playSound` fields are present).
+    public var onHostNotificationSettingsLoaded: (@MainActor @Sendable (NotificationSettings) -> Void)?
+    public private(set) var shouldShowOfflineUI: Bool = false
+    public static let foregroundOfflineGraceSeconds: TimeInterval = 8.0
     public var activeChatAgentId: String? {
         didSet {
             if let agentId = activeChatAgentId, !agentId.isEmpty {
@@ -281,6 +287,9 @@ public final class AppSessionViewModel {
     private var mainSSE: SSEStreamClient?
     private var notifSSE: SSEStreamClient?
     private var pathMonitor: NWPathMonitor?
+    private var lastNetworkSignature: NetworkPathSignature?
+    private var scenePhaseTask: Task<Void, Never>?
+    private var offlineGraceTask: Task<Void, Never>?
     private var snapshotSaveTask: Task<Void, Never>?
     private var foregroundRetryTask: Task<Void, Never>?
     private var backgroundedAt: Date?
@@ -887,6 +896,7 @@ public final class AppSessionViewModel {
             }
             self.routeMode = await http.lastRouteHeader ?? self.routeMode
             self.isSnapshotStale = false
+            self.markConnectionHealthy()
             if let settings {
                 self.globalAvatarStyle = settings.defaultBotAvatarStyle
                 try? await store.saveGlobalAvatarStyle(settings.defaultBotAvatarStyle)
@@ -928,9 +938,13 @@ public final class AppSessionViewModel {
                 async let profileTask = try? self.http.getProfile()
                 async let notifsTask = try? self.http.getNotifications()
                 async let mainAgentTask = try? self.http.getMainAgentId()
+                async let notifSettingsTask = try? self.http.fetchNotificationSettings()
 
-                let (prof, notifs, fetchedMainId) = await (profileTask, notifsTask, mainAgentTask)
+                let (prof, notifs, fetchedMainId, fetchedNotifSettings) = await (profileTask, notifsTask, mainAgentTask, notifSettingsTask)
                 guard !Task.isCancelled, self.sessionEpoch == reqEpoch else { return }
+                if let fetchedNotifSettings {
+                    self.onHostNotificationSettingsLoaded?(fetchedNotifSettings)
+                }
                 if let prof {
                     let unwrapped = prof["profile"] ?? prof
                     let resolvedDisplay = unwrapped["displayName"]?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1001,18 +1015,74 @@ public final class AppSessionViewModel {
         }
     }
 
+    private struct NetworkPathSignature: Equatable {
+        let status: NWPath.Status
+        let interfaces: [NWInterface.InterfaceType]
+        let isExpensive: Bool
+        let isConstrained: Bool
+
+        init(path: NWPath) {
+            self.status = path.status
+            self.interfaces = path.availableInterfaces.map(\.type)
+            self.isExpensive = path.isExpensive
+            self.isConstrained = path.isConstrained
+        }
+    }
+
+    public func evaluateOfflineGrace(state: SSEConnectionState, isStale: Bool, isForeground: Bool) {
+        guard isForeground else {
+            offlineGraceTask?.cancel()
+            offlineGraceTask = nil
+            shouldShowOfflineUI = false
+            return
+        }
+        if state == .connected || (!isStale && state == .connecting) {
+            offlineGraceTask?.cancel()
+            offlineGraceTask = nil
+            shouldShowOfflineUI = false
+            return
+        }
+        if state == .paused {
+            return
+        }
+        if offlineGraceTask == nil && !shouldShowOfflineUI {
+            let graceNs = UInt64(Self.foregroundOfflineGraceSeconds * 1_000_000_000)
+            offlineGraceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: graceNs)
+                guard !Task.isCancelled, let self else { return }
+                self.offlineGraceTask = nil
+                if self.isForegroundScene && (self.connectionState != .connected || self.isSnapshotStale) {
+                    self.shouldShowOfflineUI = true
+                }
+            }
+        }
+    }
+
+    func markConnectionHealthy() {
+        offlineGraceTask?.cancel()
+        offlineGraceTask = nil
+        shouldShowOfflineUI = false
+    }
+
     public func handleScenePhase(_ phase: ScenePhase) {
         guard isPaired else { return }
+        scenePhaseTask?.cancel()
+        scenePhaseTask = nil
+
         switch phase {
         case .active:
-            let shouldResetSockets = Self.shouldResetSocketsOnResume(backgroundedAt: backgroundedAt) || connectionState != .connected
+            let shouldResetSockets = Self.shouldResetSocketsOnResume(backgroundedAt: backgroundedAt)
+                || connectionState == .disconnected
+                || connectionState == .paused
             backgroundedAt = nil
             isForegroundScene = true
-            Task { [weak self] in
-                guard let self else { return }
+            evaluateOfflineGrace(state: connectionState, isStale: isSnapshotStale, isForeground: true)
+            scenePhaseTask = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 if shouldResetSockets {
                     await self.http.resetConnectionsForForegroundResume()
                 }
+                guard !Task.isCancelled, self.isForegroundScene else { return }
                 async let focusTask: Void = { _ = try? await self.http.setWindowFocused(true) }()
                 async let mainTask: Void = { await self.mainSSE?.resume(resetSession: shouldResetSockets) }()
                 async let notifTask: Void = {
@@ -1027,12 +1097,18 @@ public final class AppSessionViewModel {
             backgroundedAt = Date()
             foregroundRetryTask?.cancel()
             foregroundRetryTask = nil
+            offlineGraceTask?.cancel()
+            offlineGraceTask = nil
+            shouldShowOfflineUI = false
             flushLastEventIdsNow()
-            Task {
-                try? await http.setWindowFocused(false)
-                // Pause main SSE in background, keep notification stream active with foreground=0 (API_CONTRACT §7.1).
-                await mainSSE?.pause()
-                await notifSSE?.setExtraHeaders(["x-rokbot-foreground": "0"], reconnect: true)
+            scenePhaseTask = Task { [weak self] in
+                guard let self, !Task.isCancelled, !self.isForegroundScene else { return }
+                // Pause main SSE FIRST so a stalled/cancelled setWindowFocused POST can never pause after resume.
+                await self.mainSSE?.pause()
+                guard !Task.isCancelled, !self.isForegroundScene else { return }
+                await self.notifSSE?.setExtraHeaders(["x-rokbot-foreground": "0"], reconnect: true)
+                guard !Task.isCancelled, !self.isForegroundScene else { return }
+                _ = try? await self.http.setWindowFocused(false)
             }
         default:
             break
@@ -1040,11 +1116,16 @@ public final class AppSessionViewModel {
     }
 
     public func reconnectNow() {
-        Task {
-            await http.resetConnectionsForForegroundResume()
-            await mainSSE?.resume(resetSession: true)
-            await notifSSE?.resume(resetSession: true)
-            await refreshAll()
+        scenePhaseTask?.cancel()
+        scenePhaseTask = nil
+        offlineGraceTask?.cancel()
+        offlineGraceTask = nil
+        scenePhaseTask = Task { [weak self] in
+            guard let self else { return }
+            await self.http.resetConnectionsForForegroundResume()
+            await self.mainSSE?.resume(resetSession: true)
+            await self.notifSSE?.resume(resetSession: true)
+            await self.refreshAll()
         }
     }
 
@@ -1534,11 +1615,11 @@ public final class AppSessionViewModel {
         await stopStreams()
 
         let lastMainId = await store.loadLastEventId(hostId: profile.hostId, stream: "main")
-        let channels = "agents,agent-upserted,agent-deleted,transcript,host-settings,box-disk-pressure,forever-box,automations,workflows,outline,todos,reasoning,task-progress,mcp-servers,mcp-auth,tray,model-config,voice-call-nudge,activity-inbox"
+        // Subscribe to unfiltered /events so all channels (incl. app-update, notifications-read, voice-transfer, skills-review, main-agent) arrive.
         let main = SSEStreamClient(
             baseURL: baseURL,
             token: token,
-            path: "/events?channels=\(channels)",
+            path: "/events",
             initialLastEventId: lastMainId
         )
         await main.setHandlers(
@@ -1547,12 +1628,20 @@ public final class AppSessionViewModel {
             },
             onState: { [weak self] state in
                 await MainActor.run {
-                    self?.connectionState = state
+                    guard let self else { return }
+                    self.connectionState = state
                     if state == .connected {
-                        Task { await self?.processOutboxQueue() }
-                        if self?.isSnapshotStale == true {
-                            Task { await self?.refreshAll() }
+                        self.markConnectionHealthy()
+                        Task { await self.processOutboxQueue() }
+                        if self.isSnapshotStale {
+                            Task { await self.refreshAll() }
                         }
+                    } else {
+                        self.evaluateOfflineGrace(
+                            state: state,
+                            isStale: self.isSnapshotStale,
+                            isForeground: self.isForegroundScene
+                        )
                     }
                 }
             },
@@ -1610,10 +1699,18 @@ public final class AppSessionViewModel {
         let batch = pendingLastEventIds
         pendingLastEventIds.removeAll()
         let storeRef = store
-        Task.detached(priority: .utility) {
-            for (stream, entry) in batch {
-                try? await storeRef.saveLastEventId(entry.id, hostId: entry.hostId, stream: stream)
+        let runWrite: @Sendable (@escaping @Sendable () -> Void) -> Void = { onDone in
+            Task.detached(priority: .utility) {
+                for (stream, entry) in batch {
+                    try? await storeRef.saveLastEventId(entry.id, hostId: entry.hostId, stream: stream)
+                }
+                onDone()
             }
+        }
+        if let runner = backgroundTaskRunner {
+            runner(runWrite)
+        } else {
+            runWrite {}
         }
     }
 
@@ -1977,13 +2074,24 @@ public final class AppSessionViewModel {
 
     private func startNetworkMonitor() {
         pathMonitor?.cancel()
+        lastNetworkSignature = nil
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            let nextSig = NetworkPathSignature(path: path)
             Task { @MainActor [weak self] in
-                await self?.mainSSE?.reconnectNow()
-                await self?.notifSSE?.reconnectNow()
-                await self?.processOutboxQueue()
+                guard let self else { return }
+                let prevSig = self.lastNetworkSignature
+                self.lastNetworkSignature = nextSig
+                // Ignore the initial startup callback and identical-path churn.
+                guard let prevSig, prevSig != nextSig else { return }
+                guard nextSig.status == .satisfied else { return }
+                let transitionedOnline = prevSig.status != .satisfied
+                let interfaceChanged = prevSig.interfaces != nextSig.interfaces
+                guard transitionedOnline || interfaceChanged else { return }
+                guard self.isForegroundScene, self.isPaired else { return }
+                await self.mainSSE?.reconnectNow()
+                await self.notifSSE?.reconnectNow()
+                await self.processOutboxQueue()
             }
         }
         monitor.start(queue: DispatchQueue(label: "dev.rokbot.network"))

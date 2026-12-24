@@ -7,18 +7,28 @@ import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import os from 'node:os';
 import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
+import {
+  InstaboxClient,
+  InstaboxError,
+  onboardInstabox,
+  validateInstaboxApiKey,
+  validateInstaboxBaseUrl,
+} from '../box/instabox.js';
+import { assertNoPersistedApiKey, redactBoxSecrets } from '../box/registry.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
+import type { MagpiePluginHost } from '../kernel/magpie-plugin-host.js';
 import { COMMON_PROVIDER_CATALOG } from '../kernel/provider-catalog.js';
 import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { OAuthQuotaService, QuotaHistoryRange } from '../kernel/oauth-quota.js';
 import type { ModelModality } from '@rokbot/protocol';
 import type { ModelRouter } from '../kernel/router.js';
+import type { FetchLike } from '../kernel/providers/types.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
@@ -66,6 +76,7 @@ export interface AdminDeps {
   modelOAuth?: ModelOAuthManager;
   oauthQuota?: OAuthQuotaService;
   providerPlugins?: ProviderPluginManager;
+  magpiePlugins?: MagpiePluginHost;
   hotReloadConfig?: (scope: HotReloadScope, changedAgentId?: string) => HotReloadResult;
   boxManager: BoxManager;
   scheduler: AutomationScheduler;
@@ -75,6 +86,7 @@ export interface AdminDeps {
   attachments?: AttachmentService;
   origin?: string;
   webDistDir?: string;
+  fetchImpl?: FetchLike;
 }
 
 const ADMIN_BUILTIN_PLUGIN_CATALOG = [
@@ -369,6 +381,122 @@ const DEFAULT_MEDIA_CONFIG: Record<MediaSectionKey, Record<string, unknown>> = {
   },
 };
 
+function detectMediaProviderKind(
+  baseUrl: string,
+  oauthProviderId?: string,
+  providerId?: string,
+): string {
+  const base = (baseUrl || '').toLowerCase();
+  const oid = (oauthProviderId || '').toLowerCase();
+  const pid = (providerId || '').toLowerCase();
+  if (oid === 'openai-codex' || base.includes('chatgpt.com/backend-api/codex')) return 'openai-codex';
+  if (base.includes('fish.audio') || pid.includes('fish-audio') || pid.includes('fishaudio')) return 'fish';
+  if (base.includes('elevenlabs.io') || pid.includes('elevenlabs')) return 'elevenlabs';
+  if (base.includes('deepgram.com') || pid.includes('deepgram')) return 'deepgram';
+  if (base.includes('fal.run') || base.includes('fal.ai') || pid.includes('fal-ai')) return 'fal';
+  if (base.includes('replicate.com') || pid.includes('replicate')) return 'replicate';
+  if (base.includes('groq.com') || pid.includes('groq')) return 'groq';
+  return 'openai';
+}
+
+function getOriginOrCleanBase(cleanBase: string): string {
+  try {
+    return new URL(cleanBase).origin;
+  } catch {
+    return cleanBase.replace(/\/v1$/i, '');
+  }
+}
+
+function deriveMediaEndpointForProvider(
+  kind: MediaSectionKey,
+  providerKind: string,
+  cleanBase: string,
+): { baseUrl: string; endpoint: string; url?: string } {
+  const origin = getOriginOrCleanBase(cleanBase);
+  if (kind === 'tts') {
+    if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: `${origin}/v1/tts` };
+    if (providerKind === 'elevenlabs') return { baseUrl: cleanBase, endpoint: `${cleanBase}/text-to-speech` };
+    return { baseUrl: cleanBase, endpoint: `${cleanBase}/audio/speech` };
+  }
+  if (kind === 'stt') {
+    if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: `${origin}/v1/asr` };
+    if (providerKind === 'openai-codex') {
+      return { baseUrl: cleanBase, endpoint: 'https://chatgpt.com/backend-api/transcribe' };
+    }
+    if (providerKind === 'deepgram') return { baseUrl: cleanBase, endpoint: `${cleanBase}/listen` };
+    return { baseUrl: cleanBase, endpoint: `${cleanBase}/audio/transcriptions` };
+  }
+  if (kind === 'imageGen') {
+    if (providerKind === 'openai-codex') return { baseUrl: cleanBase, endpoint: `${cleanBase}/responses` };
+    if (providerKind === 'fal') return { baseUrl: cleanBase, endpoint: cleanBase };
+    return { baseUrl: cleanBase, endpoint: `${cleanBase}/images/generations` };
+  }
+  if (kind === 'realtimeVoice') {
+    const wsBase = cleanBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    const wsUrl = wsBase.endsWith('/realtime') ? wsBase : `${wsBase}/realtime`;
+    return { baseUrl: wsUrl, endpoint: wsUrl, url: wsUrl };
+  }
+  return { baseUrl: cleanBase, endpoint: cleanBase };
+}
+
+function resolveMediaSectionFromModelProvider(
+  db: HostDatabase,
+  kind: MediaSectionKey,
+  existingSec: Record<string, unknown>,
+  incomingSec: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = mergeMediaSection(existingSec, incomingSec);
+  if (kind === 'webSearch') return merged;
+
+  const hasProviderIdProp = Object.prototype.hasOwnProperty.call(incomingSec, 'providerId');
+  const rawProvId = hasProviderIdProp
+    ? (typeof incomingSec.providerId === 'string' ? incomingSec.providerId.trim() : '')
+    : (typeof merged.providerId === 'string' ? merged.providerId.trim() : '');
+
+  if (hasProviderIdProp && !rawProvId) {
+    delete merged.providerId;
+    delete merged.providerName;
+    delete merged.oauthAccountId;
+    return merged;
+  }
+
+  if (!rawProvId) return merged;
+  const prov = db.getModelConfigRow().config.providers.find((p) => p.id === rawProvId);
+  if (!prov) return merged;
+
+  const cleanBase = prov.baseUrl.replace(/\/+$/, '');
+  const providerKind = detectMediaProviderKind(cleanBase, prov.oauthProviderId, prov.id);
+  const derived = deriveMediaEndpointForProvider(kind, providerKind, cleanBase);
+  const explicitBaseOverride =
+    typeof incomingSec.baseUrl === 'string' && incomingSec.baseUrl.trim() && incomingSec.baseUrl.trim() !== String(existingSec.baseUrl || '').trim();
+  const explicitEpOverride =
+    typeof incomingSec.endpoint === 'string' && incomingSec.endpoint.trim() && incomingSec.endpoint.trim() !== String(existingSec.endpoint || '').trim();
+
+  merged.providerId = prov.id;
+  merged.providerName = prov.name;
+  merged.provider = providerKind;
+  if (!explicitBaseOverride || hasProviderIdProp) {
+    merged.baseUrl = derived.baseUrl;
+    if (derived.url) merged.url = derived.url;
+  }
+  if (!explicitEpOverride || hasProviderIdProp) {
+    merged.endpoint = derived.endpoint;
+  }
+  if (prov.authType === 'oauth' && prov.oauthAccountId) {
+    merged.oauthAccountId = prov.oauthAccountId;
+    delete merged.apiKey;
+  } else {
+    merged.oauthAccountId = '';
+    if (prov.apiKey && !incomingSec.apiKey) {
+      merged.apiKey = prov.apiKey;
+    }
+  }
+  if (kind === 'tts' && providerKind === 'fish' && typeof merged.voice === 'string' && merged.voice.trim()) {
+    merged.referenceId = merged.voice.trim();
+  }
+  return merged;
+}
+
 function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unknown>): void {
   const syncJsonFile = (filename: string, mutator: (obj: Record<string, unknown>) => void) => {
     try {
@@ -430,6 +558,11 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
         }
         if (typeof ttsCfg.model === 'string') ttsObj.model = ttsCfg.model;
         if (typeof ttsCfg.voice === 'string') ttsObj.voice = ttsCfg.voice;
+        if (typeof ttsCfg.referenceId === 'string' && ttsCfg.referenceId.trim()) {
+          ttsObj.referenceId = ttsCfg.referenceId.trim();
+        } else if (ttsCfg.provider === 'fish' && typeof ttsCfg.voice === 'string' && ttsCfg.voice.trim()) {
+          ttsObj.referenceId = ttsCfg.voice.trim();
+        }
         if (typeof ttsCfg.speed === 'number') ttsObj.speed = ttsCfg.speed;
         const ttsEp =
           (typeof ttsCfg.endpoint === 'string' && ttsCfg.endpoint.trim()) ||
@@ -437,6 +570,33 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
           '';
         if (ttsEp) ttsObj.endpoint = ttsEp;
         if (typeof ttsCfg.apiKey === 'string' && ttsCfg.apiKey.trim()) ttsObj.apiKey = ttsCfg.apiKey.trim();
+        if (Array.isArray(ttsCfg.voiceCandidates) && ttsCfg.voiceCandidates.length > 0) {
+          const cleanCandidates = ttsCfg.voiceCandidates
+            .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+            .map((c) => {
+              const id = String(c.id || c.referenceId || c.voice || '').trim();
+              const name = String(c.name || id).trim();
+              const langs = Array.isArray(c.languages) ? c.languages.map(String).filter(Boolean) : undefined;
+              const tags = Array.isArray(c.tags) ? c.tags.map(String).filter(Boolean) : undefined;
+              return {
+                id,
+                name,
+                provider: String(c.provider || ttsCfg.provider || 'openai'),
+                ...(typeof c.referenceId === 'string' && c.referenceId.trim()
+                  ? { referenceId: c.referenceId.trim() }
+                  : ttsCfg.provider === 'fish'
+                    ? { referenceId: id }
+                    : {}),
+                ...(typeof c.voice === 'string' && c.voice.trim() ? { voice: c.voice.trim() } : { voice: id }),
+                ...(langs && langs.length > 0 ? { languages: langs } : {}),
+                ...(tags && tags.length > 0 ? { keywords: tags } : {}),
+              };
+            })
+            .filter((c) => c.id.length > 0);
+          if (cleanCandidates.length > 0) {
+            obj.selection = { enabled: true, candidates: cleanCandidates };
+          }
+        }
       }
       obj.tts = ttsObj;
     });
@@ -551,7 +711,9 @@ const KEY_OPTIONAL_PROVIDERS = new Set(['', 'demo', 'host-native', 'duckduckgo',
 async function testMediaSection(
   kind: MediaSectionKey,
   cfg: Record<string, unknown>,
+  fetchImpl?: FetchLike,
 ): Promise<{ ok: boolean; kind: MediaSectionKey; latencyMs: number; message: string; detail: Record<string, unknown> }> {
+  const fetchFn = fetchImpl ?? (globalThis.fetch as FetchLike);
   const start = Date.now();
   const provider = typeof cfg.provider === 'string' ? cfg.provider.trim().toLowerCase() : '';
   const enabled = cfg.enabled !== false;
@@ -639,18 +801,38 @@ async function testMediaSection(
     const timer = setTimeout(() => ac.abort(), 3500);
     timer.unref?.();
     try {
+      const isFishProbe = provider === 'fish' || /fish\.audio/i.test(rawUrl);
+      const isElevenProbe = provider === 'elevenlabs' || /elevenlabs\.io/i.test(rawUrl);
       const headers: Record<string, string> = {};
-      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      let resp = await fetch(parsed.toString(), { method: 'HEAD', headers, signal: ac.signal });
-      if (resp.status === 405) {
-        resp = await fetch(parsed.toString(), { method: 'GET', headers, signal: ac.signal });
+      let probeUrl = parsed.toString();
+      let probeMethod: 'HEAD' | 'GET' = 'HEAD';
+      if (isFishProbe) {
+        probeUrl = `${parsed.origin}/model?page_size=1`;
+        probeMethod = 'GET';
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      } else if (isElevenProbe) {
+        probeUrl = `${parsed.origin}/v1/voices`;
+        probeMethod = 'GET';
+        if (apiKey) headers['xi-api-key'] = apiKey;
+      } else if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
       }
-      const reachable = resp.status > 0 && resp.status < 500;
+      let resp = await fetchFn(probeUrl, { method: probeMethod, headers, signal: ac.signal });
+      if (probeMethod === 'HEAD' && resp.status === 405) {
+        resp = await fetchFn(probeUrl, { method: 'GET', headers, signal: ac.signal });
+      }
+      const reachable = (isFishProbe || isElevenProbe)
+        ? (resp.status >= 200 && resp.status < 300)
+        : (resp.status > 0 && resp.status < 500);
       return {
         ok: reachable,
         kind,
         latencyMs: Date.now() - start,
-        message: reachable ? `Endpoint reachable (HTTP ${resp.status})` : `Endpoint returned HTTP ${resp.status}`,
+        message: reachable
+          ? `Endpoint reachable (HTTP ${resp.status})`
+          : resp.status === 401 || resp.status === 403
+            ? `Authentication failed (HTTP ${resp.status})`
+            : `Endpoint returned HTTP ${resp.status}`,
         detail: { provider, status: resp.status, origin: parsed.origin, hasApiKey: Boolean(apiKey) },
       };
     } catch (err) {
@@ -887,12 +1069,15 @@ export async function handleAdminApi(
   }
 
   if (sub === '/users' && method === 'GET') {
+    const userBoxes = deps.boxManager.listUserBoxes();
     const users = deps.db.listUsers().map((u) => ({
       id: u.id,
       username: u.username,
       displayName: u.displayName,
       role: u.role,
       createdAtMs: u.createdAtMs,
+      boxConfig: userBoxes[u.id] ?? null,
+      resolvedBox: deps.boxManager.resolveBoxForUser(u.id),
     }));
     sendJson(res, 200, { ok: true, users });
     return true;
@@ -906,11 +1091,71 @@ export async function handleAdminApi(
       password: String(body.password ?? ''),
       role: body.role === 'admin' ? 'admin' : 'member',
     });
+    if (body.box && typeof body.box === 'object' && !Array.isArray(body.box)) {
+      deps.boxManager.updateUserBoxConfig(user.id, body.box as Record<string, unknown>);
+    }
     sendJson(res, 201, {
       ok: true,
-      user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        boxConfig: deps.boxManager.getUserBoxConfig(user.id),
+        resolvedBox: deps.boxManager.resolveBoxForUser(user.id),
+      },
     });
     return true;
+  }
+
+  const userBoxMatch = /^\/users\/([^/]+)\/box$/.exec(sub);
+  if (userBoxMatch) {
+    const targetId = decodeURIComponent(userBoxMatch[1]!);
+    const existing = deps.db.getUserById(targetId);
+    if (!existing) throw notFound(`user not found: ${targetId}`);
+    if (method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        userId: targetId,
+        config: deps.boxManager.getUserBoxConfig(targetId),
+        resolved: deps.boxManager.resolveBoxForUser(targetId),
+      });
+      return true;
+    }
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const config = deps.boxManager.updateUserBoxConfig(targetId, body);
+      deps.bus.publish('forever-box', { userId: targetId, updatedAtMs: Date.now() });
+      deps.db.recordSecurityAudit({
+        eventType: 'admin_user_box_updated',
+        actorUserId: auth.user.id,
+        targetId,
+        outcome: 'allowed',
+        detail: {
+          executionBoxId: config.executionBoxId ?? null,
+          preset: config.preset,
+          enabled: config.enabled,
+        },
+      });
+      sendJson(res, 200, {
+        ok: true,
+        userId: targetId,
+        config,
+        resolved: deps.boxManager.resolveBoxForUser(targetId),
+      });
+      return true;
+    }
+    if (method === 'DELETE') {
+      deps.boxManager.clearUserBoxConfig(targetId);
+      deps.bus.publish('forever-box', { userId: targetId, updatedAtMs: Date.now() });
+      sendJson(res, 200, {
+        ok: true,
+        userId: targetId,
+        config: null,
+        resolved: deps.boxManager.resolveBoxForUser(targetId),
+      });
+      return true;
+    }
   }
 
   const userPwMatch = /^\/users\/([^/]+)\/password$/.exec(sub);
@@ -1035,12 +1280,13 @@ export async function handleAdminApi(
     const computers = deps.cuaRelay.listComputers();
     const installedConns = deps.connectors.listInstalled();
     const boxCfg = deps.boxManager.getPublicConfig();
+    const defaultBox = deps.boxManager.getDefaultRegisteredBox();
     const boxReady =
       boxCfg.mode === 'none'
         ? false
         : boxCfg.mode === 'host'
           ? true
-          : Boolean(boxCfg.remoteExecUrl && boxCfg.hasRemoteToken);
+          : Boolean(defaultBox?.enabled || (boxCfg.remoteExecUrl && boxCfg.hasRemoteToken));
     const updatesCfg = deps.updates?.getConfig();
     const updatesStatus = deps.updates?.getStatus();
     let updatesLatest: string | null = null;
@@ -1114,6 +1360,9 @@ export async function handleAdminApi(
       usersCount: deps.db.countUsers(),
       moduleSummaries: {
         boxMode: boxCfg.mode,
+        defaultBox: defaultBox
+          ? { id: defaultBox.id, name: defaultBox.name, kind: defaultBox.kind, status: defaultBox.status, builtin: defaultBox.builtin }
+          : null,
         boxReady,
         updatesEnabled: Boolean(updatesCfg?.enabled),
         updatesLatest,
@@ -1731,65 +1980,66 @@ export async function handleAdminApi(
     const curRaw = deps.db.getJsonScope<Record<string, unknown>>('media_config', {});
     const cur = normalizeMediaConfig(curRaw);
     const next: Record<string, unknown> = { ...cur, updatedAtMs: Date.now() };
-    const isCodexOAuth =
-      provider.oauthProviderId === 'openai-codex' ||
-      provider.baseUrl.toLowerCase().includes('chatgpt.com/backend-api/codex');
     const cleanBase = provider.baseUrl.replace(/\/+$/, '');
+    const providerKind = detectMediaProviderKind(cleanBase, provider.oauthProviderId, provider.id);
     const provKey = provider.authType === 'oauth' ? '' : (provider.apiKey ?? '');
     const oauthAcctId = provider.authType === 'oauth' ? (provider.oauthAccountId ?? '') : '';
 
     if (target === 'image') {
+      const derived = deriveMediaEndpointForProvider('imageGen', providerKind, cleanBase);
       next.imageGen = mergeMediaSection(cur.imageGen as Record<string, unknown>, {
         enabled: true,
-        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        provider: providerKind,
         providerId: provider.id,
         providerName: provider.name,
         oauthAccountId: oauthAcctId,
-        baseUrl: cleanBase,
-        endpoint: isCodexOAuth ? `${cleanBase}/responses` : `${cleanBase}/images/generations`,
+        baseUrl: derived.baseUrl,
+        endpoint: derived.endpoint,
         model,
         ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
       });
     } else if (target === 'stt') {
+      const derived = deriveMediaEndpointForProvider('stt', providerKind, cleanBase);
       const sttEndpoint =
-        isCodexOAuth || model === 'codex-transcribe'
+        providerKind === 'openai-codex' || model === 'codex-transcribe'
           ? 'https://chatgpt.com/backend-api/transcribe'
-          : `${cleanBase}/audio/transcriptions`;
+          : derived.endpoint;
       next.stt = mergeMediaSection(cur.stt as Record<string, unknown>, {
         enabled: true,
-        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        provider: providerKind,
         providerId: provider.id,
         providerName: provider.name,
         oauthAccountId: oauthAcctId,
-        baseUrl: cleanBase,
+        baseUrl: derived.baseUrl,
         endpoint: sttEndpoint,
         model,
         ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
       });
     } else if (target === 'tts') {
+      const derived = deriveMediaEndpointForProvider('tts', providerKind, cleanBase);
       next.tts = mergeMediaSection(cur.tts as Record<string, unknown>, {
         enabled: true,
-        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        provider: providerKind,
         providerId: provider.id,
         providerName: provider.name,
         oauthAccountId: oauthAcctId,
-        baseUrl: cleanBase,
-        endpoint: `${cleanBase}/audio/speech`,
+        baseUrl: derived.baseUrl,
+        endpoint: derived.endpoint,
         model,
-        ...(voice ? { voice } : {}),
+        ...(voice ? { voice, ...(providerKind === 'fish' ? { referenceId: voice } : {}) } : {}),
         ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
       });
     } else if (target === 'realtime') {
-      const wsBase = cleanBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+      const derived = deriveMediaEndpointForProvider('realtimeVoice', providerKind, cleanBase);
       next.realtimeVoice = mergeMediaSection(cur.realtimeVoice as Record<string, unknown>, {
         enabled: true,
-        provider: isCodexOAuth ? 'openai-codex' : 'openai',
+        provider: providerKind,
         providerId: provider.id,
         providerName: provider.name,
         oauthAccountId: oauthAcctId,
-        baseUrl: `${wsBase}/realtime`,
-        url: `${wsBase}/realtime`,
-        endpoint: `${wsBase}/realtime`,
+        baseUrl: derived.baseUrl,
+        url: derived.url || derived.baseUrl,
+        endpoint: derived.endpoint,
         model,
         ...(voice ? { voice } : {}),
         ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
@@ -2209,6 +2459,7 @@ export async function handleAdminApi(
       'anthropic-claude': { iconKey: 'claude', shortName: 'Claude', riskNotice: '有封号风险' },
       'google-gemini': { iconKey: 'geminicli', shortName: 'Gemini CLI' },
       'github-copilot': { iconKey: 'githubcopilot', shortName: 'Copilot' },
+      cursor: { iconKey: 'cursor', shortName: 'Cursor' },
       'qwen-portal': { iconKey: 'qwen', shortName: 'Qwen' },
       'custom-oauth': { iconKey: 'custom-oauth', shortName: '自定义 OAuth' },
     };
@@ -2245,12 +2496,169 @@ export async function handleAdminApi(
       }
     }
 
+    const magpieInstalledPlugins = deps.magpiePlugins ? deps.magpiePlugins.listInstalled() : [];
+    const magpieMarketplace = deps.magpiePlugins ? await deps.magpiePlugins.listMarketplace() : [];
+    if (deps.magpiePlugins) {
+      for (const mpSub of deps.magpiePlugins.listInstalledSubscriptionProviders()) {
+        subscriptions.push({
+          ...mpSub,
+          connectedCount: countsByOAuthId.get(mpSub.oauthProviderId) ?? 0,
+        });
+      }
+    }
+
     sendJson(res, 200, {
       ok: true,
       subscriptions,
       commonProviders: COMMON_PROVIDER_CATALOG,
       installedPlugins,
       pluginMarketplace: pluginMgr.listMarketplace(),
+      magpieInstalledPlugins,
+      magpieMarketplace,
+    });
+    return true;
+  }
+
+  // ---- Native Magpie / OpenCode 1.x provider plugins ----
+  if (sub === '/model/magpie-plugins' && method === 'GET') {
+    if (!deps.magpiePlugins) {
+      sendJson(res, 200, { ok: true, installed: [], marketplace: [] });
+      return true;
+    }
+    const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+    const [marketplace] = await Promise.all([deps.magpiePlugins.listMarketplace({ refresh })]);
+    sendJson(res, 200, {
+      ok: true,
+      installed: deps.magpiePlugins.listInstalled(),
+      marketplace,
+    });
+    return true;
+  }
+
+  if (sub === '/model/magpie-plugins/install' && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const pkgSpec = typeof body.package === 'string' ? body.package.trim() : '';
+    if (!pkgSpec) throw badRequest('package is required');
+    const plugin = await deps.magpiePlugins.installPackage(pkgSpec);
+    const marketplace = await deps.magpiePlugins.listMarketplace();
+    deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ok: true,
+      plugin,
+      installed: deps.magpiePlugins.listInstalled(),
+      marketplace,
+    });
+    return true;
+  }
+
+  if (sub === '/model/magpie-plugins/toggle' && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const pkgName = typeof body.package === 'string' ? body.package.trim() : '';
+    if (!pkgName) throw badRequest('package is required');
+    const plugin = deps.magpiePlugins.togglePlugin(pkgName, Boolean(body.enabled));
+    const marketplace = await deps.magpiePlugins.listMarketplace();
+    sendJson(res, 200, {
+      ok: true,
+      plugin,
+      installed: deps.magpiePlugins.listInstalled(),
+      marketplace,
+    });
+    return true;
+  }
+
+  if (sub === '/model/magpie-plugins/uninstall' && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const pkgName = typeof body.package === 'string' ? body.package.trim() : '';
+    if (!pkgName) throw badRequest('package is required');
+    const out = deps.magpiePlugins.uninstallPlugin(pkgName);
+    const marketplace = await deps.magpiePlugins.listMarketplace();
+    sendJson(res, 200, {
+      ...out,
+      installed: deps.magpiePlugins.listInstalled(),
+      marketplace,
+    });
+    return true;
+  }
+
+  const mpMethodsMatch = /^\/model\/magpie-plugins\/providers\/([^/]+)\/methods$/.exec(sub);
+  if (mpMethodsMatch && method === 'GET') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const providerId = decodeURIComponent(mpMethodsMatch[1]!);
+    const methods = await deps.magpiePlugins.getAuthMethods(providerId);
+    sendJson(res, 200, { ok: true, providerId, methods });
+    return true;
+  }
+
+  const mpAuthStartMatch = /^\/model\/magpie-plugins\/providers\/([^/]+)\/auth\/start$/.exec(sub);
+  if (mpAuthStartMatch && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const providerId = decodeURIComponent(mpAuthStartMatch[1]!);
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const methodIndex = typeof body.methodIndex === 'number' && Number.isFinite(body.methodIndex) ? body.methodIndex : 0;
+    const rawInputs = body.inputs && typeof body.inputs === 'object' && !Array.isArray(body.inputs)
+      ? (body.inputs as Record<string, unknown>)
+      : {};
+    const inputs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawInputs)) {
+      if (v !== undefined && v !== null) inputs[k] = String(v);
+    }
+    const result = await deps.magpiePlugins.startAuth(providerId, methodIndex, inputs);
+    if (result.status === 'completed') deps.hotReloadConfig?.('models');
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const mpAuthSessCompleteMatch = /^\/model\/magpie-plugins\/auth\/sessions\/([^/]+)\/complete$/.exec(sub);
+  if (mpAuthSessCompleteMatch && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const sessionId = decodeURIComponent(mpAuthSessCompleteMatch[1]!);
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const result = await deps.magpiePlugins.completeAuth(sessionId, code);
+    deps.hotReloadConfig?.('models');
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const mpAuthSessCancelMatch = /^\/model\/magpie-plugins\/auth\/sessions\/([^/]+)\/cancel$/.exec(sub);
+  if (mpAuthSessCancelMatch && method === 'POST') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const sessionId = decodeURIComponent(mpAuthSessCancelMatch[1]!);
+    sendJson(res, 200, deps.magpiePlugins.cancelAuthSession(sessionId));
+    return true;
+  }
+
+  const mpAuthSessGetMatch = /^\/model\/magpie-plugins\/auth\/sessions\/([^/]+)$/.exec(sub);
+  if (mpAuthSessGetMatch && method === 'GET') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const sessionId = decodeURIComponent(mpAuthSessGetMatch[1]!);
+    sendJson(res, 200, deps.magpiePlugins.getAuthSession(sessionId));
+    return true;
+  }
+
+  const mpToggleParamMatch = /^\/model\/magpie-plugins\/([^/]+)\/toggle$/.exec(sub);
+  if (mpToggleParamMatch && (method === 'POST' || method === 'PUT')) {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const pkgName = decodeURIComponent(mpToggleParamMatch[1]!);
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const plugin = deps.magpiePlugins.togglePlugin(pkgName, Boolean(body.enabled));
+    sendJson(res, 200, { ok: true, plugin });
+    return true;
+  }
+
+  const mpDelParamMatch = /^\/model\/magpie-plugins\/([^/]+)$/.exec(sub);
+  if (mpDelParamMatch && method === 'DELETE') {
+    if (!deps.magpiePlugins) throw badRequest('Magpie plugin host is unavailable');
+    const pkgName = decodeURIComponent(mpDelParamMatch[1]!);
+    const out = deps.magpiePlugins.uninstallPlugin(pkgName);
+    const marketplace = await deps.magpiePlugins.listMarketplace();
+    sendJson(res, 200, {
+      ...out,
+      installed: deps.magpiePlugins.listInstalled(),
+      marketplace,
     });
     return true;
   }
@@ -2673,6 +3081,222 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/media-config/voices' && method === 'GET') {
+    const cache = deps.db.getJsonScope<Record<string, unknown>>('media_fetched_voices', {});
+    const providerIdFilter = (url.searchParams.get('providerId') || '').trim();
+    if (providerIdFilter) {
+      const entry = cache[providerIdFilter] ?? null;
+      sendJson(res, 200, { ok: true, providerId: providerIdFilter, entry, cache });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, cache });
+    return true;
+  }
+
+  if (sub === '/media-config/voices/fetch' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const ttsStored = (stored.tts ?? {}) as Record<string, unknown>;
+
+    const reqProviderId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    const linkedProv = reqProviderId
+      ? deps.db.getModelConfigRow().config.providers.find((p) => p.id === reqProviderId)
+      : undefined;
+    const baseUrl =
+      (typeof body.baseUrl === 'string' && body.baseUrl.trim()) ||
+      linkedProv?.baseUrl ||
+      (typeof ttsStored.baseUrl === 'string' && ttsStored.baseUrl.trim()) ||
+      '';
+    const apiKey =
+      (typeof body.apiKey === 'string' && body.apiKey.trim() && body.apiKey.trim() !== '••••••••' ? body.apiKey.trim() : '') ||
+      linkedProv?.apiKey ||
+      (typeof ttsStored.apiKey === 'string' ? ttsStored.apiKey.trim() : '');
+    const providerHint =
+      (typeof body.provider === 'string' && body.provider.trim().toLowerCase()) ||
+      detectMediaProviderKind(baseUrl, linkedProv?.oauthProviderId, linkedProv?.id || String(ttsStored.provider || ''));
+    const scope = body.scope === 'self' || body.scope === 'popular' ? body.scope : 'all';
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const language = typeof body.language === 'string' ? body.language.trim() : '';
+    const pageSize = Math.max(1, Math.min(50, Number(body.pageSize) || 24));
+
+    type FetchedVoice = {
+      id: string;
+      referenceId?: string;
+      voice?: string;
+      name: string;
+      description?: string;
+      languages?: string[];
+      tags?: string[];
+      author?: string;
+      isSelf?: boolean;
+      provider: string;
+      previewUrl?: string;
+    };
+
+    let voices: FetchedVoice[] = [];
+    const lowBase = baseUrl.toLowerCase();
+
+    if (providerHint === 'fish' || lowBase.includes('fish.audio')) {
+      const origin = getOriginOrCleanBase(baseUrl || 'https://api.fish.audio/v1');
+      if (!apiKey) {
+        throw badRequest('Fish Audio API Key is required to fetch voices');
+      }
+      const mapFishItem = (item: Record<string, unknown>, isSelf: boolean): FetchedVoice | null => {
+        const id = String(item._id || item.id || '').trim();
+        if (!id) return null;
+        const name = String(item.title || item.name || id).trim();
+        const languages = Array.isArray(item.languages) ? item.languages.map(String).filter(Boolean) : [];
+        const tags = Array.isArray(item.tags) ? item.tags.map(String).filter(Boolean).slice(0, 6) : [];
+        const authorObj = item.author && typeof item.author === 'object' ? (item.author as Record<string, unknown>) : null;
+        const samples = Array.isArray(item.samples) ? (item.samples as Array<Record<string, unknown>>) : [];
+        const previewUrl = samples.find((s) => typeof s?.audio === 'string' && s.audio)?.audio as string | undefined;
+        return {
+          id,
+          referenceId: id,
+          voice: id,
+          name,
+          ...(typeof item.description === 'string' && item.description.trim()
+            ? { description: item.description.trim().slice(0, 120) }
+            : {}),
+          ...(languages.length > 0 ? { languages } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
+          ...(authorObj && typeof authorObj.nickname === 'string' ? { author: authorObj.nickname } : {}),
+          isSelf,
+          provider: 'fish',
+          ...(previewUrl ? { previewUrl } : {}),
+        };
+      };
+
+      const fetchFishList = async (selfOnly: boolean): Promise<FetchedVoice[]> => {
+        const u = new URL(`${origin}/model`);
+        u.searchParams.set('page_number', '1');
+        u.searchParams.set('page_size', String(pageSize));
+        if (selfOnly) u.searchParams.set('self', 'true');
+        if (query) u.searchParams.set('title', query);
+        if (language) u.searchParams.set('language', language);
+        const resp = await fetchFn(u.toString(), {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        });
+        if (!resp.ok) {
+          throw badRequest(`Fish Audio voice list failed (HTTP ${resp.status})`);
+        }
+        const json = (await resp.json()) as { items?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+        const rawItems = Array.isArray(json) ? json : Array.isArray(json.items) ? json.items : [];
+        const out: FetchedVoice[] = [];
+        for (const it of rawItems) {
+          const mapped = mapFishItem(it, selfOnly);
+          if (mapped) out.push(mapped);
+        }
+        return out;
+      };
+
+      const seen = new Set<string>();
+      const pushUnique = (list: FetchedVoice[]) => {
+        for (const v of list) {
+          if (!seen.has(v.id)) {
+            seen.add(v.id);
+            voices.push(v);
+          }
+        }
+      };
+
+      if (scope === 'self') {
+        pushUnique(await fetchFishList(true));
+      } else if (scope === 'popular') {
+        pushUnique(await fetchFishList(false));
+      } else {
+        const [selfRes, pubRes] = await Promise.allSettled([fetchFishList(true), fetchFishList(false)]);
+        if (selfRes.status === 'fulfilled') pushUnique(selfRes.value);
+        if (pubRes.status === 'fulfilled') pushUnique(pubRes.value);
+        if (selfRes.status === 'rejected' && pubRes.status === 'rejected') {
+          throw selfRes.reason;
+        }
+      }
+    } else if (providerHint === 'elevenlabs' || lowBase.includes('elevenlabs.io')) {
+      const origin = getOriginOrCleanBase(baseUrl || 'https://api.elevenlabs.io/v1');
+      if (!apiKey) {
+        throw badRequest('ElevenLabs API Key is required to fetch voices');
+      }
+      const resp = await fetchFn(`${origin}/v1/voices`, {
+        method: 'GET',
+        headers: { 'xi-api-key': apiKey, Accept: 'application/json' },
+      });
+      if (!resp.ok) {
+        throw badRequest(`ElevenLabs voices failed (HTTP ${resp.status})`);
+      }
+      const json = (await resp.json()) as { voices?: Array<Record<string, unknown>> };
+      const raw = Array.isArray(json.voices) ? json.voices : [];
+      voices = raw
+        .map((v): FetchedVoice | null => {
+          const id = String(v.voice_id || '').trim();
+          if (!id) return null;
+          const labels = v.labels && typeof v.labels === 'object' ? (v.labels as Record<string, unknown>) : {};
+          const tags = Object.values(labels).map(String).filter(Boolean).slice(0, 4);
+          return {
+            id,
+            voice: id,
+            name: String(v.name || id).trim(),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(typeof v.preview_url === 'string' && v.preview_url ? { previewUrl: v.preview_url } : {}),
+            provider: 'elevenlabs',
+          };
+        })
+        .filter((x): x is FetchedVoice => Boolean(x));
+    } else if (lowBase.includes('dashscope.aliyuncs.com')) {
+      voices = [
+        ['longxiaochun_v2', '龙小淳 (中文女声)'],
+        ['longxiaoxia_v2', '龙小夏 (活泼女声)'],
+        ['longwan_v2', '龙婉 (温柔女声)'],
+        ['longcheng_v2', '龙橙 (阳光男声)'],
+        ['longhua_v2', '龙华 (沉稳男声)'],
+        ['longshu_v2', '龙书 (播音男声)'],
+      ].map(([id, name]) => ({ id: id!, voice: id!, name: name!, languages: ['zh'], provider: 'bailian' }));
+    } else if (lowBase.includes('siliconflow.cn')) {
+      voices = [
+        ['FunAudioLLM/CosyVoice2-0.5B:alex', 'Alex (男声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:benjamin', 'Benjamin (深沉男声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:charles', 'Charles (磁性男声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:david', 'David (青年男声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:anna', 'Anna (清晰女声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:bella', 'Bella (活泼女声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:claire', 'Claire (温柔女声)'],
+        ['FunAudioLLM/CosyVoice2-0.5B:diana', 'Diana (知性女声)'],
+      ].map(([id, name]) => ({ id: id!, voice: id!, name: name!, languages: ['zh', 'en'], provider: 'siliconflow' }));
+    } else {
+      voices = [
+        'alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse',
+      ].map((id) => ({
+        id,
+        voice: id,
+        name: id.charAt(0).toUpperCase() + id.slice(1),
+        languages: ['en', 'zh'],
+        provider: providerHint || 'openai',
+      }));
+    }
+
+    const cacheKey = reqProviderId || providerHint || 'default';
+    const fetchedAtMs = Date.now();
+    const cache = deps.db.getJsonScope<Record<string, unknown>>('media_fetched_voices', {});
+    cache[cacheKey] = {
+      cacheKey,
+      provider: providerHint || 'openai',
+      voices,
+      fetchedAtMs,
+    };
+    deps.db.setJsonScope('media_fetched_voices', cache);
+
+    sendJson(res, 200, {
+      ok: true,
+      cacheKey,
+      provider: providerHint || 'openai',
+      voices,
+      fetchedAtMs,
+    });
+    return true;
+  }
+
   if (sub === '/media-config/test' && method === 'POST') {
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const rawKind = typeof body.kind === 'string' ? body.kind.trim() : '';
@@ -2686,8 +3310,8 @@ export async function handleAdminApi(
       body.config && typeof body.config === 'object' && !Array.isArray(body.config)
         ? (body.config as Record<string, unknown>)
         : {};
-    const mergedSec = mergeMediaSection(existingSec, overrideSec);
-    const result = await testMediaSection(kind, mergedSec);
+    const mergedSec = resolveMediaSectionFromModelProvider(deps.db, kind, existingSec, overrideSec);
+    const result = await testMediaSection(kind, mergedSec, deps.fetchImpl);
     sendJson(res, 200, result);
     return true;
   }
@@ -2707,7 +3331,9 @@ export async function handleAdminApi(
     const next: Record<string, unknown> = { ...cur, updatedAtMs: Date.now() };
     for (const key of MEDIA_SECTION_KEYS) {
       if (payload[key] && typeof payload[key] === 'object' && !Array.isArray(payload[key])) {
-        next[key] = mergeMediaSection(
+        next[key] = resolveMediaSectionFromModelProvider(
+          deps.db,
+          key,
           cur[key] as Record<string, unknown>,
           payload[key] as Record<string, unknown>,
         );
@@ -3173,15 +3799,268 @@ export async function handleAdminApi(
     return true;
   }
 
-  if (sub === '/boxes' && method === 'GET') {
-    sendJson(res, 200, { ok: true, mode: deps.boxManager.getMode(), boxes: deps.boxManager.listBoxes() });
+  if (sub === '/tenant-box-policy' && method === 'GET') {
+    sendJson(res, 200, { ok: true, policy: deps.boxManager.getTenantBoxPolicy() });
     return true;
   }
 
-  if (sub === '/box/config' && method === 'GET') {
+  if (sub === '/tenant-box-policy' && (method === 'PUT' || method === 'POST' || method === 'PATCH')) {
+    const body = await readJson(req, 64 * 1024);
+    const policy = deps.boxManager.updateTenantBoxPolicy(body);
+    deps.bus.publish('host-settings', { fields: ['tenantBoxPolicy'] });
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_tenant_box_policy_updated',
+      actorUserId: auth.user.id,
+      targetId: policy.mode,
+      outcome: 'allowed',
+      detail: { mode: policy.mode },
+    });
+    sendJson(res, 200, { ok: true, policy });
+    return true;
+  }
+
+  if (sub === '/boxes' && method === 'GET') {
+    const regBoxes = deps.boxManager.listRegisteredBoxes();
+    const defaultBox = regBoxes.find((b) => b.isDefault && b.enabled) ?? regBoxes.find((b) => b.enabled) ?? null;
     sendJson(res, 200, {
       ok: true,
       mode: deps.boxManager.getMode(),
+      defaultBoxId: defaultBox?.id ?? null,
+      providerKinds: ['local', 'remote', 'instabox'],
+      boxes: regBoxes,
+      bindings: deps.boxManager.listBotBindings(),
+      userBoxes: deps.boxManager.listUserBoxes(),
+      tenantBoxPolicy: deps.boxManager.getTenantBoxPolicy(),
+      runtimeBoxes: deps.boxManager.listBoxes(),
+    });
+    return true;
+  }
+
+  if (sub === '/boxes' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const box = deps.boxManager.addRegisteredBox(body);
+    deps.bus.publish('forever-box', { boxId: box.id, updatedAtMs: Date.now() });
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_box_registered',
+      actorUserId: auth.user.id,
+      targetId: box.id,
+      outcome: 'allowed',
+      detail: { kind: box.kind, name: box.name, isDefault: box.isDefault },
+    });
+    sendJson(res, 201, { ok: true, box });
+    return true;
+  }
+
+  if (sub === '/boxes/instabox/machines' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    try {
+      const apiKey = validateInstaboxApiKey(body.apiKey);
+      const baseUrl =
+        typeof body.baseUrl === 'string' && body.baseUrl.trim()
+          ? validateInstaboxBaseUrl(body.baseUrl.trim(), body.allowInsecureForTest === true)
+          : undefined;
+      const client = new InstaboxClient({
+        apiKey,
+        baseUrl,
+        allowInsecureForTest: body.allowInsecureForTest === true,
+        fetchImpl: deps.boxManager.getFetchImpl(),
+      });
+      const machines = await client.listMachines();
+      sendJson(res, 200, { ok: true, machines });
+    } catch (err) {
+      if (err instanceof InstaboxError) {
+        sendJson(res, err.status, {
+          ok: false,
+          code: err.code,
+          error: redactBoxSecrets(err.message),
+          ...(err.detail ? { detail: err.detail } : {}),
+        });
+        return true;
+      }
+      throw err;
+    }
+    return true;
+  }
+
+  if ((sub === '/boxes/instabox' || sub === '/execution/instabox') && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    try {
+      // API key stays strictly in memory for the duration of this request.
+      const apiKey = validateInstaboxApiKey(body.apiKey);
+      const specRaw = body.spec && typeof body.spec === 'object' ? (body.spec as Record<string, unknown>) : undefined;
+      const result = await onboardInstabox(
+        {
+          apiKey,
+          baseUrl: typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
+          name: typeof body.name === 'string' ? body.name.trim() : undefined,
+          machineId: typeof body.machineId === 'string' ? body.machineId.trim() : undefined,
+          snapshotId: typeof body.snapshotId === 'string' ? body.snapshotId.trim() : undefined,
+          templateId: typeof body.templateId === 'string' ? body.templateId.trim() : undefined,
+          spec: specRaw
+            ? {
+                ...(specRaw.vcpus !== undefined ? { vcpus: Number(specRaw.vcpus) } : {}),
+                ...(specRaw.memMiB !== undefined ? { memMiB: Number(specRaw.memMiB) } : {}),
+                ...(specRaw.rootDiskGiB !== undefined ? { rootDiskGiB: Number(specRaw.rootDiskGiB) } : {}),
+                ...(specRaw.persistentDiskGiB !== undefined
+                  ? { persistentDiskGiB: Number(specRaw.persistentDiskGiB) }
+                  : {}),
+              }
+            : undefined,
+          gatewayPort: body.gatewayPort !== undefined ? Number(body.gatewayPort) : undefined,
+          desktopPort: body.desktopPort !== undefined ? Number(body.desktopPort) : undefined,
+          rotateToken: body.rotateToken === true,
+          verifyHealth: body.verifyHealth !== false,
+          healthAttempts: body.healthAttempts !== undefined ? Number(body.healthAttempts) : undefined,
+          healthRetryDelayMs: body.healthRetryDelayMs !== undefined ? Number(body.healthRetryDelayMs) : undefined,
+          allowInsecureForTest: body.allowInsecureForTest === true,
+        },
+        { fetchImpl: deps.boxManager.getFetchImpl() },
+      );
+
+      const box = deps.boxManager.upsertInstaboxRegisteredBox({
+        machineId: result.machine.id,
+        name: result.machine.name,
+        endpointUrl: result.endpoint,
+        nodeToken: result.nodeToken,
+        edgeCookie: result.edgeCookie,
+        gatewayPort: result.gatewayPort,
+        desktopReady: result.desktopReady,
+        ok: result.ok,
+        lastError: result.ok ? null : (typeof result.health?.error === 'string' ? result.health.error : 'Health check pending'),
+        setAsDefault: body.setAsDefault === true,
+      });
+
+      if (typeof body.assignBotId === 'string' && body.assignBotId.trim()) {
+        deps.boxManager.setBotBinding(body.assignBotId.trim(), box.id);
+      }
+      if (typeof body.assignUserId === 'string' && body.assignUserId.trim()) {
+        deps.boxManager.updateUserBoxConfig(body.assignUserId.trim(), { executionBoxId: box.id, enabled: true });
+      }
+
+      deps.bus.publish('forever-box', { boxId: box.id, updatedAtMs: Date.now() });
+      deps.db.recordSecurityAudit({
+        eventType: 'admin_instabox_onboarded',
+        actorUserId: auth.user.id,
+        targetId: box.id,
+        outcome: result.ok ? 'allowed' : 'error',
+        detail: {
+          boxId: box.id,
+          machineId: result.machine.id,
+          created: result.created,
+          ok: result.ok,
+          desktopReady: result.desktopReady,
+          setAsDefault: body.setAsDefault === true,
+        },
+      });
+      sendJson(res, 200, {
+        ok: result.ok,
+        created: result.created,
+        source: result.source,
+        machine: result.machine,
+        endpoint: result.endpoint,
+        access: result.access,
+        gatewayPort: result.gatewayPort,
+        rotated: result.rotated,
+        desktopReady: result.desktopReady,
+        health: result.health,
+        box,
+      });
+    } catch (err) {
+      if (err instanceof InstaboxError) {
+        sendJson(res, err.status, {
+          ok: false,
+          code: err.code,
+          error: redactBoxSecrets(err.message),
+          ...(err.detail ? { detail: err.detail } : {}),
+        });
+        return true;
+      }
+      throw err;
+    }
+    return true;
+  }
+
+  const boxItemMatch = /^\/boxes\/([^/]+)(?:\/(default|test))?$/.exec(sub);
+  if (boxItemMatch) {
+    const boxId = decodeURIComponent(boxItemMatch[1]!);
+    const action = boxItemMatch[2];
+    if (!action) {
+      if (method === 'GET') {
+        const box = deps.boxManager.getRegisteredBox(boxId);
+        if (!box) throw notFound(`box not found: ${boxId}`);
+        sendJson(res, 200, { ok: true, box });
+        return true;
+      }
+      if (method === 'PUT' || method === 'PATCH') {
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        assertNoPersistedApiKey(body, 'box');
+        const box = deps.boxManager.updateRegisteredBox(boxId, body);
+        deps.bus.publish('forever-box', { boxId: box.id, updatedAtMs: Date.now() });
+        sendJson(res, 200, { ok: true, box });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const deleted = deps.boxManager.removeRegisteredBox(boxId);
+        deps.bus.publish('forever-box', { boxId, removed: true, updatedAtMs: Date.now() });
+        sendJson(res, 200, deleted);
+        return true;
+      }
+    }
+    if (action === 'default' && method === 'POST') {
+      const box = deps.boxManager.setDefaultRegisteredBox(boxId);
+      deps.bus.publish('forever-box', { defaultBoxId: box.id, updatedAtMs: Date.now() });
+      sendJson(res, 200, { ok: true, defaultBoxId: box.id, box });
+      return true;
+    }
+    if (action === 'test' && method === 'POST') {
+      const tested = await deps.boxManager.testRegisteredBox(boxId);
+      sendJson(res, 200, tested);
+      return true;
+    }
+  }
+
+  const botBoxMatch = /^\/(?:bots|agents)\/([^/]+)\/box$/.exec(sub);
+  if (botBoxMatch) {
+    const botId = decodeURIComponent(botBoxMatch[1]!);
+    if (method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        botId,
+        executionBoxId: deps.boxManager.getBotBinding(botId),
+        resolved: deps.boxManager.resolveBoxForAgent(botId),
+      });
+      return true;
+    }
+    if (method === 'PUT' || method === 'POST' || method === 'PATCH') {
+      const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+      const updated = deps.boxManager.setBotBinding(botId, body.executionBoxId);
+      deps.bus.publish('forever-box', { agentId: botId, executionBoxId: updated.executionBoxId, updatedAtMs: Date.now() });
+      sendJson(res, 200, {
+        ok: true,
+        ...updated,
+        resolved: deps.boxManager.resolveBoxForAgent(botId),
+      });
+      return true;
+    }
+    if (method === 'DELETE') {
+      const cleared = deps.boxManager.clearBotBinding(botId);
+      deps.bus.publish('forever-box', { agentId: botId, executionBoxId: null, updatedAtMs: Date.now() });
+      sendJson(res, 200, {
+        ok: true,
+        ...cleared,
+        resolved: deps.boxManager.resolveBoxForAgent(botId),
+      });
+      return true;
+    }
+  }
+
+  if (sub === '/box/config' && method === 'GET') {
+    const defaultBox = deps.boxManager.getDefaultRegisteredBox();
+    sendJson(res, 200, {
+      ok: true,
+      mode: deps.boxManager.getMode(),
+      defaultBoxId: defaultBox?.id ?? null,
+      defaultBox,
       config: deps.boxManager.getPublicConfig(),
       runtime: {
         hostname: os.hostname(),
@@ -3215,7 +4094,8 @@ export async function handleAdminApi(
   if (sub === '/box/doctor' && method === 'POST') {
     const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
     const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'main';
-    const doctor = await deps.boxManager.doctor(agentId);
+    const boxId = typeof body.boxId === 'string' && body.boxId.trim() ? body.boxId.trim() : undefined;
+    const doctor = await deps.boxManager.doctor(agentId, boxId);
     sendJson(res, 200, { ok: true, mode: deps.boxManager.getMode(), doctor });
     return true;
   }

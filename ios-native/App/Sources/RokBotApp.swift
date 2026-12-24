@@ -29,12 +29,9 @@ struct RokBotApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // Prevent any initial white flash before SwiftUI renders first frame.
-        let isSystemDark = UITraitCollection.current.userInterfaceStyle == .dark
-        let bg = isSystemDark
-            ? UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0, alpha: 1)
-            : UIColor(red: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFC / 255.0, alpha: 1)
-        UIWindow.appearance().backgroundColor = bg
+        // Do NOT set UIWindow.appearance().backgroundColor globally — it paints
+        // higher-windowLevel system windows (UITextEffectsWindow, UIRemoteKeyboardWindow)
+        // opaque white after background/foreground snapshot transitions.
     }
 
     var body: some Scene {
@@ -187,6 +184,27 @@ private struct RootContentView: View {
         .onAppear {
             syncWindowAppearance(scheme: scheme, appearance: session.appearance)
             LocalNotificationManager.shared.bindSession(session)
+            session.backgroundTaskRunner = { work in
+                @MainActor final class BgTaskToken {
+                    var id: UIBackgroundTaskIdentifier = .invalid
+                    func end() {
+                        if id != .invalid {
+                            UIApplication.shared.endBackgroundTask(id)
+                            id = .invalid
+                        }
+                    }
+                }
+                let token = BgTaskToken()
+                token.id = UIApplication.shared.beginBackgroundTask(withName: "rokbot-wal-flush") {
+                    Task { @MainActor in token.end() }
+                }
+                work {
+                    Task { @MainActor in token.end() }
+                }
+            }
+            session.onHostNotificationSettingsLoaded = { settings in
+                LocalNotificationManager.shared.syncFromHost(settings)
+            }
             session.onIncomingNotification = { notif in
                 LocalNotificationManager.shared.deliverLocal(
                     id: notif.id,
@@ -248,6 +266,8 @@ private struct RootContentView: View {
     }
 
     private func syncWindowAppearance(scheme: ColorScheme, appearance: AppAppearance) {
+        // Never mutate window backgrounds during background snapshot trait cycling.
+        guard UIApplication.shared.applicationState != .background else { return }
         let isDark: Bool
         switch appearance {
         case .dark: isDark = true
@@ -257,17 +277,20 @@ private struct RootContentView: View {
         let bg = isDark
             ? UIColor(red: 0x14 / 255.0, green: 0x14 / 255.0, blue: 0x14 / 255.0, alpha: 1)
             : UIColor(red: 0xFC / 255.0, green: 0xFC / 255.0, blue: 0xFC / 255.0, alpha: 1)
-        UIWindow.appearance().backgroundColor = bg
+        let style: UIUserInterfaceStyle = switch appearance {
+        case .dark: .dark
+        case .light: .light
+        case .system: .unspecified
+        }
         for scene in UIApplication.shared.connectedScenes {
-            if let windowScene = scene as? UIWindowScene {
-                for window in windowScene.windows {
-                    window.backgroundColor = bg
-                    window.overrideUserInterfaceStyle = switch appearance {
-                    case .dark: .dark
-                    case .light: .light
-                    case .system: .unspecified
-                    }
-                }
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                // Only style normal app windows; never touch keyboard/text-effects/overlay windows.
+                guard window.windowLevel == .normal,
+                      !window.isHidden,
+                      type(of: window) == UIWindow.self else { continue }
+                window.backgroundColor = bg
+                window.overrideUserInterfaceStyle = style
             }
         }
     }

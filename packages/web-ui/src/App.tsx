@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Loader2 } from 'lucide-react';
+import { bi } from '@/lib/i18n';
 import { useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
@@ -161,6 +162,20 @@ export const App: React.FC = () => {
   const openSettings = useUiStore((s) => s.openSettings);
   const setCuaStatus = useUiStore((s) => s.setCuaStatus);
   const setPendingConnectLink = useUiStore((s) => s.setPendingConnectLink);
+  const updateToastShownRef = useRef(false);
+
+  useEffect(() => {
+    if (updateToastShownRef.current) return;
+    const justUpdated = getBootSnapshot()?.justUpdated;
+    if (!justUpdated?.toVersion) return;
+    updateToastShownRef.current = true;
+    const cleanVer = justUpdated.toVersion.replace(/^v/i, '');
+    const lang = useSessionStore.getState().lang;
+    useUiStore.getState().pushToast(
+      bi(`已成功更新至 v${cleanVer}`, `Updated to v${cleanVer}`, lang),
+      'success',
+    );
+  }, []);
 
   useEffect(() => {
     void initSession().then((acc) => {

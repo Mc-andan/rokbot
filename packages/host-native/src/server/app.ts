@@ -13,6 +13,7 @@ import { EventBus } from '../events/bus.js';
 import { PushDispatcher } from '../notifications/push.js';
 import { CuaRelay } from '../kernel/cua-relay.js';
 import { AgentKernel } from '../kernel/kernel.js';
+import { MagpiePluginHost } from '../kernel/magpie-plugin-host.js';
 import { escapeHtml, ModelOAuthManager } from '../kernel/oauth-providers.js';
 import { OAuthQuotaService } from '../kernel/oauth-quota.js';
 import { ProviderPluginManager } from '../kernel/provider-plugins.js';
@@ -169,6 +170,7 @@ export class HostServer {
   readonly modelOAuth: ModelOAuthManager;
   readonly oauthQuota: OAuthQuotaService;
   readonly providerPlugins: ProviderPluginManager;
+  readonly magpiePlugins: MagpiePluginHost;
   readonly boxManager: BoxManager;
   readonly connectors: ConnectorsManager;
   readonly cuaRelay: CuaRelay;
@@ -229,7 +231,21 @@ export class HostServer {
       fetchImpl: opts.fetchImpl,
       oauthManager: this.modelOAuth,
     });
-    this.oauthQuota = new OAuthQuotaService(this.db, this.modelOAuth, opts.fetchImpl);
+    this.magpiePlugins = new MagpiePluginHost(this.db, this.modelOAuth, {
+      dataDir: this.db.dataDir,
+      fetchImpl: opts.fetchImpl,
+      onAccountConnected: async ({ accountId, providerId }) => {
+        try {
+          await this.router.syncCatalog({ providerId, autoImportChatProfiles: true });
+          this.hotReloadConfig('models');
+        } catch {
+          // non-fatal
+        }
+        void this.oauthQuota.fetchAndRecordQuota(accountId, { force: true }).catch(() => {});
+      },
+    });
+    this.router.setMagpiePlugins(this.magpiePlugins);
+    this.oauthQuota = new OAuthQuotaService(this.db, this.modelOAuth, opts.fetchImpl, this.magpiePlugins);
     this.providerPlugins = new ProviderPluginManager(this.db, opts.fetchImpl);
     registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
       this.modelOAuth.resolveAccessTokenWithMeta(accountId),
@@ -247,6 +263,7 @@ export class HostServer {
       hostGuiEnabled: opts.hostBoxGuiEnabled,
       hostVncUrl: opts.hostBoxVncUrl,
       hostVersion: HOST_VERSION,
+      fetchImpl: opts.fetchImpl,
     });
     this.connectors = new ConnectorsManager(this.db, { fetchImpl: opts.fetchImpl });
     this.cuaRelay = new CuaRelay(this.db);
@@ -607,6 +624,7 @@ export class HostServer {
           modelOAuth: this.modelOAuth,
           oauthQuota: this.oauthQuota,
           providerPlugins: this.providerPlugins,
+          magpiePlugins: this.magpiePlugins,
           hotReloadConfig: (scope, changedAgentId) => this.hotReloadConfig(scope, changedAgentId),
           boxManager: this.boxManager,
           scheduler: this.scheduler,
@@ -616,6 +634,7 @@ export class HostServer {
           attachments: this.attachments,
           origin: publicOrigin,
           webDistDir: this.resolveWebDistDir(),
+          fetchImpl: this.fetchImpl,
         });
         if (!handled) throw notFound('unknown admin endpoint');
         return;

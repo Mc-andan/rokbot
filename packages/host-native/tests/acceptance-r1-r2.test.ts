@@ -214,6 +214,7 @@ describe('Acceptance R1 & R2: Host OAuth, Hot-Reload, Per-Bot Switching, and Adm
       'anthropic-claude',
       'google-gemini',
       'github-copilot',
+      'cursor',
       'qwen-portal',
       'custom-oauth',
     ]);

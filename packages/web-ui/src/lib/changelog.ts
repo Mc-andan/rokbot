@@ -18,6 +18,37 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.17',
+    date: '2026-12-24',
+    highlightsZh: [
+      '修复旧版 Host 语音通话记录显示与按需转写拉取；移动端通知提示音对齐桌面客户端（支持 5 种内置音效与自定义音频导入）。',
+      '新增基于 Gear-CDC 与 RBBUNDLE1 的 macOS 真增量更新（补丁缩小至 <1 MB，支持离线签名与公证校验并自动回退）。',
+      '桌面端自动更新重启成功后弹出更新成功提示 Toast。',
+    ],
+    highlightsEn: [
+      'Fixed Legacy Host voice call receipt display and on-demand transcript fetching; unified mobile notification sounds with desktop (5 built-in chimes plus custom audio import).',
+      'Added true macOS incremental updates powered by Gear-CDC and RBBUNDLE1 (<1 MB patches with strict codesign/notarization validation and automatic fallback).',
+      'Desktop app now shows a success toast after relaunching from an automatic update.',
+    ],
+    items: [
+      {
+        zh: '修复旧版 Host 语音通话记录显示与按需转写拉取；移动端通知提示音对齐桌面客户端（支持 5 种内置音效与自定义音频导入）。',
+        en: 'Fixed Legacy Host voice call receipt display and on-demand transcript fetching; unified mobile notification sounds with desktop (5 built-in chimes plus custom audio import).',
+        platforms: ['all'],
+      },
+      {
+        zh: '新增基于 Gear-CDC 与 RBBUNDLE1 的 macOS 真增量更新（补丁缩小至 <1 MB，支持离线签名与公证校验并自动回退）。',
+        en: 'Added true macOS incremental updates powered by Gear-CDC and RBBUNDLE1 (<1 MB patches with strict codesign/notarization validation and automatic fallback).',
+        platforms: ['mac'],
+      },
+      {
+        zh: '桌面端自动更新重启成功后弹出更新成功提示 Toast。',
+        en: 'Desktop app now shows a success toast after relaunching from an automatic update.',
+        platforms: ['desktop'],
+      },
+    ],
+  },
+  {
     version: '0.1.16',
     date: '2026-12-24',
     highlightsZh: [

@@ -1747,6 +1747,7 @@ private struct BoxScreensaver: View {
     let onRecover: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var statusMessage: String {
         if isRecovering {
@@ -1782,7 +1783,7 @@ private struct BoxScreensaver: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
                 let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in
                     let step: CGFloat = 34

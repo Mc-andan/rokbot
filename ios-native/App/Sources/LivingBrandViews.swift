@@ -29,13 +29,14 @@ struct RokBotLivingLogo: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let badgeSize = size * 0.80
         let cornerRadius = badgeSize * 0.28
 
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || scenePhase != .active)) { timeline in
             let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
             let period = max(0.35, state.cycleDuration)
             let phase = (t / period) * 2.0 * .pi
@@ -351,8 +352,10 @@ enum BotLivingState: Equatable, Hashable, Sendable {
     case thinking
     case searching
     case waiting
+    case listening
     case streaming
     case finished
+    case failed
 }
 
 private enum BotPokeStyle: Int, CaseIterable {
@@ -383,6 +386,7 @@ struct RokBotLivingAvatar: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var pokeStartedAt: Date? = nil
     @State private var activePokeStyle: BotPokeStyle = .spin
@@ -411,7 +415,7 @@ struct RokBotLivingAvatar: View {
         let base = resolvedBaseColor
         let paletteColors = PrecomputedAvatarColors(base: base)
         let isIdleStatic = (state == .idle && pokeStartedAt == nil)
-        let shouldAnimate = !reduceMotion && size >= 18 && !isIdleStatic
+        let shouldAnimate = !reduceMotion && scenePhase == .active && size >= 18 && !isIdleStatic
         let interval = 1.0 / 30.0
 
         Group {
@@ -456,11 +460,11 @@ struct RokBotLivingAvatar: View {
         }
         .frame(width: size, height: size)
         .overlay {
-            if style == .orb && size >= 18 {
+            if style == .orb && size >= 28 {
                 OrbFlowingParticlesOverlay(
                     size: size,
                     highlight: paletteColors.highlight,
-                    isActive: state != .idle && state != .finished,
+                    isActive: state != .idle && state != .finished && state != .failed,
                     reduceMotion: reduceMotion
                 )
             }
@@ -613,9 +617,20 @@ struct RokBotLivingAvatar: View {
             let gy: CGFloat = state == .streaming ? CGFloat(-1.0 * sc) : 0
 
             switch state {
-            case .idle, .streaming:
+            case .idle, .streaming, .listening:
                 drawUprightPill(ctx: &drawCtx, cx: faceCx - spread + gx, cy: faceCy + gy, w: eyeW, h: eyeH, scaleY: eyeScaleY, color: .white)
                 drawUprightPill(ctx: &drawCtx, cx: faceCx + spread + gx, cy: faceCy + gy, w: eyeW, h: eyeH, scaleY: eyeScaleY, color: .white)
+
+            case .failed:
+                let barW = max(3.6, 8.2 * eyeScale * sc)
+                let strokeW = max(1.8, 3.0 * eyeScale * sc)
+                for side in [-1.0, 1.0] {
+                    let ex = faceCx + CGFloat(side) * spread
+                    var bar = Path()
+                    bar.move(to: CGPoint(x: ex - barW / 2, y: faceCy))
+                    bar.addLine(to: CGPoint(x: ex + barW / 2, y: faceCy))
+                    drawCtx.stroke(bar, with: .color(.white.opacity(0.92)), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+                }
 
             case .thinking:
                 let dotR = max(1.8, 4.2 * eyeScale * sc)
@@ -722,9 +737,9 @@ struct RokBotLivingAvatar: View {
             let stateScale: CGFloat = state == .spawning ? CGFloat(0.94 + 0.06 * abs(sin(time * 3.0))) : 1.0
             let stateTiltDeg: Double = state == .streaming ? sin(time * 2.8) * 3.0 : 0.0
             let stateBobY: CGFloat = switch state {
-            case .idle: 0
+            case .idle, .failed: 0
             case .streaming: CGFloat(sin(time * 5.2) * 2.2 * sc)
-            case .thinking, .searching, .waiting: CGFloat(sin(time * 2.6) * 1.4 * sc)
+            case .thinking, .searching, .waiting, .listening: CGFloat(sin(time * 2.6) * 1.4 * sc)
             case .spawning: 0
             case .finished: CGFloat(-abs(sin(time * 3.0)) * 1.8 * sc)
             }
@@ -762,9 +777,9 @@ struct RokBotLivingAvatar: View {
         case .chassis:
             // #2 Mecha Chassis: organic silhouette + pulsing crown beacon + upright 0° symmetric 1:2.19 pill eyes
             let stateBobY: CGFloat = switch state {
-            case .idle: 0
+            case .idle, .failed: 0
             case .streaming: CGFloat(sin(time * 5.0) * 2.2 * sc)
-            case .thinking, .searching, .waiting: CGFloat(sin(time * 2.8) * 1.5 * sc)
+            case .thinking, .searching, .waiting, .listening: CGFloat(sin(time * 2.8) * 1.5 * sc)
             case .spawning: 0
             case .finished: CGFloat(-abs(sin(time * 3.0)) * 1.8 * sc)
             }
@@ -1171,19 +1186,13 @@ private struct OrbFlowingParticlesOverlay: View {
     let isActive: Bool
     let reduceMotion: Bool
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var orbiting = false
 
     private func particleDot(coreSize: CGFloat, haloSize: CGFloat, haloColor: Color, haloOpacity: Double, coreOpacity: Double) -> some View {
         ZStack {
             Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [haloColor.opacity(haloOpacity), haloColor.opacity(haloOpacity * 0.28), .clear],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: haloSize / 2
-                    )
-                )
+                .fill(haloColor.opacity(haloOpacity * 0.34))
                 .frame(width: haloSize, height: haloSize)
             Circle()
                 .fill(Color.white.opacity(coreOpacity))
@@ -1193,6 +1202,7 @@ private struct OrbFlowingParticlesOverlay: View {
 
     var body: some View {
         let r1 = size * 0.39
+        let canAnimate = !reduceMotion && scenePhase == .active
         ZStack {
             particleDot(
                 coreSize: max(2.2, size * 0.060),
@@ -1204,15 +1214,27 @@ private struct OrbFlowingParticlesOverlay: View {
             .offset(y: -r1)
             .rotationEffect(.degrees(orbiting ? 360 : 0))
             .animation(
-                reduceMotion ? nil : .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false),
+                canAnimate ? .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false) : nil,
                 value: orbiting
             )
         }
         .frame(width: size, height: size)
         .allowsHitTesting(false)
         .onAppear {
-            if !reduceMotion && !orbiting {
+            if canAnimate && !orbiting {
                 orbiting = true
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next == .active && !reduceMotion {
+                orbiting = false
+                DispatchQueue.main.async {
+                    if scenePhase == .active && !reduceMotion {
+                        orbiting = true
+                    }
+                }
+            } else {
+                orbiting = false
             }
         }
     }

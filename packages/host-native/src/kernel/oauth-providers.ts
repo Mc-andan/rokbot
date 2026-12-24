@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import type {
@@ -19,6 +20,11 @@ import {
   extractChatGptPlanFromToken,
   formatPlanTypeLabel,
 } from './model-catalog.js';
+import {
+  decodeJwtExpiryMs,
+  exchangeCursorApiKey,
+  fetchCursorAccountIdentity,
+} from './providers/cursor-adapter.js';
 import type { FetchLike } from './providers/types.js';
 
 export interface OAuthProviderTemplate extends OAuthProviderCatalogItem {
@@ -32,6 +38,7 @@ export interface OAuthProviderTemplate extends OAuthProviderCatalogItem {
   loopbackCallbackPath?: string;
   usesJsonTokenExchange?: boolean;
   usesPkceOnDeviceFlow?: boolean;
+  usesCursorPoll?: boolean;
   extraAuthParams?: Record<string, string>;
 }
 
@@ -117,6 +124,22 @@ export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
     supportsCustomEndpoints: true,
     supportsClientSecret: false,
     defaultScopes: ['read:user'],
+  },
+  {
+    oauthProviderId: 'cursor',
+    displayName: 'Cursor (OAuth)',
+    flowType: 'pkce',
+    apiFormat: 'openai',
+    defaultBaseUrl: 'https://api2.cursor.sh',
+    authUrl: 'https://cursor.com/loginDeepControl',
+    tokenUrl: 'https://api2.cursor.sh/auth/poll',
+    defaultClientId: 'cursor-cli',
+    usesCursorPoll: true,
+    suggestedModels: ['auto', 'claude-4.5-sonnet', 'gpt-5', 'gemini-2.5-pro'],
+    supportsManualPaste: true,
+    supportsCustomEndpoints: false,
+    supportsClientSecret: false,
+    defaultScopes: [],
   },
   {
     oauthProviderId: 'qwen-portal',
@@ -780,6 +803,59 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
     const expiresAtMs = now + SESSION_TTL_MS;
     const autoCreateProfiles = input.autoCreateProfiles !== false ? 1 : 0;
 
+    if (tpl.usesCursorPoll) {
+      const { codeVerifier, codeChallenge } = generatePkcePair();
+      const pollUuid = randomUUID();
+      const auth = new URL(authUrl);
+      auth.searchParams.set('challenge', codeChallenge);
+      auth.searchParams.set('uuid', pollUuid);
+      auth.searchParams.set('mode', 'login');
+      auth.searchParams.set('redirectTarget', 'cli');
+
+      this.db.db
+        .prepare(
+          `INSERT INTO model_oauth_sessions (
+            session_id, state, admin_user_id, oauth_provider_id, flow_type, provider_id, provider_name,
+            api_format, base_url, auth_url, token_url, exchange_url, client_id, client_secret_enc,
+            scopes_json, redirect_uri, code_verifier, device_code, interval_sec, auto_create_profiles, status, created_at_ms, expires_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, 'pkce', ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, 2, ?, 'pending', ?, ?, ?)`,
+        )
+        .run(
+          sessionId,
+          state,
+          input.adminUserId,
+          tpl.oauthProviderId,
+          providerId,
+          providerName,
+          apiFormat,
+          baseUrl,
+          authUrl,
+          tokenUrl,
+          clientId,
+          JSON.stringify(scopes),
+          'https://cursor.com/loginDeepControl',
+          codeVerifier,
+          pollUuid,
+          autoCreateProfiles,
+          now,
+          expiresAtMs,
+          now,
+        );
+
+      return {
+        ok: true,
+        sessionId,
+        flow: 'cursor-poll',
+        oauthProviderId: tpl.oauthProviderId,
+        providerId,
+        state,
+        authorizeUrl: auth.toString(),
+        supportsManualPaste: true,
+        intervalSec: 2,
+        expiresAtMs,
+      };
+    }
+
     if (flowType === 'pkce') {
       const { codeVerifier, codeChallenge } = generatePkcePair();
       const auth = new URL(authUrl);
@@ -1012,6 +1088,10 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       };
     }
 
+    if (String(row.oauth_provider_id) === 'cursor' && row.device_code) {
+      return await this.pollCursorSessionOnce(row);
+    }
+
     if (flow === 'device' && row.device_code) {
       const pollResult = await this.pollDeviceSessionOnce(row);
       return pollResult;
@@ -1028,6 +1108,97 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       ...(row.verification_uri_complete ? { verificationUriComplete: String(row.verification_uri_complete) } : {}),
       ...(row.interval_sec ? { intervalSec: Number(row.interval_sec) } : {}),
     };
+  }
+
+  private async pollCursorSessionOnce(row: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const sessionId = String(row.session_id);
+    const tokenUrl = String(row.token_url);
+    const pollUuid = String(row.device_code ?? '');
+    const codeVerifier = String(row.code_verifier ?? '');
+    const pollUrl = `${tokenUrl}?uuid=${encodeURIComponent(pollUuid)}&verifier=${encodeURIComponent(codeVerifier)}`;
+    const now = Date.now();
+
+    let resp: Response;
+    try {
+      resp = await this.fetchImpl(pollUrl, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'pending', intervalSec: 2 };
+    }
+
+    if (resp.status === 404) {
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'pending', intervalSec: 2 };
+    }
+    if (resp.status === 403) {
+      this.db.db
+        .prepare("UPDATE model_oauth_sessions SET status = 'failed', error = 'Cursor denied authorization (403)', updated_at_ms = ? WHERE session_id = ?")
+        .run(now, sessionId);
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'failed', error: 'Cursor denied authorization (403)' };
+    }
+    if (!resp.ok) {
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'pending', intervalSec: 2 };
+    }
+
+    const tokJsonRaw = (await resp.json().catch(() => null)) as {
+      accessToken?: unknown;
+      refreshToken?: unknown;
+    } | null;
+    const accessToken = typeof tokJsonRaw?.accessToken === 'string' ? tokJsonRaw.accessToken.trim() : '';
+    const refreshToken = typeof tokJsonRaw?.refreshToken === 'string' ? tokJsonRaw.refreshToken.trim() : '';
+    if (!accessToken) {
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'pending', intervalSec: 2 };
+    }
+
+    const claimed = this.claimPendingSession(sessionId, String(row.state));
+    if (!claimed) {
+      const latest = this.db.db
+        .prepare('SELECT * FROM model_oauth_sessions WHERE session_id = ?')
+        .get(sessionId) as Record<string, unknown> | undefined;
+      if (latest && latest.status === 'completed') {
+        return {
+          ok: true,
+          sessionId,
+          flow: 'cursor-poll',
+          status: 'completed',
+          providerId: latest.provider_id ? String(latest.provider_id) : undefined,
+          account: latest.account_id ? this.getAccountSummary(String(latest.account_id)) : null,
+        };
+      }
+      throw conflict('OAuth session already consumed');
+    }
+
+    try {
+      const identity = await fetchCursorAccountIdentity(accessToken, this.fetchImpl).catch(() => ({} as { email?: string; plan?: string }));
+      const expiresAtMs = decodeJwtExpiryMs(accessToken);
+      const completed = await this.finalizeAccountFromTokenPayload(
+        row,
+        {
+          access_token: accessToken,
+          ...(refreshToken ? { refresh_token: refreshToken } : {}),
+          ...(expiresAtMs ? { expires_in: Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)) } : {}),
+          ...(identity.plan ? { plan_type: identity.plan } : {}),
+        },
+        { accountLabel: identity.email || undefined },
+      );
+      return {
+        ok: true,
+        sessionId,
+        flow: 'cursor-poll',
+        status: 'completed',
+        newlyCompleted: true,
+        ...completed,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.db.db
+        .prepare(
+          "UPDATE model_oauth_sessions SET status = 'failed', error = ?, code_verifier = NULL, client_secret_enc = NULL, device_code = NULL, updated_at_ms = ? WHERE session_id = ?",
+        )
+        .run(msg.slice(0, 500), Date.now(), sessionId);
+      return { ok: true, sessionId, flow: 'cursor-poll', status: 'failed', error: msg };
+    }
   }
 
   private async pollDeviceSessionOnce(row: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -1271,7 +1442,27 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
 
     try {
       let tokJson: Record<string, unknown>;
-      if (directToken) {
+      let cursorEmailOverride: string | undefined;
+      if (String(row.oauth_provider_id) === 'cursor') {
+        const rawSecret = directToken || code;
+        let accessToken = rawSecret;
+        let expiresAtMs: number | null = decodeJwtExpiryMs(rawSecret);
+        if (rawSecret.startsWith('key_')) {
+          const exchanged = await exchangeCursorApiKey(rawSecret, this.fetchImpl);
+          accessToken = exchanged.accessToken;
+          expiresAtMs = exchanged.expiresAtMs;
+        }
+        const identity = await fetchCursorAccountIdentity(accessToken, this.fetchImpl).catch(
+          () => ({} as { email?: string; plan?: string }),
+        );
+        cursorEmailOverride = identity.email;
+        tokJson = {
+          access_token: accessToken,
+          token_type: 'Bearer',
+          ...(expiresAtMs ? { expires_in: Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)) } : {}),
+          ...(identity.plan ? { plan_type: identity.plan } : {}),
+        };
+      } else if (directToken) {
         tokJson = {
           access_token: directToken,
           token_type: 'Bearer',
@@ -1340,7 +1531,7 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       }
 
       const completed = await this.finalizeAccountFromTokenPayload(row, tokJson, {
-        accountLabel: input.accountLabel,
+        accountLabel: input.accountLabel || cursorEmailOverride,
         models: input.models,
       });
       return {
@@ -1440,7 +1631,7 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
     let expiresAtMs: number | null =
       typeof tokJson.expires_in === 'number' && Number.isFinite(tokJson.expires_in)
         ? Date.now() + tokJson.expires_in * 1000
-        : null;
+        : decodeJwtExpiryMs(accessToken);
 
     let exchangeTokenEnc: string | null = null;
     let effectiveBaseUrl = baseUrl;
@@ -1723,6 +1914,38 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
     }
 
     try {
+      // Magpie / OpenCode plugins manage token renewal inside their own loader/client.auth.set hooks.
+      if (oauthProviderId.startsWith('magpie:')) {
+        const curToken = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
+        if (!curToken) throw badRequest('Magpie plugin auth token is missing; please sign in again');
+        return curToken;
+      }
+
+      // Cursor session JWTs cannot be silently refreshed; validate expiry and refresh identity/plan metadata.
+      if (oauthProviderId === 'cursor') {
+        const curToken = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
+        if (!curToken) throw badRequest('Cursor 登录已过期，请点击 Cursor 重新授权');
+        const jwtExp = decodeJwtExpiryMs(curToken) ?? expiresAtMs;
+        if (jwtExp !== null && jwtExp <= Date.now()) {
+          throw badRequest('Cursor 登录已过期，请点击 Cursor 重新授权');
+        }
+        const identity = await fetchCursorAccountIdentity(curToken, this.fetchImpl).catch(
+          () => ({} as { email?: string; plan?: string }),
+        );
+        const now = Date.now();
+        this.db.db
+          .prepare(
+            `UPDATE model_oauth_accounts
+             SET plan_type = COALESCE(?, plan_type),
+                 account_label = COALESCE(?, account_label),
+                 expires_at_ms = COALESCE(?, expires_at_ms),
+                 status = 'connected', last_error = NULL, updated_at_ms = ?
+             WHERE id = ?`,
+          )
+          .run(identity.plan ?? null, identity.email ?? null, jwtExp ?? null, now, accountId);
+        return curToken;
+      }
+
       // Copilot runtime token exchange using long-lived GitHub OAuth token
       if (oauthProviderId === 'github-copilot' && tpl.exchangeUrl) {
         const githubToken = decryptBlobJson(this.db.dataDir, String(row.access_token_enc));
@@ -2204,6 +2427,151 @@ button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999
       });
     });
     tx();
+    const account = this.getAccountSummary(accountId)!;
+    return { account, providerId };
+  }
+
+  upsertExternalPluginAccount(input: {
+    oauthProviderId: string;
+    providerDisplayName: string;
+    providerBaseUrl: string;
+    apiFormat: 'openai' | 'openai-responses' | 'anthropic';
+    accessToken: string;
+    refreshToken?: string;
+    expiresAtMs?: number;
+    accountEmail?: string;
+    planType?: string;
+    defaultModels?: string[];
+  }): { account: OAuthAccountSummary; providerId: string } {
+    const oauthProviderId = input.oauthProviderId.trim();
+    if (!oauthProviderId) throw badRequest('oauthProviderId is required');
+    const accessToken = input.accessToken.trim() || 'magpie-plugin-session';
+    const safeSlug = oauthProviderId
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || 'plugin';
+    const providerId = `prov-${safeSlug}`;
+    const accountLabel = (input.accountEmail || '').trim() || `${input.providerDisplayName} Account`;
+    const planType = (input.planType || '').trim() || null;
+    const expiresAtMs =
+      typeof input.expiresAtMs === 'number' && Number.isFinite(input.expiresAtMs) && input.expiresAtMs > 0
+        ? input.expiresAtMs
+        : null;
+    const refreshToken = input.refreshToken && input.refreshToken.trim() ? input.refreshToken.trim() : null;
+    const baseUrl = input.providerBaseUrl.trim() || 'https://magpie-plugin.local/v1';
+
+    const existingSame = this.db.db
+      .prepare('SELECT id FROM model_oauth_accounts WHERE provider_id = ? AND LOWER(account_label) = LOWER(?) LIMIT 1')
+      .get(providerId, accountLabel) as { id: string } | undefined;
+    const accountId = existingSame ? existingSame.id : `moauth_${uuid().slice(0, 16)}`;
+    const now = Date.now();
+    const accessTokenEnc = encryptBlobJson(this.db.dataDir, accessToken);
+    const refreshTokenEnc = refreshToken ? encryptBlobJson(this.db.dataDir, refreshToken) : null;
+
+    const tx = this.db.db.transaction(() => {
+      this.db.db
+        .prepare('UPDATE model_oauth_accounts SET is_active = 0 WHERE provider_id = ? AND id != ?')
+        .run(providerId, accountId);
+
+      if (existingSame) {
+        this.db.db
+          .prepare(
+            `UPDATE model_oauth_accounts
+             SET oauth_provider_id = ?, account_label = ?, auth_mode = 'token', client_id = NULL,
+                 token_url = ?, scopes_json = '[]', access_token_enc = ?,
+                 refresh_token_enc = COALESCE(?, refresh_token_enc), expires_at_ms = ?,
+                 plan_type = COALESCE(?, plan_type),
+                 is_active = 1, status = 'connected', last_error = NULL, updated_at_ms = ?
+             WHERE id = ?`,
+          )
+          .run(
+            oauthProviderId,
+            accountLabel,
+            baseUrl,
+            accessTokenEnc,
+            refreshTokenEnc,
+            expiresAtMs,
+            planType,
+            now,
+            accountId,
+          );
+      } else {
+        this.db.db
+          .prepare(
+            `INSERT INTO model_oauth_accounts (
+              id, provider_id, oauth_provider_id, account_label, auth_mode, client_id, client_secret_enc,
+              token_url, scopes_json, access_token_enc, refresh_token_enc, exchange_token_enc,
+              expires_at_ms, plan_type, chatgpt_account_id, is_active, policy_json, status, last_error,
+              created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, 'token', NULL, NULL, ?, '[]', ?, ?, NULL, ?, ?, NULL, 1, '{}', 'connected', NULL, ?, ?)`,
+          )
+          .run(
+            accountId,
+            providerId,
+            oauthProviderId,
+            accountLabel,
+            baseUrl,
+            accessTokenEnc,
+            refreshTokenEnc,
+            expiresAtMs,
+            planType,
+            now,
+            now,
+          );
+      }
+
+      this.db.mutateModelConfig((cfg) => {
+        const nextProvider: ModelProvider = {
+          id: providerId,
+          name: input.providerDisplayName,
+          apiFormat: input.apiFormat,
+          baseUrl,
+          authType: 'oauth',
+          oauthProviderId,
+          oauthAccountId: accountId,
+          accountLabel,
+          oauthStatus: 'connected',
+          ...(planType ? { planType } : {}),
+          ...(expiresAtMs !== null ? { oauthExpiresAtMs: expiresAtMs } : {}),
+        };
+        const idx = cfg.providers.findIndex((p) => p.id === providerId);
+        if (idx >= 0) {
+          cfg.providers[idx] = { ...cfg.providers[idx]!, ...nextProvider };
+        } else {
+          cfg.providers.push(nextProvider);
+        }
+
+        // Seed default models only if provider has no profiles yet
+        const hasProfiles = cfg.profiles.some((p) => p.providerId === providerId);
+        if (!hasProfiles && Array.isArray(input.defaultModels) && input.defaultModels.length > 0) {
+          const usedIds = new Set(cfg.profiles.map((p) => p.id));
+          for (const modelId of input.defaultModels.slice(0, 6)) {
+            const trimmed = modelId.trim();
+            if (!trimmed) continue;
+            const mSlug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'model';
+            let candId = `prof-${safeSlug.slice(0, 12)}-${mSlug}`;
+            let n = 2;
+            while (usedIds.has(candId)) {
+              candId = `prof-${safeSlug.slice(0, 12)}-${mSlug}-${n++}`;
+            }
+            usedIds.add(candId);
+            cfg.profiles.push({
+              id: candId,
+              name: `${input.providerDisplayName} · ${trimmed}`,
+              providerId,
+              model: trimmed,
+              efforts: ['default', 'low', 'medium', 'high'],
+              contextWindowTokens: 128_000,
+              summaryThresholdTokens: 96_000,
+            });
+          }
+        }
+        return { config: cfg };
+      });
+    });
+    tx();
+
     const account = this.getAccountSummary(accountId)!;
     return { account, providerId };
   }

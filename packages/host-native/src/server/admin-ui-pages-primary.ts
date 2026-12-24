@@ -782,7 +782,14 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
         '<div><strong>' + esc(b.name || b.id) + '</strong><div style="font-size:11.5px;color:var(--text-muted)" class="mono">' + esc(b.id) + '</div></div>' +
         '</div></td>' +
         '<td>' + (b.isGroup ? '<span class="badge badge-info">' + esc(t('群聊', 'Group')) + '</span>' : '<span class="badge">Bot</span>') + '</td>' +
-        '<td style="min-width:210px"><select class="select" data-bot-route-select="' + esc(b.id) + '">' + profileSelectOptions(curProfileId) + '</select></td>' +
+        '<td style="min-width:240px">' + renderModelPickerTriggerHtml({
+          selectedProfileId: curProfileId,
+          allowInherit: true,
+          triggerDataAttr: 'data-bot-route-picker',
+          triggerDataVal: b.id,
+          dataAttr: 'data-bot-route-select',
+          dataVal: b.id
+        }) + '</td>' +
         '<td>' + lvlBadge + '</td>' +
         '<td><button type="button" class="btn btn-secondary btn-xs" data-select-bot="' + esc(b.id) + '">' + esc(t('权限', 'Policy')) + '</button></td>' +
         '</tr>'
@@ -917,34 +924,40 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       };
     }
 
-    var routeSelects = document.querySelectorAll('[data-bot-route-select]');
-    for (var rs = 0; rs < routeSelects.length; rs++) {
-      routeSelects[rs].onchange = async function () {
-        var botId = this.getAttribute('data-bot-route-select');
-        var nextProfileId = this.value;
-        if (!state.modelResp || !state.modelResp.config) {
-          toast(t('模型配置尚未加载', 'Model config not loaded yet'), 'danger');
-          return;
-        }
-        try {
-          var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
-          cfg.botRoutes = cfg.botRoutes || {};
-          if (nextProfileId) {
-            var prev = cfg.botRoutes[botId] || {};
-            cfg.botRoutes[botId] = {
-              profileId: nextProfileId,
-              effort: prev.effort || 'default',
-              fallbacks: Array.isArray(prev.fallbacks) ? prev.fallbacks : []
-            };
-          } else {
-            delete cfg.botRoutes[botId];
+    var routePickers = document.querySelectorAll('[data-bot-route-picker]');
+    for (var rs = 0; rs < routePickers.length; rs++) {
+      routePickers[rs].onclick = function () {
+        var btnEl = this;
+        var botId = btnEl.getAttribute('data-bot-route-picker');
+        openModelPickerPopover(btnEl, {
+          allowInherit: true,
+          onSelect: async function (nextProfileId) {
+            if (!state.modelResp || !state.modelResp.config) {
+              toast(t('模型配置尚未加载', 'Model config not loaded yet'), 'danger');
+              return;
+            }
+            try {
+              var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+              cfg.botRoutes = cfg.botRoutes || {};
+              if (nextProfileId) {
+                var prev = cfg.botRoutes[botId] || {};
+                cfg.botRoutes[botId] = {
+                  profileId: nextProfileId,
+                  effort: prev.effort || 'default',
+                  fallbacks: Array.isArray(prev.fallbacks) ? prev.fallbacks : []
+                };
+              } else {
+                delete cfg.botRoutes[botId];
+              }
+              state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(cfg) });
+              toast(t('Bot 模型路由已更新', 'Bot model route updated'), 'success');
+              render();
+            } catch (err) {
+              toast(err.message || t('更新路由失败', 'Failed to update route'), 'danger');
+              render();
+            }
           }
-          state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(cfg) });
-          toast(t('Bot 模型路由已更新', 'Bot model route updated'), 'success');
-        } catch (err) {
-          toast(err.message || t('更新路由失败', 'Failed to update route'), 'danger');
-          render();
-        }
+        });
       };
     }
 

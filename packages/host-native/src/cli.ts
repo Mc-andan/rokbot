@@ -52,7 +52,7 @@ function parseArgs(argv: string[]) {
       opts.autoInit = true;
     } else if (a === '--box-mode' && argv[i + 1]) {
       const m = argv[++i]!.trim().toLowerCase();
-      if (m === 'remote' || m === 'host' || m === 'none') opts.boxMode = m;
+      if (m === 'local' || m === 'remote' || m === 'host' || m === 'none') opts.boxMode = m;
     } else if (a === '--host-box-workspace' && argv[i + 1]) {
       opts.hostBoxWorkspaceDir = argv[++i]!;
     } else if (a === '--host-box-roots' && argv[i + 1]) {
@@ -305,6 +305,16 @@ async function main() {
     console.log(
       `[rokbot-host] Box Mode: host (deployment machine) workspace=${cfg.hostWorkspaceDir} fullFs=${cfg.hostFullFs} gui=${cfg.hostGuiEnabled} vnc=${cfg.hostVncUrl || 'disabled'}`,
     );
+  } else if (boxMode === 'local') {
+    const boxEndpoint = server.boxManager.getDefaultEndpoint();
+    if (boxEndpoint) {
+      const desktopVnc = server.boxManager.getRemoteVncOrigin('desktop') ?? boxEndpoint.vncBaseUrl ?? 'disabled';
+      console.log(
+        `[rokbot-host] Box Mode: local exec=${boxEndpoint.execBaseUrl} window=${boxEndpoint.windowBaseUrl} vnc=${desktopVnc}`,
+      );
+    } else {
+      console.log('[rokbot-host] Box Mode: local (unconfigured — set ROKBOT_BOX_EXEC_URL or switch to host/none)');
+    }
   } else {
     const boxEndpoint = server.boxManager.getDefaultEndpoint();
     if (boxEndpoint) {

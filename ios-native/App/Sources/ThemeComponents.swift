@@ -347,7 +347,7 @@ struct ChevronGlyph: View {
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         Image(systemName: "chevron.right")
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(p.textMuted)
             .frame(width: RokBotSize.chevronBox, height: RokBotSize.chevronBox)
     }
@@ -2269,12 +2269,37 @@ struct VoiceMemoTranscriptSheet: View {
     }
 }
 
-/// Option A borderless 26pt `VoiceMemoPellet`:
+@MainActor
+private enum VoiceMemoTranscriptCache {
+    private static var entries: [String: String] = [:]
+
+    static func get(_ key: String) -> String? {
+        entries[key]
+    }
+
+    static func set(_ key: String, value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if entries.count > 256 {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries[key] = trimmed
+    }
+}
+
+private enum InlineVoiceMemoTranscriptState: Equatable {
+    case idle
+    case loading
+    case ready(String)
+    case gone
+    case failed(String)
+}
+
+/// Option A borderless 26pt `VoiceMemoPellet` matching Android `AudioWaveformBubble`:
 /// - `38pt` ghost play button (`textPrimary`)
-/// - `textPrimary` dual-tone waveform bars (no scrubber dot), tap -> `VoiceMemoTranscriptSheet`, drag -> scrub
-/// - Vertical speed (`1×/1.5×/2×`) + countdown stack
-/// - `estimateSpokenDurationMs` fallback & `FailureNotice` inline retry
-/// - Supports both audio-attachment memos AND text-only `voiceMemo == true` assistant messages
+/// - Single `Canvas` dual-tone waveform (tap toggles inline transcript card, horizontal drag scrubs)
+/// - Vertical speed (`1×/1.5×/2×`) + countdown stack (monochrome)
+/// - Inline expandable 16pt `bgSurface2.opacity(0.72)` transcript card (4 states: loading / ready+karaoke+copy / gone / failed+retry)
 struct VoiceMemoPellet: View {
     let att: AttachmentRef?
     let agentId: String
@@ -2294,8 +2319,10 @@ struct VoiceMemoPellet: View {
     @State private var timeObserver: Any?
     @State private var isScrubbing = false
     @State private var scrubFraction: Double = 0
-    @State private var showTranscriptSheet = false
-    @State private var inlineKaraokeOpen = false
+    @State private var inlineTranscriptOpen = false
+    @State private var transcriptState: InlineVoiceMemoTranscriptState = .idle
+    @State private var transcriptReloadNonce: Int = 0
+    @State private var copiedTranscript = false
     @State private var cachedTranscript: String? = nil
     @State private var tempSynthURL: URL? = nil
     @State private var livePlayback = VoiceMemoLivePlaybackState()
@@ -2306,9 +2333,23 @@ struct VoiceMemoPellet: View {
         att?.id ?? att?.path ?? att?.dataUrl ?? fallbackInstanceId
     }
 
+    private var transcriptCacheKey: String {
+        "\(agentId):\(att?.path ?? att?.name ?? memoId)"
+    }
+
+    private var resolvedMimeType: String {
+        if let mime = att?.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines), !mime.isEmpty {
+            return mime
+        }
+        return "audio/mp4"
+    }
+
     private var resolvedPresetTranscript: String? {
         if let cached = cachedTranscript?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
             return cached
+        }
+        if let mem = VoiceMemoTranscriptCache.get(transcriptCacheKey) {
+            return mem
         }
         if let t = att?.transcript?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
             return t
@@ -2345,6 +2386,7 @@ struct VoiceMemoPellet: View {
         let displayProgress = isScrubbing ? scrubFraction : liveProgress
         let displayElapsed = isScrubbing && duration > 0 ? scrubFraction * duration : currentTime
         let remaining = max(0, duration - displayElapsed)
+        let speedActive = abs(speed - 1.0) > 0.05
 
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -2372,58 +2414,66 @@ struct VoiceMemoPellet: View {
                 .buttonStyle(RokBotTactileButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel(isPlaying ? L10n.t("暂停语音", "Pause audio") : L10n.t("播放语音", "Play audio"))
 
-                // 44 responsive bars inside 26pt waveform; tap opens transcript, horizontal drag scrubs even before playback starts
-                GeometryReader { geo in
-                    let barCount = 44
-                    let maxW = max(1, geo.size.width)
-                    let step = maxW / CGFloat(barCount)
-                    let barWidth = max(1.6, min(2.5, step * 0.56))
-                    let barSpacing = max(0.8, (maxW - barWidth * CGFloat(barCount)) / CGFloat(max(1, barCount - 1)))
+                // Single Canvas dual-tone waveform; tap toggles inline transcript, horizontal drag scrubs
+                Canvas { ctx, size in
+                    let barW: CGFloat = 2.0
+                    let gap: CGFloat = 2.0
+                    let step = barW + gap
+                    let barCount = max(12, min(72, Int((size.width + gap) / step)))
+                    let totalW = CGFloat(barCount) * barW + CGFloat(max(0, barCount - 1)) * gap
+                    let startX = max(0, (size.width - totalW) * 0.5)
+                    let maxBarH = size.height
+                    let minBarH: CGFloat = 3.0
+                    let activeColor = palette.textPrimary
+                    let idleColor = palette.textPrimary.opacity(0.35)
 
-                    HStack(alignment: .center, spacing: barSpacing) {
-                        ForEach(0..<barCount, id: \.self) { idx in
-                            let amp = waveformAmplitude(index: idx, total: barCount)
-                            let fraction = Double(idx + 1) / Double(barCount)
-                            let lit = fraction <= displayProgress + 0.001
-                            Capsule(style: .continuous)
-                                .fill(lit ? palette.textPrimary : palette.textMuted.opacity(0.32))
-                                .frame(width: barWidth, height: 4 + amp * (isScrubbing ? 21 : 18))
-                        }
-                    }
-                    .frame(width: geo.size.width, height: 26, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .overlay {
-                        HorizontalScrubOverlay(
-                            coordinator: nil,
-                            onScrubFraction: { frac in
-                                if !isScrubbing {
-                                    isScrubbing = true
-                                    RokBotHaptics.tick()
-                                }
-                                scrubFraction = frac
-                            },
-                            onScrubEnded: { frac in
-                                if isScrubbing {
-                                    isScrubbing = false
-                                    Task { await seek(fraction: frac) }
-                                } else {
-                                    RokBotHaptics.lightClick()
-                                    showTranscriptSheet = true
-                                }
-                            }
-                        )
+                    for idx in 0..<barCount {
+                        let amp = waveformAmplitude(index: idx, total: barCount)
+                        let h = max(minBarH, amp * maxBarH)
+                        let x = startX + CGFloat(idx) * step
+                        let y = (size.height - h) * 0.5
+                        let rect = CGRect(x: x, y: y, width: barW, height: h)
+                        let path = Path(roundedRect: rect, cornerRadius: barW * 0.5)
+                        let frac = Double(idx + 1) / Double(barCount)
+                        let lit = frac <= displayProgress + 0.001
+                        ctx.fill(path, with: .color(lit ? activeColor : idleColor))
                     }
                 }
-                .frame(minWidth: 132, maxWidth: .infinity)
-                .frame(height: 26)
-                .accessibilityHint(L10n.t("点按查看语音转文字，左右滑动定位进度", "Tap to view voice transcript, drag to scrub"))
+                .frame(minWidth: 120, maxWidth: .infinity)
+                .frame(height: isScrubbing ? 24 : 20)
+                .frame(height: 38)
+                .contentShape(Rectangle())
+                .overlay {
+                    HorizontalScrubOverlay(
+                        coordinator: nil,
+                        onScrubFraction: { frac in
+                            if !isScrubbing {
+                                isScrubbing = true
+                                RokBotHaptics.tick()
+                            }
+                            scrubFraction = frac
+                        },
+                        onScrubEnded: { frac in
+                            if isScrubbing {
+                                isScrubbing = false
+                                Task { await seek(fraction: frac) }
+                            } else {
+                                RokBotHaptics.tick()
+                                withAnimation(.easeInOut(duration: 0.20)) {
+                                    inlineTranscriptOpen.toggle()
+                                }
+                            }
+                        }
+                    )
+                }
+                .accessibilityHint(L10n.t("点按展开语音文字，左右滑动定位进度", "Tap to expand transcript, drag to scrub"))
 
-                // Vertical speed + countdown stack
-                VStack(alignment: .trailing, spacing: 1) {
+                // Vertical monochrome speed + countdown stack
+                VStack(alignment: .center, spacing: 1) {
                     Button {
                         RokBotHaptics.tick()
                         let next: Float = abs(speed - 1.0) < 0.05 ? 1.5 : (abs(speed - 1.5) < 0.05 ? 2.0 : 1.0)
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                        withAnimation(.easeInOut(duration: 0.16)) {
                             speed = next
                         }
                         if isPlaying, let player {
@@ -2433,38 +2483,19 @@ struct VoiceMemoPellet: View {
                         Text(speedLabel)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
-                            .foregroundStyle(abs(speed - 1.0) > 0.05 ? palette.blueAccent : palette.textPrimary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(palette.bgSurface2.opacity(0.85))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(minWidth: 38)
+                            .padding(.vertical, 3)
+                            .background(palette.textPrimary.opacity(speedActive ? 0.14 : 0.07))
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.t("播放倍速 \(speedLabel)", "Playback speed \(speedLabel)"))
 
                     Text(duration > 0 ? formatShortClock(remaining) : "--:--")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
                         .foregroundStyle(palette.textSecondary)
-                }
-
-                if let transcript = resolvedPresetTranscript, !transcript.isEmpty {
-                    Button {
-                        RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                            inlineKaraokeOpen.toggle()
-                        }
-                    } label: {
-                        Text("CC")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(inlineKaraokeOpen ? palette.blueAccent : palette.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(inlineKaraokeOpen ? palette.blueAccent.opacity(0.14) : palette.bgSurface2.opacity(0.85))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("切换内嵌字幕", "Toggle inline transcript"))
                 }
             }
             .padding(.leading, 9)
@@ -2473,14 +2504,12 @@ struct VoiceMemoPellet: View {
             .frame(maxWidth: 304)
             .background(palette.bgCard)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(palette.border, lineWidth: 0.75)
-            )
             .contentShape(Rectangle())
 
-            if inlineKaraokeOpen, let transcript = resolvedPresetTranscript, !transcript.isEmpty {
-                inlineKaraokeStrip(transcript: transcript, displayProgress: displayProgress)
+            if inlineTranscriptOpen {
+                inlineTranscriptCard(displayProgress: displayProgress)
+                    .frame(maxWidth: 304, alignment: .leading)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
 
             if isPlaying || coordinator.activeMemoId == memoId {
@@ -2493,14 +2522,14 @@ struct VoiceMemoPellet: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: coordinator.autoAdvanceEnabled ? "infinity.circle.fill" : "infinity.circle")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                             Text(L10n.t("自动连播下一条", "Auto-play next"))
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
                         }
-                        .foregroundStyle(coordinator.autoAdvanceEnabled ? palette.blueAccent : palette.textSecondary)
-                        .padding(.horizontal, 9)
+                        .foregroundStyle(coordinator.autoAdvanceEnabled ? palette.bgCard : palette.textSecondary)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(coordinator.autoAdvanceEnabled ? palette.blueAccent.opacity(0.12) : palette.bgSurface2)
+                        .background(coordinator.autoAdvanceEnabled ? palette.textPrimary : palette.bgSurface2)
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -2528,20 +2557,9 @@ struct VoiceMemoPellet: View {
                 .buttonStyle(.plain)
             }
         }
-        .sheet(isPresented: $showTranscriptSheet) {
-            VoiceMemoTranscriptSheet(
-                att: att,
-                agentId: agentId,
-                http: http,
-                initialTranscript: resolvedPresetTranscript,
-                durationSeconds: duration,
-                playback: livePlayback,
-                onTranscriptResolved: { text in
-                    cachedTranscript = text
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationCornerRadius(RokBotRadius.sheet)
+        .task(id: "\(inlineTranscriptOpen)|\(transcriptReloadNonce)") {
+            guard inlineTranscriptOpen else { return }
+            await loadInlineTranscriptIfNeeded()
         }
         .onAppear {
             coordinator.register(
@@ -2581,7 +2599,9 @@ struct VoiceMemoPellet: View {
             } else if duration <= 0, let txt = resolvedPresetTranscript, !txt.isEmpty {
                 duration = TranscriptEntry.estimateSpokenDurationMs(txt) / 1000.0
             }
-            await preloadDurationIfNeeded()
+            if duration <= 0 {
+                await preloadDurationIfNeeded()
+            }
         }
         .onDisappear {
             coordinator.unregister(id: memoId)
@@ -2590,40 +2610,181 @@ struct VoiceMemoPellet: View {
     }
 
     @ViewBuilder
-    private func inlineKaraokeStrip(transcript: String, displayProgress: Double) -> some View {
-        let segments = KaraokeTranscriptSegmenter.segment(transcript)
-        if !segments.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(segments) { seg in
-                        let spoken = displayProgress >= seg.startRatio && (isPlaying || displayProgress > 0.0)
-                        let midpoint = (seg.startRatio + seg.endRatio) * 0.5
-                        Button {
-                            RokBotHaptics.tick()
-                            Task { await seek(fraction: midpoint) }
-                        } label: {
-                            Text(seg.text)
-                                .font(.system(size: 12.5, weight: spoken ? .semibold : .regular))
-                                .foregroundStyle(spoken ? palette.textPrimary : palette.textSecondary)
-                                .padding(.horizontal, 3)
-                                .padding(.vertical, 2)
-                                .background(spoken ? palette.blueAccent.opacity(0.12) : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    private func inlineTranscriptCard(displayProgress: Double) -> some View {
+        Group {
+            switch transcriptState {
+            case .idle, .loading:
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.68)
+                        .tint(palette.textMuted)
+                    Text(L10n.t("正在转文字…", "Transcribing…"))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textMuted)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+
+            case .ready(let text):
+                HStack(alignment: .top, spacing: 4) {
+                    Text(karaokeAttributedTranscript(text: text, displayProgress: displayProgress))
+                        .font(.system(size: 13.5))
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        UIPasteboard.general.string = text
+                        RokBotHaptics.confirm()
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            copiedTranscript = true
                         }
-                        .buttonStyle(.plain)
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedTranscript = false
+                        }
+                    } label: {
+                        Image(systemName: copiedTranscript ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(copiedTranscript ? palette.textPrimary : palette.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("复制文字", "Copy transcript"))
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 8)
+
+            case .gone:
+                Text(L10n.t("语音文件已不可用", "Audio file unavailable"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+
+            case .failed(let message):
+                HStack(spacing: 6) {
+                    Text(message)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        RokBotHaptics.tick()
+                        transcriptReloadNonce += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("重试转文字", "Retry transcription"))
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 7)
+            }
+        }
+        .background(palette.bgSurface2.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func karaokeAttributedTranscript(text: String, displayProgress: Double) -> AttributedString {
+        guard isPlaying || isScrubbing || displayProgress > 0.001 else {
+            var plain = AttributedString(text)
+            plain.foregroundColor = palette.textPrimary
+            return plain
+        }
+        let segments = KaraokeTranscriptSegmenter.segment(text)
+        guard !segments.isEmpty else {
+            var plain = AttributedString(text)
+            plain.foregroundColor = palette.textPrimary
+            return plain
+        }
+        var out = AttributedString()
+        for (idx, seg) in segments.enumerated() {
+            if idx > 0 { out.append(AttributedString(" ")) }
+            var piece = AttributedString(seg.text)
+            let spoken = displayProgress >= seg.startRatio
+            piece.foregroundColor = spoken ? palette.textPrimary : palette.textSecondary
+            piece.font = .system(size: 13.5, weight: spoken ? .medium : .regular)
+            out.append(piece)
+        }
+        return out
+    }
+
+    private func loadInlineTranscriptIfNeeded() async {
+        if let preset = resolvedPresetTranscript {
+            transcriptState = .ready(preset)
+            return
+        }
+        if case .ready = transcriptState, transcriptReloadNonce == 0 {
+            return
+        }
+        guard let att else {
+            transcriptState = .gone
+            return
+        }
+        transcriptState = .loading
+        do {
+            let audioData: Data
+            if let dataUrl = att.dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !dataUrl.isEmpty,
+               let comma = dataUrl.firstIndex(of: ","),
+               let decoded = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])) {
+                audioData = decoded
+            } else {
+                guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
+                    transcriptState = .gone
+                    return
+                }
+                var req = URLRequest(url: spec.url)
+                spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let httpResp = response as? HTTPURLResponse {
+                    if httpResp.statusCode == 404 || httpResp.statusCode == 410 {
+                        transcriptState = .gone
+                        return
+                    }
+                    if !(200..<300).contains(httpResp.statusCode) {
+                        transcriptState = .failed(RokBotError.defaultMessage(for: httpResp.statusCode))
+                        return
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                guard !data.isEmpty else {
+                    transcriptState = .gone
+                    return
+                }
+                audioData = data
             }
-            .frame(maxWidth: 304)
-            .background(palette.bgCard.opacity(0.92))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(palette.border, lineWidth: 0.6)
+
+            let rawText = try await http.transcribeAudio(
+                wavBase64: audioData.base64EncodedString(),
+                mimeType: resolvedMimeType
             )
-            .transition(.opacity)
+            let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty {
+                transcriptState = .failed(L10n.t("未识别到语音内容", "No speech recognized"))
+            } else {
+                cachedTranscript = clean
+                VoiceMemoTranscriptCache.set(transcriptCacheKey, value: clean)
+                transcriptState = .ready(clean)
+            }
+        } catch let err as RokBotError {
+            if err.statusCode == 404 || err.statusCode == 410 {
+                transcriptState = .gone
+            } else {
+                transcriptState = .failed(err.localizedDescription)
+            }
+        } catch {
+            transcriptState = .failed(error.localizedDescription)
         }
     }
 
@@ -3420,6 +3581,16 @@ struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
         uiViewController.ensurePopGestureEnabled()
     }
 
+    static func dismantleUIViewController(_ uiViewController: PopEnablerController, coordinator: Coordinator) {
+        if let nav = coordinator.navigationController,
+           let pop = nav.interactivePopGestureRecognizer,
+           pop.delegate === coordinator {
+            pop.delegate = nil
+            pop.isEnabled = nav.viewControllers.count > 1
+        }
+        coordinator.navigationController = nil
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var isEnabled: Bool
         weak var navigationController: UINavigationController?
@@ -4195,18 +4366,155 @@ struct ScrollSafeRowGestureOverlay: UIViewRepresentable {
     }
 }
 
-// MARK: - Android-Aligned Frosted Glass Surface Helper
+// MARK: - Android-Aligned Flat Glass Surface & Zero-Lag Scroll Row Helpers
+
+struct RokBotFlatRowPressStyle: ButtonStyle {
+    let palette: RokBotPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay(
+                configuration.isPressed
+                    ? palette.bgSurface2.opacity(0.55)
+                    : Color.clear
+            )
+    }
+}
+
+/// UIKit horizontal-only swipe overlay that NEVER starts on vertical drags,
+/// letting UIScrollView scroll at full 120Hz with zero SwiftUI @State mutations.
+struct HomeRowHorizontalSwipeOverlay: UIViewRepresentable {
+    var isEnabled: Bool
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.isEnabled = isEnabled
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class AnchorView: UIView {
+        weak var coordinator: Coordinator?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                coordinator?.detach()
+            } else {
+                attachIfNeeded()
+            }
+        }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            if superview == nil {
+                coordinator?.detach()
+            } else {
+                attachIfNeeded()
+            }
+        }
+
+        func attachIfNeeded() {
+            guard window != nil, let host = superview else { return }
+            coordinator?.attach(to: host)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: HomeRowHorizontalSwipeOverlay
+        var isEnabled: Bool = true
+        private weak var attachedHost: UIView?
+        private var panGesture: UIPanGestureRecognizer?
+
+        init(parent: HomeRowHorizontalSwipeOverlay) {
+            self.parent = parent
+        }
+
+        func attach(to host: UIView) {
+            if attachedHost === host { return }
+            detach()
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = self
+            host.addGestureRecognizer(pan)
+            attachedHost = host
+            panGesture = pan
+        }
+
+        func detach() {
+            if let old = attachedHost, let pan = panGesture {
+                old.removeGestureRecognizer(pan)
+            }
+            attachedHost = nil
+            panGesture = nil
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            let dx = abs(v.x)
+            let dy = abs(v.y)
+            return dx > dy * 1.15 && dx > 40
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if otherGestureRecognizer.view is UIScrollView {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            return false
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let view = pan.view else { return }
+            let tx = pan.translation(in: view).x
+            switch pan.state {
+            case .began, .changed:
+                parent.onChanged(tx)
+            case .ended, .cancelled, .failed:
+                let vx = pan.velocity(in: view).x
+                parent.onEnded(tx, vx)
+            default:
+                break
+            }
+        }
+    }
+}
 
 extension View {
     func rokBotGlassPill<S: InsettableShape>(in shape: S, palette p: RokBotPalette, scheme: ColorScheme) -> some View {
         self
-            .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(p.bgCard.opacity(scheme == .dark ? 0.42 : 0.62))
-                }
-            }
-            .overlay(shape.stroke(p.glassStroke, lineWidth: 0.85))
+            .background(
+                shape.fill(
+                    scheme == .dark
+                        ? Color(rokHex: "#1F1F1F").opacity(0.94)
+                        : Color.white.opacity(0.95)
+                )
+            )
+            .overlay(shape.stroke(p.border.opacity(scheme == .dark ? 0.85 : 0.90), lineWidth: 1))
             .shadow(color: p.shadowAmbient, radius: 6, y: 2)
     }
 }

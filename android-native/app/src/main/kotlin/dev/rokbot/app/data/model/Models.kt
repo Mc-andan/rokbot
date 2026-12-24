@@ -351,6 +351,12 @@ data class TranscriptEntry(
     val feedback: String? = null,
     // voice call receipt record (kind == "voice-call" or send-message voice-call-receipt)
     val call: VoiceCallRecord? = null,
+    val conversation: JsonObject? = null,
+    val callId: String? = null,
+    val startedAtMs: Long? = null,
+    val endedAtMs: Long? = null,
+    val ending: String? = null,
+    val turns: kotlinx.serialization.json.JsonElement? = null,
     // voice memo flag
     @SerialName("voice_memo") val voiceMemo: Boolean = false,
     @SerialName("voiceMemo") val voiceMemoCamel: Boolean = false,
@@ -1131,12 +1137,14 @@ data class VoiceCallTurn(
 @Serializable
 data class VoiceCallRecord(
     val callId: String = "",
+    val id: String = "",
     val durationMs: Long = 0L,
     val startedAtMs: Long = 0L,
     val endedAtMs: Long = 0L,
     val ending: String? = null,
     val description: String? = null,
     val summary: String? = null,
+    val turnCount: Int? = null,
     val turns: List<VoiceCallTurn> = emptyList()
 )
 
@@ -1493,8 +1501,8 @@ data class ConnectorAccountResponse(
 @Serializable
 data class NotificationSettingsResponse(
     val frequency: String = "every-reply",
-    val sound: String = "ping-1-open-blip",
-    val playSound: Boolean = true
+    val sound: String? = null,
+    val playSound: Boolean? = null
 )
 
 @Serializable

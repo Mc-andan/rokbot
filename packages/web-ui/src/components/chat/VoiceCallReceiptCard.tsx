@@ -28,8 +28,74 @@ export interface NormalizedVoiceReceipt {
   endedAtMs: number;
   durationMs: number;
   turns: VoiceReceiptTurn[];
+  turnCount?: number;
   summary?: string;
   status?: string;
+  ending?: string;
+}
+
+interface CachedVoiceCallDetail {
+  turns: VoiceReceiptTurn[];
+  startedAtMs?: number;
+  endedAtMs?: number;
+  durationMs?: number;
+  summary?: string;
+  ending?: string;
+}
+
+const voiceCallDetailCache = new Map<string, CachedVoiceCallDetail>();
+
+export function clearVoiceCallCacheForTesting(): void {
+  voiceCallDetailCache.clear();
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function pickNumber(...vals: unknown[]): number | undefined {
+  for (const v of vals) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+  }
+  return undefined;
+}
+
+function pickString(...vals: unknown[]): string | undefined {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.length > 0) return v;
+  }
+  return undefined;
+}
+
+export function normalizeVoiceTurns(rawTurns: unknown[]): VoiceReceiptTurn[] {
+  const mapped: VoiceReceiptTurn[] = rawTurns
+    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+    .map((t): VoiceReceiptTurn => ({
+      id: typeof t.id === 'string' ? t.id : undefined,
+      speaker: t.speaker === 'user' || t.role === 'user' ? 'user' : 'assistant',
+      text: String(t.text ?? t.content ?? ''),
+      timestampMs:
+        typeof t.timestampMs === 'number'
+          ? t.timestampMs
+          : typeof t.atMs === 'number'
+            ? t.atMs
+            : undefined,
+      hasCachedAudio: typeof t.hasCachedAudio === 'boolean' ? t.hasCachedAudio : undefined,
+    }))
+    .filter((t) => t.text.trim().length > 0);
+
+  // Deduplicate consecutive identical turns
+  const turns: VoiceReceiptTurn[] = [];
+  for (const t of mapped) {
+    const prev = turns[turns.length - 1];
+    if (prev && prev.speaker === t.speaker && prev.text.trim() === t.text.trim()) {
+      continue;
+    }
+    turns.push(t);
+  }
+  return turns;
 }
 
 export function isVoiceCallReceiptEntry(entry: TolerantTranscriptEntry): boolean {
@@ -44,84 +110,62 @@ export function isVoiceCallReceiptEntry(entry: TolerantTranscriptEntry): boolean
 
 export function normalizeVoiceCallReceipt(entry: TolerantTranscriptEntry): NormalizedVoiceReceipt {
   const raw = entry as Record<string, unknown>;
-  const nested =
-    raw.message && typeof raw.message === 'object'
-      ? (raw.message as Record<string, unknown>)
-      : null;
+  const nested = asRecord(raw.message);
   const src = nested?.type === 'voice-call-receipt' ? nested : raw;
+  const callObj = asRecord(src.call) ?? asRecord(raw.call);
+  const conversationObj = asRecord(src.conversation) ?? asRecord(raw.conversation);
+
+  const entryIdFallback =
+    typeof entry.id === 'string' && entry.id.startsWith('voice-call-')
+      ? entry.id.slice('voice-call-'.length)
+      : entry.id;
 
   const callId =
-    (typeof src.callId === 'string' && src.callId) ||
-    (typeof raw.callId === 'string' && raw.callId) ||
-    entry.id ||
-    'voice-call';
+    pickString(callObj?.callId, src.callId, raw.callId, entryIdFallback) || 'voice-call';
 
+  const rawEndedAtMs =
+    pickNumber(callObj?.endedAtMs, src.endedAtMs, raw.endedAtMs) ??
+    (typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs)
+      ? entry.timestampMs
+      : undefined);
+  const rawStartedAtMs = pickNumber(callObj?.startedAtMs, src.startedAtMs, raw.startedAtMs);
+  const rawDurationMs =
+    pickNumber(callObj?.durationMs, src.durationMs, raw.durationMs) ??
+    (() => {
+      const sec = pickNumber(callObj?.durationSec, src.durationSec, raw.durationSec);
+      return sec !== undefined ? sec * 1000 : undefined;
+    })();
+
+  const endedAtMs = rawEndedAtMs ?? rawStartedAtMs ?? Date.now();
+  const durationMs =
+    rawDurationMs !== undefined
+      ? Math.max(0, rawDurationMs)
+      : rawStartedAtMs !== undefined && endedAtMs > rawStartedAtMs
+        ? endedAtMs - rawStartedAtMs
+        : 0;
   const startedAtMs =
-    typeof src.startedAtMs === 'number'
-      ? src.startedAtMs
-      : typeof raw.startedAtMs === 'number'
-        ? raw.startedAtMs
-        : (entry.timestampMs ?? Date.now());
-  const endedAtMs =
-    typeof src.endedAtMs === 'number'
-      ? src.endedAtMs
-      : typeof raw.endedAtMs === 'number'
-        ? raw.endedAtMs
-        : startedAtMs;
+    rawStartedAtMs !== undefined
+      ? rawStartedAtMs
+      : durationMs > 0
+        ? Math.max(0, endedAtMs - durationMs)
+        : endedAtMs;
 
-  let durationMs = 0;
-  if (typeof src.durationMs === 'number' && Number.isFinite(src.durationMs)) {
-    durationMs = Math.max(0, src.durationMs);
-  } else if (typeof src.durationSec === 'number' && Number.isFinite(src.durationSec)) {
-    durationMs = Math.max(0, src.durationSec * 1000);
-  } else if (typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs)) {
-    durationMs = Math.max(0, raw.durationMs);
-  } else if (typeof raw.durationSec === 'number' && Number.isFinite(raw.durationSec)) {
-    durationMs = Math.max(0, raw.durationSec * 1000);
-  } else if (endedAtMs > startedAtMs) {
-    durationMs = endedAtMs - startedAtMs;
-  }
+  const rawTurns = Array.isArray(callObj?.turns) && callObj.turns.length > 0
+    ? callObj.turns
+    : Array.isArray(src.turns) && src.turns.length > 0
+      ? src.turns
+      : Array.isArray(raw.turns) && raw.turns.length > 0
+        ? raw.turns
+        : Array.isArray(conversationObj?.turns)
+          ? conversationObj.turns
+          : [];
 
-  const rawTurns = Array.isArray(src.turns)
-    ? src.turns
-    : Array.isArray(raw.turns)
-      ? raw.turns
-      : [];
+  const turns = normalizeVoiceTurns(rawTurns);
 
-  const rawTurnsFiltered: VoiceReceiptTurn[] = rawTurns
-    .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
-    .map((t): VoiceReceiptTurn => ({
-      id: typeof t.id === 'string' ? t.id : undefined,
-      speaker: t.speaker === 'user' || t.role === 'user' ? 'user' : 'assistant',
-      text: String(t.text ?? t.content ?? ''),
-      timestampMs: typeof t.timestampMs === 'number' ? t.timestampMs : undefined,
-      hasCachedAudio: typeof t.hasCachedAudio === 'boolean' ? t.hasCachedAudio : undefined,
-    }))
-    .filter((t) => t.text.trim().length > 0);
-
-  // Deduplicate consecutive identical turns
-  const turns: VoiceReceiptTurn[] = [];
-  for (const t of rawTurnsFiltered) {
-    const prev = turns[turns.length - 1];
-    if (prev && prev.speaker === t.speaker && prev.text.trim() === t.text.trim()) {
-      continue;
-    }
-    turns.push(t);
-  }
-
-  const summary =
-    typeof src.summary === 'string'
-      ? src.summary
-      : typeof raw.summary === 'string'
-        ? raw.summary
-        : undefined;
-
-  const status =
-    typeof src.status === 'string'
-      ? src.status
-      : typeof raw.status === 'string'
-        ? raw.status
-        : undefined;
+  const turnCount = pickNumber(callObj?.turnCount, src.turnCount, raw.turnCount);
+  const summary = pickString(callObj?.summary, callObj?.description, src.summary, raw.summary);
+  const ending = pickString(callObj?.ending, src.ending, raw.ending);
+  const status = pickString(callObj?.status, src.status, raw.status) ?? ending;
 
   return {
     id: entry.id ?? callId,
@@ -130,8 +174,10 @@ export function normalizeVoiceCallReceipt(entry: TolerantTranscriptEntry): Norma
     endedAtMs,
     durationMs,
     turns,
+    turnCount,
     summary,
     status,
+    ending,
   };
 }
 
@@ -179,6 +225,13 @@ export const VoiceCallReceiptCard: React.FC<{
   const pushToast = useUiStore((s) => s.pushToast);
 
   const receipt = normalizeVoiceCallReceipt(entry);
+  const cacheKey = `${agentId}:${receipt.callId}`;
+  const [loadedDetail, setLoadedDetail] = useState<CachedVoiceCallDetail | null>(
+    () => voiceCallDetailCache.get(cacheKey) ?? null,
+  );
+  const [loadingTurns, setLoadingTurns] = useState(false);
+  const [fetchedOnce, setFetchedOnce] = useState(() => voiceCallDetailCache.has(cacheKey));
+  const mountedRef = useRef(true);
   const [expanded, setExpanded] = useState(false);
   const [animOpen, setAnimOpen] = useState(false);
   const [bodyMounted, setBodyMounted] = useState(false);
@@ -193,7 +246,9 @@ export const VoiceCallReceiptCard: React.FC<{
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       fullCallSeqRef.current = { active: false, idx: -1 };
       if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
       for (const t of Object.values(errorTimersRef.current)) {
@@ -202,10 +257,57 @@ export const VoiceCallReceiptCard: React.FC<{
     };
   }, []);
 
+  const effectiveTurns =
+    loadedDetail && loadedDetail.turns.length > receipt.turns.length
+      ? loadedDetail.turns
+      : receipt.turns;
+  const effectiveDurationMs =
+    receipt.durationMs > 0 ? receipt.durationMs : (loadedDetail?.durationMs ?? 0);
+  const effectiveSummary = receipt.summary ?? loadedDetail?.summary;
+
+  const needsLazyFetch =
+    Boolean(receipt.callId) &&
+    (receipt.turnCount === undefined || receipt.turnCount > 0) &&
+    (effectiveTurns.length === 0 ||
+      (typeof receipt.turnCount === 'number' && effectiveTurns.length < receipt.turnCount));
+
+  const fetchFullCallIfNeeded = async () => {
+    if (!needsLazyFetch || loadingTurns || fetchedOnce) return;
+    const cached = voiceCallDetailCache.get(cacheKey);
+    if (cached) {
+      setLoadedDetail(cached);
+      setFetchedOnce(true);
+      return;
+    }
+    setLoadingTurns(true);
+    try {
+      const detail = await api.getVoiceCall(agentId, receipt.callId);
+      if (detail && Array.isArray(detail.turns)) {
+        const parsed: CachedVoiceCallDetail = {
+          turns: normalizeVoiceTurns(detail.turns),
+          startedAtMs: typeof detail.startedAtMs === 'number' ? detail.startedAtMs : undefined,
+          endedAtMs: typeof detail.endedAtMs === 'number' ? detail.endedAtMs : undefined,
+          durationMs: typeof detail.durationMs === 'number' ? detail.durationMs : undefined,
+          summary: typeof detail.summary === 'string' ? detail.summary : undefined,
+          ending: typeof detail.ending === 'string' ? detail.ending : undefined,
+        };
+        voiceCallDetailCache.set(cacheKey, parsed);
+        if (mountedRef.current) setLoadedDetail(parsed);
+      }
+    } catch {
+      // Leave empty state visible when host does not expose or fails getVoiceCall
+    } finally {
+      if (mountedRef.current) {
+        setLoadingTurns(false);
+        setFetchedOnce(true);
+      }
+    }
+  };
+
   const botVoicePref = (agent as { voice?: VoicePreference } | undefined)?.voice;
 
   const playTurnAt = (idx: number, sequential: boolean) => {
-    const turn = receipt.turns[idx];
+    const turn = effectiveTurns[idx];
     if (!turn) {
       fullCallSeqRef.current = { active: false, idx: -1 };
       return;
@@ -247,7 +349,7 @@ export const VoiceCallReceiptCard: React.FC<{
             delete errorTimersRef.current[turnKey];
           }, 3000);
           if (fullCallSeqRef.current.active && fullCallSeqRef.current.idx === idx) {
-            if (idx + 1 < receipt.turns.length) {
+            if (idx + 1 < effectiveTurns.length) {
               setTimeout(() => {
                 if (fullCallSeqRef.current.active && fullCallSeqRef.current.idx === idx) {
                   playTurnAt(idx + 1, true);
@@ -268,9 +370,9 @@ export const VoiceCallReceiptCard: React.FC<{
             fullCallSeqRef.current.active &&
             fullCallSeqRef.current.idx === idx
           ) {
-            if (idx + 1 < receipt.turns.length && getActiveVoiceReplayKey() === null) {
+            if (idx + 1 < effectiveTurns.length && getActiveVoiceReplayKey() === null) {
               playTurnAt(idx + 1, true);
-            } else if (idx + 1 >= receipt.turns.length) {
+            } else if (idx + 1 >= effectiveTurns.length) {
               fullCallSeqRef.current = { active: false, idx: -1 };
             }
           }
@@ -291,6 +393,7 @@ export const VoiceCallReceiptCard: React.FC<{
     }
     setBodyMounted(true);
     setExpanded(true);
+    void fetchFullCallIfNeeded();
     requestAnimationFrame(() => {
       requestAnimationFrame(() => setAnimOpen(true));
     });
@@ -340,11 +443,11 @@ export const VoiceCallReceiptCard: React.FC<{
     }
     const raf = requestAnimationFrame(() => updateFadeEdges());
     return () => cancelAnimationFrame(raf);
-  }, [bodyMounted, animOpen, receipt.turns.length]);
+  }, [bodyMounted, animOpen, effectiveTurns.length]);
 
-  const durationText = formatDurationMMSS(receipt.durationMs);
+  const durationText = formatDurationMMSS(effectiveDurationMs);
   const pillLabel =
-    receipt.durationMs > 0
+    effectiveDurationMs > 0
       ? bi('语音通话', 'Voice call', lang)
       : bi('语音通话未接通', 'Voice call failed', lang);
   const cardOpen = expanded || animOpen || bodyMounted;
@@ -386,7 +489,7 @@ export const VoiceCallReceiptCard: React.FC<{
             >
               <AudioLines className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
               <span>{pillLabel}</span>
-              {receipt.durationMs > 0 && (
+              {effectiveDurationMs > 0 && (
                 <span className="text-[var(--rok-text-muted)] tabular-nums">
                   {' · '}
                   {durationText}
@@ -394,7 +497,7 @@ export const VoiceCallReceiptCard: React.FC<{
               )}
             </button>
 
-            {expanded && receipt.durationMs > 0 && (
+            {expanded && effectiveDurationMs > 0 && (
               <div className="inline-flex items-center gap-1 ml-0.5 transition-opacity duration-200">
                 <button
                   type="button"
@@ -452,14 +555,22 @@ export const VoiceCallReceiptCard: React.FC<{
                   data-testid={expanded ? `voice-call-turns-${receipt.id}` : undefined}
                   className="max-h-[300px] overflow-y-auto px-4 pt-3 pb-5 space-y-2.5"
                 >
-                  {receipt.summary && receipt.turns.length === 0 && (
+                  {effectiveSummary && effectiveTurns.length === 0 && !loadingTurns && (
                     <div className="py-3 text-center text-[13px] text-[var(--rok-text-secondary)]">
-                      {renderHighlightedText(receipt.summary, highlightQuery)}
+                      {renderHighlightedText(effectiveSummary, highlightQuery)}
                     </div>
                   )}
 
-                  {receipt.turns.length > 0 ? (
-                    receipt.turns.map((turn, idx) => {
+                  {loadingTurns && effectiveTurns.length === 0 ? (
+                    <div
+                      data-testid={`voice-call-loading-${receipt.id}`}
+                      className="py-6 flex items-center justify-center gap-2 text-[13px] text-[var(--rok-text-muted)]"
+                    >
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{bi('正在加载通话记录…', 'Loading transcript…', lang)}</span>
+                    </div>
+                  ) : effectiveTurns.length > 0 ? (
+                    effectiveTurns.map((turn, idx) => {
                       const turnKey = `${receipt.callId}:${turn.id ?? idx}`;
                       const cur = turnStates[turnKey] ?? { state: 'idle' as VoiceReplayState };
                       const isLoading = cur.state === 'loading';
@@ -533,7 +644,7 @@ export const VoiceCallReceiptCard: React.FC<{
                         </div>
                       );
                     })
-                  ) : !receipt.summary ? (
+                  ) : !effectiveSummary ? (
                     <div className="py-6 text-center text-[13px] text-[var(--rok-text-muted)]">
                       {bi('暂无通话转写记录', 'No call transcript turns', lang)}
                     </div>

@@ -3781,7 +3781,7 @@ fun ChatScreen(
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .padding(top = 12.dp)
+                                                            .padding(top = 18.dp)
                                                     ) {
                                                         ApprovalStackCard(
                                                             items = row.items,
@@ -3857,7 +3857,7 @@ fun ChatScreen(
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .padding(top = if (row.isSameRunAsPrev) 8.dp else 12.dp)
+                                                            .padding(top = if (row.isSameRunAsPrev) 12.dp else 20.dp)
                                                             .then(entranceModifier)
                                                     ) {
                                                         TranscriptEntryRowWrapper(

@@ -514,7 +514,7 @@ fun MessageBubbleView(
                                 )
                             }
                             if (hasTextBubble || nonImageAttachments.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
 
@@ -539,7 +539,7 @@ fun MessageBubbleView(
                                 )
                             }
                             if (hasTextBubble) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
 
@@ -606,7 +606,7 @@ fun MessageBubbleView(
                                     }
                                 } else {
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                         horizontalAlignment = Alignment.Start
                                     ) {
                                         segments.forEachIndexed { segIdx, seg ->
@@ -667,7 +667,7 @@ fun MessageBubbleView(
                         // AfterBubbleImages OUTSIDE below bubble (6.dp gap)
                         if (imageAttachments.isNotEmpty()) {
                             if (hasTextBubble || nonImageAttachments.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                             Box(
                                 modifier = (if (!hasTextBubble) bubbleModifier else Modifier)

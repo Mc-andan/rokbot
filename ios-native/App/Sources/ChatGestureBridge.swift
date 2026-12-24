@@ -125,6 +125,7 @@ struct ChatRowAnchorView: UIViewRepresentable {
 struct ChatTranscriptGestureBridge: UIViewRepresentable {
     let coordinator: ChatGestureCoordinator
     let onScrollDragChanged: (Bool, CGFloat) -> Void
+    var onScrollPositionChanged: ((Bool, Bool, Bool) -> Void)? = nil
     let onSwipeReplyChanged: (String, CGFloat) -> Void
     let onSwipeReplyEnded: (String, Bool) -> Void
     let onTimestampPeekChanged: (CGFloat) -> Void
@@ -136,6 +137,7 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
         BridgeCoordinator(
             gestureCoordinator: coordinator,
             onScrollDragChanged: onScrollDragChanged,
+            onScrollPositionChanged: onScrollPositionChanged,
             onSwipeReplyChanged: onSwipeReplyChanged,
             onSwipeReplyEnded: onSwipeReplyEnded,
             onTimestampPeekChanged: onTimestampPeekChanged,
@@ -156,6 +158,7 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
     func updateUIView(_ uiView: HostView, context: Context) {
         context.coordinator.gestureCoordinator = coordinator
         context.coordinator.onScrollDragChanged = onScrollDragChanged
+        context.coordinator.onScrollPositionChanged = onScrollPositionChanged
         context.coordinator.onSwipeReplyChanged = onSwipeReplyChanged
         context.coordinator.onSwipeReplyEnded = onSwipeReplyEnded
         context.coordinator.onTimestampPeekChanged = onTimestampPeekChanged
@@ -175,16 +178,25 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            attachIfNeeded()
+            if window == nil {
+                bridge?.detach()
+            } else {
+                attachIfNeeded()
+            }
         }
 
         override func didMoveToSuperview() {
             super.didMoveToSuperview()
-            attachIfNeeded()
+            if superview == nil {
+                bridge?.detach()
+            } else {
+                attachIfNeeded()
+            }
         }
 
         func attachIfNeeded() {
             guard window != nil else { return }
+            if bridge?.isAttached == true { return }
             var cursor = superview
             while let node = cursor {
                 if let sv = node as? UIScrollView {
@@ -193,6 +205,23 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
                 }
                 cursor = node.superview
             }
+            // Fallback: inspect sibling subviews if mounted outside ScrollView
+            if let parent = superview {
+                for sibling in parent.subviews {
+                    if let sv = Self.findScrollView(in: sibling) {
+                        bridge?.attach(to: sv)
+                        return
+                    }
+                }
+            }
+        }
+
+        private static func findScrollView(in view: UIView) -> UIScrollView? {
+            if let sv = view as? UIScrollView { return sv }
+            for child in view.subviews {
+                if let found = findScrollView(in: child) { return found }
+            }
+            return nil
         }
     }
 
@@ -200,6 +229,7 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
     final class BridgeCoordinator: NSObject, UIGestureRecognizerDelegate {
         weak var gestureCoordinator: ChatGestureCoordinator?
         var onScrollDragChanged: (Bool, CGFloat) -> Void
+        var onScrollPositionChanged: ((Bool, Bool, Bool) -> Void)?
         var onSwipeReplyChanged: (String, CGFloat) -> Void
         var onSwipeReplyEnded: (String, Bool) -> Void
         var onTimestampPeekChanged: (CGFloat) -> Void
@@ -211,6 +241,16 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
         private var replyPan: UIPanGestureRecognizer?
         private var peekPan: UIPanGestureRecognizer?
         private var longPress: UILongPressGestureRecognizer?
+        private var kvoTokens: [NSKeyValueObservation] = []
+        private var lastScrolledPast: Bool?
+        private var lastNearBottom: Bool?
+        private var lastDraggedAway: Bool?
+        private var metricsDispatchPending = false
+        private var isScrollDragging = false
+
+        var isAttached: Bool {
+            attachedScrollView != nil
+        }
 
         private var activeReplyEntryId: String?
         private var replyHapticFired = false
@@ -218,6 +258,7 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
         init(
             gestureCoordinator: ChatGestureCoordinator,
             onScrollDragChanged: @escaping (Bool, CGFloat) -> Void,
+            onScrollPositionChanged: ((Bool, Bool, Bool) -> Void)? = nil,
             onSwipeReplyChanged: @escaping (String, CGFloat) -> Void,
             onSwipeReplyEnded: @escaping (String, Bool) -> Void,
             onTimestampPeekChanged: @escaping (CGFloat) -> Void,
@@ -227,6 +268,7 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
         ) {
             self.gestureCoordinator = gestureCoordinator
             self.onScrollDragChanged = onScrollDragChanged
+            self.onScrollPositionChanged = onScrollPositionChanged
             self.onSwipeReplyChanged = onSwipeReplyChanged
             self.onSwipeReplyEnded = onSwipeReplyEnded
             self.onTimestampPeekChanged = onTimestampPeekChanged
@@ -263,9 +305,53 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
             lp.delegate = self
             scrollView.addGestureRecognizer(lp)
             longPress = lp
+
+            kvoTokens = [
+                scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                    self?.scheduleEmitScrollMetrics(for: sv)
+                },
+                scrollView.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
+                    self?.scheduleEmitScrollMetrics(for: sv)
+                },
+                scrollView.observe(\.bounds, options: [.new]) { [weak self] sv, _ in
+                    self?.scheduleEmitScrollMetrics(for: sv)
+                }
+            ]
+            scheduleEmitScrollMetrics(for: scrollView)
+        }
+
+        private func scheduleEmitScrollMetrics(for sv: UIScrollView) {
+            guard !metricsDispatchPending else { return }
+            metricsDispatchPending = true
+            DispatchQueue.main.async { [weak self, weak sv] in
+                guard let self else { return }
+                self.metricsDispatchPending = false
+                guard let sv, self.attachedScrollView === sv else { return }
+                self.emitScrollMetrics(for: sv)
+            }
+        }
+
+        private func emitScrollMetrics(for sv: UIScrollView) {
+            guard let cb = onScrollPositionChanged else { return }
+            let distanceFromBottom = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height - sv.contentOffset.y)
+            let isScrolledPast = sv.contentSize.height > sv.bounds.height + 60 && distanceFromBottom > 220
+            let isNearBottom = distanceFromBottom <= 36
+            let draggedAway = (sv.isDragging || sv.isTracking) && distanceFromBottom > 48
+            if isScrolledPast == lastScrolledPast && isNearBottom == lastNearBottom && draggedAway == lastDraggedAway {
+                return
+            }
+            lastScrolledPast = isScrolledPast
+            lastNearBottom = isNearBottom
+            lastDraggedAway = draggedAway
+            cb(isScrolledPast, isNearBottom, draggedAway)
         }
 
         func detach() {
+            kvoTokens.forEach { $0.invalidate() }
+            kvoTokens.removeAll()
+            lastScrolledPast = nil
+            lastNearBottom = nil
+            lastDraggedAway = nil
             if let sv = attachedScrollView {
                 sv.panGestureRecognizer.removeTarget(self, action: #selector(handleScrollPan(_:)))
                 if let rPan = replyPan { sv.removeGestureRecognizer(rPan) }
@@ -281,11 +367,24 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
         @objc private func handleScrollPan(_ pan: UIPanGestureRecognizer) {
             guard let sv = attachedScrollView else { return }
             switch pan.state {
-            case .began, .changed:
+            case .began:
+                if !isScrollDragging {
+                    isScrollDragging = true
+                    let dy = pan.translation(in: sv).y
+                    onScrollDragChanged(true, dy)
+                }
+            case .changed:
+                // Only notify SwiftUI when user has dragged noticeably upward while pinned.
                 let dy = pan.translation(in: sv).y
-                onScrollDragChanged(true, dy)
+                let dist = max(0, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height - sv.contentOffset.y)
+                if dy > 12 && dist > 36 {
+                    onScrollDragChanged(true, dy)
+                }
             case .ended, .cancelled, .failed:
-                onScrollDragChanged(false, 0)
+                if isScrollDragging {
+                    isScrollDragging = false
+                    onScrollDragChanged(false, 0)
+                }
             default:
                 break
             }
@@ -377,24 +476,35 @@ struct ChatTranscriptGestureBridge: UIViewRepresentable {
             if gc.isOverlayActive || gc.isMultiSelectMode || gc.isMediaDragActive || gc.isTableDragActive {
                 return false
             }
-            let localPt = gestureRecognizer.location(in: sv)
-            let hitView = sv.hitTest(localPt, with: nil)
-            if ChatGestureCoordinator.isInsideHorizontalMediaOrTable(from: hitView, stopAt: sv) {
-                return false
-            }
-            let globalPt = sv.convert(localPt, to: nil)
 
+            // Fast-path axis/state rejection BEFORE expensive UIKit hitTest traversal.
             if gestureRecognizer === replyPan, let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let v = pan.velocity(in: sv)
-                guard localPt.x > 20, v.x > 0, abs(v.x) > abs(v.y) * 1.35 else { return false }
+                guard v.x > 0, abs(v.x) > abs(v.y) * 1.35 else { return false }
+                let localPt = gestureRecognizer.location(in: sv)
+                guard localPt.x > 20 else { return false }
+                let hitView = sv.hitTest(localPt, with: nil)
+                if ChatGestureCoordinator.isInsideHorizontalMediaOrTable(from: hitView, stopAt: sv) {
+                    return false
+                }
+                let globalPt = sv.convert(localPt, to: nil)
                 return gc.hitRow(at: globalPt)?.deletable == true
             }
             if gestureRecognizer === peekPan, let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let v = pan.velocity(in: sv)
-                return v.x < 0 && abs(v.x) > abs(v.y) * 1.5
+                guard v.x < 0 && abs(v.x) > abs(v.y) * 1.5 else { return false }
+                let localPt = gestureRecognizer.location(in: sv)
+                let hitView = sv.hitTest(localPt, with: nil)
+                return !ChatGestureCoordinator.isInsideHorizontalMediaOrTable(from: hitView, stopAt: sv)
             }
             if gestureRecognizer === longPress {
                 guard !sv.isDragging, !sv.isDecelerating else { return false }
+                let localPt = gestureRecognizer.location(in: sv)
+                let hitView = sv.hitTest(localPt, with: nil)
+                if ChatGestureCoordinator.isInsideHorizontalMediaOrTable(from: hitView, stopAt: sv) {
+                    return false
+                }
+                let globalPt = sv.convert(localPt, to: nil)
                 return gc.hitRow(at: globalPt)?.isMessageLike == true
             }
             return true

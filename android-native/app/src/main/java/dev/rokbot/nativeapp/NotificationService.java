@@ -5,8 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import androidx.core.content.FileProvider;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -27,6 +29,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.Closeable;
+import java.io.File;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,7 +42,19 @@ public class NotificationService extends Service {
     public static final String CHANNEL_VOICE_CALL = "voice_call";
     private static final String PREF_PLAY_SOUND = "play_notification_sound";
     private static final String PREF_SOUND_KEY = "notification_sound_key";
+    public static final String PREF_CUSTOM_SOUND_PATH = "custom_notification_sound_path";
+    public static final String PREF_CUSTOM_SOUND_NAME = "custom_notification_sound_name";
+    public static final String PREF_CUSTOM_SOUND_REV = "custom_notification_sound_rev";
+    public static final String SOUND_KEY_CUSTOM = "custom";
     private static final String DEFAULT_SOUND_KEY = "ping_1_open_blip";
+    private static final String CHANNEL_VERSION = "v2";
+    private static final String[] BUILTIN_SOUND_KEYS = {
+        "ping_1_open_blip",
+        "ping_2_tick",
+        "ping_3_double_tick",
+        "ping_4_chime_a",
+        "ping_5_chime_b"
+    };
     public static final int ID_CONNECTION = 9001;
     private static final int ID_EXPIRED = 9002;
     private static final String ACTION_ENSURE = "dev.rokbot.nativeapp.ENSURE_NOTIFICATIONS";
@@ -98,8 +114,31 @@ public class NotificationService extends Service {
             case "ping_5_chime_b":
             case "5_chime_b":
                 return "ping_5_chime_b";
+            case "custom":
+                return SOUND_KEY_CUSTOM;
             default:
                 return DEFAULT_SOUND_KEY;
+        }
+    }
+
+    public static File getCustomSoundFile(Context context) {
+        if (context == null) return null;
+        try {
+            String rawPath = Storage.getStringPref(context, PREF_CUSTOM_SOUND_PATH, "");
+            if (rawPath == null || rawPath.isEmpty()) return null;
+            File dir = new File(context.getFilesDir(), "notification_sounds");
+            File file = new File(rawPath);
+            if (!file.exists() || !file.isFile() || !file.canRead() || file.length() <= 0L) {
+                return null;
+            }
+            String dirCanon = dir.getCanonicalPath();
+            String fileCanon = file.getCanonicalPath();
+            if (!fileCanon.startsWith(dirCanon + File.separator)) {
+                return null;
+            }
+            return file;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -112,21 +151,87 @@ public class NotificationService extends Service {
         }
     }
 
+    private static String sanitizeChannelRev(String raw) {
+        if (raw == null || raw.isEmpty()) return "1";
+        String cleaned = raw.replaceAll("[^a-zA-Z0-9_]", "");
+        return cleaned.isEmpty() ? "1" : cleaned;
+    }
+
     public static String activeChannelId(Context context, boolean attention) {
         String base = attention ? CHANNEL_ATTENTION : CHANNEL_MESSAGES;
         if (!isNotificationSoundEnabled(context)) {
-            return base + "_silent";
+            return base + "_" + CHANNEL_VERSION + "_silent";
         }
         String key = normalizeSoundKey(Storage.getStringPref(context, PREF_SOUND_KEY, DEFAULT_SOUND_KEY));
-        return base + "_" + key;
+        if (SOUND_KEY_CUSTOM.equals(key)) {
+            if (getCustomSoundFile(context) != null) {
+                String rev = sanitizeChannelRev(Storage.getStringPref(context, PREF_CUSTOM_SOUND_REV, "1"));
+                return base + "_" + CHANNEL_VERSION + "_custom_" + rev;
+            }
+            key = DEFAULT_SOUND_KEY;
+        }
+        return base + "_" + CHANNEL_VERSION + "_" + key;
+    }
+
+    private static Uri resolveBuiltinSoundUri(Context context, String soundKey) {
+        String resName = normalizeSoundKey(soundKey);
+        if (SOUND_KEY_CUSTOM.equals(resName)) resName = DEFAULT_SOUND_KEY;
+        int resId = context.getResources().getIdentifier(resName, "raw", context.getPackageName());
+        if (resId == 0) return null;
+        return Uri.parse(ContentResolver.SCHEME_ANDROID_RESOURCE + "://" + context.getPackageName() + "/" + resId);
     }
 
     private static Uri resolveSoundUri(Context context, String soundKey) {
         if (context == null) return null;
-        String resName = normalizeSoundKey(soundKey);
-        int resId = context.getResources().getIdentifier(resName, "raw", context.getPackageName());
-        if (resId == 0) return null;
-        return Uri.parse("android.resource://" + context.getPackageName() + "/raw/" + resName);
+        String norm = normalizeSoundKey(soundKey);
+        if (SOUND_KEY_CUSTOM.equals(norm)) {
+            File customFile = getCustomSoundFile(context);
+            if (customFile != null) {
+                try {
+                    String authority = context.getPackageName() + ".fileprovider";
+                    Uri uri = FileProvider.getUriForFile(context, authority, customFile);
+                    try {
+                        context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Throwable ignored) {}
+                    return uri;
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to expose custom notification sound, falling back to default", t);
+                }
+            }
+            return resolveBuiltinSoundUri(context, DEFAULT_SOUND_KEY);
+        }
+        return resolveBuiltinSoundUri(context, norm);
+    }
+
+    private static void deleteLegacyChannels(NotificationManager nm, String activeMsgId, String activeAttId) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || nm == null) return;
+        String[] legacyStatic = {
+            CHANNEL_MESSAGES,
+            CHANNEL_ATTENTION,
+            CHANNEL_MESSAGES + "_silent",
+            CHANNEL_ATTENTION + "_silent"
+        };
+        for (String id : legacyStatic) {
+            try { nm.deleteNotificationChannel(id); } catch (Throwable ignored) {}
+        }
+        for (String key : BUILTIN_SOUND_KEYS) {
+            try { nm.deleteNotificationChannel(CHANNEL_MESSAGES + "_" + key); } catch (Throwable ignored) {}
+            try { nm.deleteNotificationChannel(CHANNEL_ATTENTION + "_" + key); } catch (Throwable ignored) {}
+        }
+        try {
+            List<NotificationChannel> existing = nm.getNotificationChannels();
+            String msgCustomPrefix = CHANNEL_MESSAGES + "_" + CHANNEL_VERSION + "_custom_";
+            String attCustomPrefix = CHANNEL_ATTENTION + "_" + CHANNEL_VERSION + "_custom_";
+            for (NotificationChannel ch : existing) {
+                if (ch == null) continue;
+                String id = ch.getId();
+                if (id == null) continue;
+                if ((id.startsWith(msgCustomPrefix) && !id.equals(activeMsgId))
+                        || (id.startsWith(attCustomPrefix) && !id.equals(activeAttId))) {
+                    try { nm.deleteNotificationChannel(id); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void createChannels(Context context) {
@@ -143,6 +248,9 @@ public class NotificationService extends Service {
                     .build();
 
             String msgChannelId = activeChannelId(context, false);
+            String attChannelId = activeChannelId(context, true);
+            deleteLegacyChannels(nm, msgChannelId, attChannelId);
+
             NotificationChannel msgChannel = new NotificationChannel(
                 msgChannelId,
                 Localize.t(context, "RokBot 消息", "RokBot Messages"),
@@ -154,7 +262,6 @@ public class NotificationService extends Service {
                 msgChannel.setSound(null, null);
             }
 
-            String attChannelId = activeChannelId(context, true);
             NotificationChannel attentionChannel = new NotificationChannel(
                 attChannelId,
                 Localize.t(context, "RokBot 需要确认", "RokBot Attention"),

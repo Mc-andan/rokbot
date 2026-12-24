@@ -21,6 +21,25 @@ export interface PushPayload {
   notificationId?: string;
   type?: string;
   priority?: 'normal' | 'high';
+  sound?: string;
+  playSound?: boolean;
+}
+
+const DEFAULT_PUSH_SOUND_SLUG = 'ping-1-open-blip';
+const VALID_PUSH_SOUND_SLUGS = new Set([
+  'ping-1-open-blip',
+  'ping-2-tick',
+  'ping-3-double-tick',
+  'ping-4-chime-a',
+  'ping-5-chime-b',
+  'none',
+]);
+
+function normalizePushSoundSlug(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return DEFAULT_PUSH_SOUND_SLUG;
+  const slug = raw.trim().toLowerCase().replace(/_/g, '-');
+  if (VALID_PUSH_SOUND_SLUGS.has(slug)) return slug;
+  return DEFAULT_PUSH_SOUND_SLUG;
 }
 
 export interface PushDispatchResult {
@@ -127,6 +146,11 @@ export class PushDispatcher {
       try {
         const jwt = buildApnsJwt(keyId, teamId, privateKey);
         const host = pushConfig.sandbox ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
+        const soundSlug = normalizePushSoundSlug(msg.sound);
+        const muted = msg.playSound === false || soundSlug === 'none';
+        const aps = muted
+          ? { alert: { title: msg.title, body: msg.body } }
+          : { alert: { title: msg.title, body: msg.body }, sound: `${soundSlug}.wav` };
         const resp = await this.fetchImpl(`${host}/3/device/${encodeURIComponent(deviceToken)}`, {
           method: 'POST',
           headers: {
@@ -134,7 +158,7 @@ export class PushDispatcher {
             'apns-topic': topic,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ aps: { alert: { title: msg.title, body: msg.body }, sound: 'default' } }),
+          body: JSON.stringify({ aps }),
         });
         return { provider, delivered: resp.ok, configured: true, statusCode: resp.status };
       } catch (err) {
@@ -150,6 +174,10 @@ export class PushDispatcher {
         return { provider, delivered: false, configured: false, error: 'FCM v1 credentials not configured' };
       }
       try {
+        const soundSlug = normalizePushSoundSlug(msg.sound);
+        const muted = msg.playSound === false || soundSlug === 'none';
+        const soundUnderscored = soundSlug.replace(/-/g, '_');
+        const channelId = muted ? 'messages_v2_silent' : `messages_v2_${soundUnderscored}`;
         const resp = await this.fetchImpl(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`, {
           method: 'POST',
           headers: {
@@ -160,6 +188,12 @@ export class PushDispatcher {
             message: {
               token: deviceToken,
               notification: { title: msg.title, body: msg.body },
+              android: {
+                notification: {
+                  channel_id: channelId,
+                  ...(muted ? {} : { sound: soundUnderscored }),
+                },
+              },
               data: msg.deepLink ? { deepLink: msg.deepLink } : undefined,
             },
           }),
@@ -209,8 +243,20 @@ export class PushDispatcher {
       return prov !== 'none' && prov !== 'sse';
     });
     if (devices.length === 0) return [];
+    let resolvedMsg = msg;
+    if (msg.sound === undefined || msg.playSound === undefined) {
+      const stored =
+        typeof this.db.getJsonScope === 'function'
+          ? this.db.getJsonScope<Record<string, unknown>>(`notif_settings:${userId}`, {})
+          : {};
+      resolvedMsg = {
+        ...msg,
+        sound: msg.sound ?? (typeof stored.sound === 'string' ? stored.sound : undefined),
+        playSound: msg.playSound ?? (typeof stored.playSound === 'boolean' ? stored.playSound : undefined),
+      };
+    }
     const settled = await Promise.allSettled(
-      devices.map((dev) => this.dispatchToDeviceConfig(dev.pushConfig as Record<string, unknown>, msg)),
+      devices.map((dev) => this.dispatchToDeviceConfig(dev.pushConfig as Record<string, unknown>, resolvedMsg)),
     );
     return settled.map((res, idx) =>
       res.status === 'fulfilled'

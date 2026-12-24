@@ -1,5 +1,5 @@
 import { t, html } from './i18n.js';
-import { $, node, copyText, confirmAction, iconButton } from './ui.js';
+import { $, node, copyText, confirmAction, iconButton, openConnectQrDialog } from './ui.js';
 import { icon } from './icons.js';
 
 const states = { ready: ['已就绪', 'success'], connecting: ['正在连接', 'warn'], reconnecting: ['正在重新连接', 'warn'], disabled: ['未启用', ''] };
@@ -8,7 +8,7 @@ export function createNetworkEditor({ api, toast, act, copy }) {
   $('[data-panel=network]').innerHTML = html(`<header class="page-header"><h1>远程访问</h1></header>
     <section class="section"><div class="section-head"><h2 class="section-title">Host 地址</h2></div><div class="card">
       <div class="row"><span class="row-copy"><span class="row-title">连接地址</span><span class="row-hint">同一网络内的客户端使用此地址</span></span>
-        <span class="row-control auto"><code id="network-public-url" class="row-value" data-private></code><button id="network-copy-address" class="icon-btn" type="button" aria-label="复制服务地址">${icon('copy')}</button></span></div>
+        <span class="row-control auto"><code id="network-public-url" class="row-value" data-private></code><button id="network-address-qr" class="icon-btn" type="button" aria-label="扫码连接">${icon('qr')}</button><button id="network-copy-address" class="icon-btn" type="button" aria-label="复制服务地址">${icon('copy')}</button></span></div>
     </div></section>
     <form id="network-form" class="section"><div class="section-head"><h2 class="section-title">Tailcat</h2></div><div class="card">
       <label class="row"><span class="row-copy"><span class="row-title">启用 Tailcat</span><span class="row-hint">跨网络时通过加密中继连接 Host</span></span><input name="enabled" type="checkbox" role="switch" aria-label="Tailcat" /></label>
@@ -40,6 +40,7 @@ export function createNetworkEditor({ api, toast, act, copy }) {
     toast(t('已保存'));
   }
   form.onsubmit = event => { event.preventDefault(); act(event.submitter, () => save()); };
+  $('#network-address-qr').onclick = () => act($('#network-address-qr'), () => openConnectQrDialog({ api, copy, toast }));
   $('#network-copy-address').onclick = () => copy(publicUrl);
   $('#network-copy').onclick = () => act($('#network-copy'), async () => {
     const { link } = await api('/admin/api/network/link', { method: 'POST' }); await copyText(link); toast(t('已复制'));

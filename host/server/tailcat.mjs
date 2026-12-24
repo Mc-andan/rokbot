@@ -116,6 +116,26 @@ export class TailcatNetwork {
   }
 }
 
+export function buildConnectQrPayload({ url, username = '', tailcat = '' } = {}) {
+  const cleanUrl = String(url ?? '').trim().replace(/\/+$/, '');
+  const cleanUser = String(username ?? '').trim();
+  const cleanTailcat = String(tailcat ?? '').trim();
+  const params = new URLSearchParams();
+  if (cleanUrl) params.set('url', cleanUrl);
+  if (cleanUser) params.set('username', cleanUser);
+  if (cleanTailcat) params.set('tailcat', cleanTailcat);
+  return {
+    uri: `rokbot://connect?${params.toString()}`,
+    url: cleanUrl,
+    username: cleanUser,
+    tailcat: cleanTailcat,
+  };
+}
+
+export async function renderConnectQrSvg(uri) {
+  return QRCode.toString(String(uri), { type: 'svg', margin: 2, errorCorrectionLevel: 'M' });
+}
+
 export async function tailcatAdmin(request, response, path, network) {
   if (!path.startsWith('/admin/api/network')) return false;
   let result;

@@ -27,7 +27,7 @@ import { HarnessSettings } from './harness-settings.mjs';
 import { AutoCompactionSettings } from './auto-compaction-settings.mjs';
 import { Skills } from './skills.mjs';
 import { ExecutionNode, TenantBoxManager } from './execution-node.mjs';
-import { TailcatNetwork, tailcatAdmin } from './tailcat.mjs';
+import { TailcatNetwork, buildConnectQrPayload, renderConnectQrSvg, tailcatAdmin } from './tailcat.mjs';
 import { Plugins } from './plugins.mjs';
 import { Webhooks } from './webhooks.mjs';
 import {
@@ -1811,6 +1811,22 @@ export async function createSelfHostServer(options = {}) {
     if (path === '/admin/api/migrate' || path.startsWith('/admin/api/migrate/')) {
       requireAdmin(actor);
       if (await migrateAdmin(request, response, path, migration, { url, baseUrl: canonical ?? origin })) return;
+    }
+    if (method === 'POST' && path === '/admin/api/connect/qr') {
+      const connectUrl = String(canonical || origin || '').replace(/\/+$/, '');
+      let tailcatUri = '';
+      try {
+        if (network?.config?.()?.state === 'ready') {
+          tailcatUri = network.link?.()?.link || '';
+        }
+      } catch {}
+      const payload = buildConnectQrPayload({
+        url: connectUrl,
+        username: actor?.username || '',
+        tailcat: tailcatUri,
+      });
+      const svg = await renderConnectQrSvg(payload.uri);
+      return sendJson(response, 200, { ...payload, svg });
     }
     if (path === '/admin/api/network' || path.startsWith('/admin/api/network/')) {
       requireAdmin(actor);

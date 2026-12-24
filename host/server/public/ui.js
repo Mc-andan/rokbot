@@ -136,6 +136,60 @@ export function dialog(element) {
   return element;
 }
 
+/** Fetches the Host one-click connect QR code and displays it in a modal dialog. */
+export async function openConnectQrDialog({ api, copy, toast }) {
+  const result = await api('/admin/api/connect/qr', { method: 'POST', body: {} });
+  const qr = node('dialog', 'dialog qr-dialog');
+  const head = node('div', 'dialog-head');
+  const body = node('div', 'dialog-body');
+  head.append(node('h2', '', t('扫码连接客户端')), iconButton('close', t('关闭'), () => qr.close()));
+
+  const image = document.createElement('img');
+  image.alt = t('扫码连接客户端');
+  image.dataset.private = '';
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.svg)}`;
+  body.append(image);
+
+  const meta = node('div', 'qr-meta');
+  if (result.url) {
+    const row = node('div', 'qr-meta-row');
+    row.append(node('span', 'qr-meta-label', t('Host 地址')), node('code', 'qr-meta-value', result.url));
+    meta.append(row);
+  }
+  if (result.username) {
+    const row = node('div', 'qr-meta-row');
+    row.append(node('span', 'qr-meta-label', t('账号')), node('code', 'qr-meta-value', result.username));
+    meta.append(row);
+  }
+  if (result.tailcat) {
+    const row = node('div', 'qr-meta-row');
+    row.append(node('span', 'qr-meta-label', 'Tailcat'), node('span', 'qr-meta-value', t('已附带直连地址')));
+    meta.append(row);
+  }
+  if (meta.childElementCount) body.append(meta);
+
+  body.append(node('p', 'qr-hint', t('打开手机端 RokBot 登录页，点击「扫码连接」扫描此二维码，一键填入连接信息')));
+
+  const foot = node('div', 'dialog-foot qr-actions');
+  const copyBtn = button(t('复制一键连接链接'), { variant: 'primary' });
+  copyBtn.onclick = async () => {
+    try {
+      await copy(result.uri);
+    } catch {
+      toast?.(t('浏览器未允许复制，请选择文字后复制'), true);
+    }
+  };
+  const closeBtn = button(t('关闭'));
+  closeBtn.onclick = () => qr.close();
+  foot.append(closeBtn, copyBtn);
+
+  qr.append(head, body, foot);
+  qr.onclose = () => qr.remove();
+  document.body.append(qr);
+  qr.showModal();
+  return qr;
+}
+
 let openMenu;
 /** Overflow menu for secondary row actions; entries are { label, run, danger, disabled }. */
 export function menu(label, entries) {

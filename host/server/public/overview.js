@@ -1,5 +1,5 @@
 import { t, html, locale } from './i18n.js';
-import { $, node, status } from './ui.js';
+import { $, node, status, openConnectQrDialog } from './ui.js';
 import { icon } from './icons.js';
 import { pages, routeHash } from './admin-routes.js';
 import { ADMIN_ONLY_PAGES, ADMIN_ONLY_TABS } from './role-locks.js';
@@ -46,7 +46,7 @@ function headline(state, bots) {
   return bots.length ? [t('Host 就绪'), t('{0} 个 Bot 待命', bots.length)] : [t('Host 就绪'), ''];
 }
 
-export function createOverview({ api, status: current }) {
+export function createOverview({ api, status: current, copy, toast, busy }) {
   const panel = $('[data-panel=overview]');
   panel.innerHTML = html(`<section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
@@ -59,10 +59,13 @@ export function createOverview({ api, status: current }) {
     </section>
     <section id="attention" class="section" hidden><div class="section-head"><h2 class="section-title">待处理</h2></div><div id="attention-list" class="card"></div></section>
     <section id="overview-health" class="section" aria-labelledby="overview-health-title">
-      <div class="section-head"><h2 id="overview-health-title" class="section-title">运行状态</h2><div class="section-actions"><a class="btn btn-sm btn-ghost" href="#/system">系统信息</a></div></div>
+      <div class="section-head"><h2 id="overview-health-title" class="section-title">运行状态</h2><div class="section-actions"><button id="overview-connect-qr" class="btn btn-sm" type="button">${icon('qr')} 扫码连接</button><a class="btn btn-sm btn-ghost" href="#/system">系统信息</a></div></div>
       <div id="overview-stats" class="stat-grid"></div>
     </section>
     <div id="overview-groups" class="overview-grid"></div>`);
+  $('#overview-connect-qr')?.addEventListener('click', () => busy($('#overview-connect-qr'), async () => {
+    try { await openConnectQrDialog({ api, copy, toast }); } catch (error) { toast?.(error.message, true); }
+  }));
   const values = new Map(), crew = createCrew($('#bot-crew'), $('#hero-host'));
   // One card per navigation group (admin-routes.js); each row opens a page or tab.
   const groups = new Map();

@@ -61,6 +61,11 @@
 .fingerprint code { color: var(--sand-text-secondary); word-spacing: var(--space-1); overflow-wrap: anywhere; }
 .federation-secret { -webkit-text-security: disc; }
 .qr-dialog img { display: block; width: 100%; max-width: 320px; margin: 0 auto; border-radius: var(--radius-md); background: var(--sand-bg-qr); }
+.qr-dialog .qr-meta { margin-top: var(--space-3); display: grid; gap: 6px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--sand-bg-secondary); font: var(--text-secondary); }
+.qr-dialog .qr-meta-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0; }
+.qr-dialog .qr-meta-label { color: var(--sand-text-tertiary); flex: none; }
+.qr-dialog .qr-meta-value { color: var(--sand-text-primary); overflow-wrap: anywhere; text-align: right; }
+.qr-dialog .qr-hint { margin: var(--space-3) 0 0; color: var(--sand-text-secondary); font: var(--text-secondary); text-align: center; }
 
 /* Prompts */
 .prompt-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }

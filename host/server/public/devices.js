@@ -1,5 +1,5 @@
 import { t, html } from './i18n.js';
-import { $, node, item, badge, menu, empty, button, confirmAction, date, dialog } from './ui.js';
+import { $, node, item, badge, menu, empty, button, confirmAction, date, dialog, openConnectQrDialog } from './ui.js';
 import { icon } from './icons.js';
 import { createPushEditor } from './push.js';
 import { createNotifications } from './notifications.js';
@@ -10,7 +10,7 @@ const permissions = { authorized: '已允许', granted: '已允许', provisional
 
 export function createDevices(context) {
   const { api, toast, busy, refresh, copy } = context;
-  $('[data-panel=devices]').innerHTML = html(`<header class="page-header"><h1>设备与通知</h1><div class="page-actions"><button id="create-key" class="btn btn-primary" type="button">创建配对码</button></div></header>
+  $('[data-panel=devices]').innerHTML = html(`<header class="page-header"><h1>设备与通知</h1><div class="page-actions"><button id="connect-qr" class="btn" type="button">${icon('qr')} 扫码连接</button><button id="create-key" class="btn btn-primary" type="button">创建配对码</button></div></header>
     <section class="section"><div class="section-head"><h2 class="section-title">通知偏好</h2></div><div class="card">
       <label class="row"><span class="row-copy"><span class="row-title">通知频率</span><span class="row-hint">适用于手机和 Mac；授权与提问仍会提醒。</span></span>
         <select id="notification-frequency" aria-label="通知频率"><option value="every-reply">每条回复</option><option value="task-complete">仅任务完成</option></select>
@@ -184,6 +184,9 @@ export function createDevices(context) {
       toast(t('已清理 {0} 条重复设备记录', result.removed ?? 0));
       await refresh();
     } catch (error) { toast(error.message, true); }
+  }));
+  $('#connect-qr').addEventListener('click', () => busy($('#connect-qr'), async () => {
+    try { await openConnectQrDialog({ api, copy, toast }); } catch (error) { toast(error.message, true); }
   }));
   $('#copy-key').addEventListener('click', () => copy(pairingKey));
   $('#create-key').addEventListener('click', () => busy($('#create-key'), async () => {

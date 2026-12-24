@@ -1606,4 +1606,11 @@ export default {
   "最近主动互动记录": "Recent Proactive Interactions",
   "暂无主动互动记录": "No proactive interactions recorded yet",
   "评估后决定保持静默，不打扰用户": "Evaluated and stayed silent to avoid interrupting",
+  "扫码连接客户端": "Scan to Connect Client",
+  "扫码连接": "Scan QR",
+  "Host 地址": "Host address",
+  "账号": "Username",
+  "已附带直连地址": "Included direct link",
+  "打开手机端 RokBot 登录页，点击「扫码连接」扫描此二维码，一键填入连接信息": "Open the RokBot mobile sign-in screen and tap \"Scan QR\" to fill connection details automatically.",
+  "复制一键连接链接": "Copy connect link",
 };

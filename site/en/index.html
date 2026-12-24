@@ -19,12 +19,12 @@
   <meta property="og:site_name" content="RokBot" />
   <meta property="og:title" content="RokBot · Your Private Multi-Bot AI Workspace" />
   <meta property="og:description" content="Self-hosted Host + boxd cloud computers, OAuth hot-reload routing, interactive Canvas, Tailcat traversal, and native apps across 6 platforms." />
-  <meta property="og:image" content="https://rokbot.cosfoc.com/og.png?v=0.1.61" />
+  <meta property="og:image" content="https://rokbot.cosfoc.com/og.png?v=0.1.62" />
   <meta property="og:url" content="https://rokbot.cosfoc.com/en/" />
   <meta property="og:locale" content="en_US" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="RokBot · Your Private Multi-Bot AI Workspace" />
-  <meta name="twitter:image" content="https://rokbot.cosfoc.com/og.png?v=0.1.61" />
+  <meta name="twitter:image" content="https://rokbot.cosfoc.com/og.png?v=0.1.62" />
   <script type="application/ld+json">{
     "@context": "https://schema.org",
     "@graph": [
@@ -39,7 +39,7 @@
         "name": "RokBot",
         "applicationCategory": "ProductivityApplication",
         "operatingSystem": "Web, macOS, Windows, Linux, iOS, Android",
-        "license": "https://polyformproject.org/licenses/noncommercial/1.0.0",
+        "license": "https://github.com/hongfaqiu/rokbot/blob/main/LICENSE",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
         "downloadUrl": "https://github.com/hongfaqiu/rokbot/releases/latest",
         "url": "https://rokbot.cosfoc.com/en/"
@@ -48,7 +48,7 @@
         "@type": "VideoObject",
         "name": "RokBot 1080p Launch Film",
         "description": "9-act product walkthrough covering interactive Canvas/cards, group chat, boxd cloud computers & approvals, voice call receipt & routing, usage analytics, context window breakdown, proactive care, plugin workbench, and mobile.",
-        "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster.png?v=0.1.61",
+        "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster.png?v=0.1.62",
         "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=0.1.22",
         "duration": "PT1M42S",
         "inLanguage": "en"
@@ -115,7 +115,7 @@
             <a class="btn btn-secondary" href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener">GitHub Source</a>
           </div>
           <div class="hero-meta">
-            <span>PolyForm Noncommercial 1.0.0 + No Claude</span>
+            <span>AGPL-3.0-or-later + No Claude</span>
             <a href="https://github.com/hongfaqiu/rokbot/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
             <a href="https://updates.rokbot.cosfoc.com/" target="_blank" rel="noopener">Cloudflare R2 CDN Hub</a>
           </div>
@@ -132,7 +132,7 @@
             <img src="/img/en/desktop-chat.webp?v=0.1.22" alt="RokBot Desktop Workspace (English)" />
           </div>
           <div class="device-phone">
-            <img src="/img/en/mobile-chat.webp?v=0.1.61" alt="RokBot Mobile Chat (English)" />
+            <img src="/img/en/mobile-chat.webp?v=0.1.62" alt="RokBot Mobile Chat (English)" />
           </div>
         </div>
       </div>
@@ -281,10 +281,10 @@
           <p>Watch the 1:42 9-act walkthrough featuring interactive Canvas, group chat, live boxd Cloud PC, voice calls, usage &amp; context analytics, proactive care, and plugins.</p>
         </div>
         <div class="video-box reveal" id="videoBox">
-          <img src="/img/intro-poster.png?v=0.1.61" alt="Watch the RokBot 1080p Launch Film" />
+          <img src="/img/intro-poster.png?v=0.1.62" alt="Watch the RokBot 1080p Launch Film" />
           <button class="video-play-btn" id="videoPlayBtn" type="button"
             data-video-src="/media/rokbot-intro.mp4?v=0.1.22"
-            data-video-poster="/img/intro-poster.png?v=0.1.61"
+            data-video-poster="/img/intro-poster.png?v=0.1.62"
             aria-label="Play launch film">
             <span class="play-circle">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
@@ -409,11 +409,11 @@
             <figcaption class="gallery-cap">Desktop Workspace</figcaption>
           </figure>
           <figure class="gallery-item is-mobile" data-zoom data-caption="Mobile Chat — native typography and rich Markdown rendering">
-            <img src="/img/en/mobile-chat.webp?v=0.1.61" alt="Mobile Chat" loading="lazy" />
+            <img src="/img/en/mobile-chat.webp?v=0.1.62" alt="Mobile Chat" loading="lazy" />
             <figcaption class="gallery-cap">Mobile Chat</figcaption>
           </figure>
           <figure class="gallery-item is-mobile" data-zoom data-caption="Mobile Bot Roster — organic avatars and live status">
-            <img src="/img/en/mobile-workspace.webp?v=0.1.61" alt="Mobile Bot Roster" loading="lazy" />
+            <img src="/img/en/mobile-workspace.webp?v=0.1.62" alt="Mobile Bot Roster" loading="lazy" />
             <figcaption class="gallery-cap">Mobile Bot Roster</figcaption>
           </figure>
           <figure class="gallery-item" data-zoom data-caption="Interactive Canvas — sandboxed preview and share permissions">
@@ -493,7 +493,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
               <tr><td>Models &amp; OAuth</td><td class="col-rok">API keys + OAuth hot-reload</td><td>Closed (xAI only)</td><td>BYOM (API keys)</td><td>BYOM + AG-UI</td></tr>
               <tr><td>Built-in NAT Traversal</td><td class="col-rok">Integrated Tailcat</td><td>N/A</td><td>User / Cloud</td><td>User / Cloud</td></tr>
               <tr><td>Delta OTA Updates</td><td class="col-rok">RBDELTA1 + Cloudflare R2 CDN</td><td>Vendor managed</td><td>Standard</td><td>Standard</td></tr>
-              <tr><td>License</td><td class="col-rok">PolyForm NC 1.0.0 + No Claude</td><td>Proprietary</td><td>Apache-2.0</td><td>MIT (core)</td></tr>
+              <tr><td>License</td><td class="col-rok">AGPL-3.0-or-later + No Claude</td><td>Proprietary</td><td>Apache-2.0</td><td>MIT (core)</td></tr>
             </tbody>
           </table>
         </div>
@@ -520,7 +520,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
           </details>
           <details class="faq-item">
             <summary>What license does RokBot use?</summary>
-            <p>RokBot is licensed under <strong>PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider</strong>. Personal use, self-hosting, research, and non-commercial sharing are free, while expressly reserving all rights against Anthropic, PBC and its automated systems/crawlers/models. Commercial use requires a separate license.</p>
+            <p>RokBot is licensed under <strong>GNU AGPL-3.0-or-later + No Claude Exclusion Rider</strong>. Free to self-host and modify (including internal team and business use), with network-copyleft source disclosure for modified versions, while expressly reserving all rights against Anthropic, PBC and its automated systems/crawlers/models. Separate commercial licenses without AGPL copyleft obligations are available via the GitHub repository page.</p>
           </details>
         </div>
       </div>
@@ -529,7 +529,7 @@ pnpm --filter @rokbot/desktop build</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>© 2026 RokBot Contributors · PolyForm Noncommercial 1.0.0 + No Claude</div>
+      <div>© 2026 RokBot Contributors · AGPL-3.0-or-later + No Claude</div>
       <div class="footer-links">
         <a href="/en/changelog/">Changelog</a>
         <a href="/">简体中文</a>

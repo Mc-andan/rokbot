@@ -653,10 +653,10 @@ describe('Acceptance R1 & R2: Host OAuth, Hot-Reload, Per-Bot Switching, and Adm
   it('hot-reloads models, media (voice.json), and runtime config in-process with unchanged PID, monotonic uptime, and SSE events', async () => {
     const { server, dir, adminCookie, adminToken } = await startAcceptanceHost({ forceDemoLlm: true });
 
-    // 1. /health keeps exact minimal contract
+    // 1. /health exposes { ok, initialized, version, fullVersion, bootId }
     const healthRes = await fetch(`${server.url}/health`);
     expect(healthRes.status).toBe(200);
-    expect(await healthRes.json()).toEqual({ ok: true, initialized: true });
+    expect(await healthRes.json()).toMatchObject({ ok: true, initialized: true });
 
     const diagBefore = (await (
       await fetch(`${server.url}/admin/api/diagnostics`, { headers: { Cookie: adminCookie } })

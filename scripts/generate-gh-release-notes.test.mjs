@@ -66,6 +66,7 @@ test('scanArtifacts, buildSha256Sums, and buildReleaseMarkdown emit valid output
     assert.match(md, /https:\/\/rokbot\.cosfoc\.com/);
     assert.match(md, /https:\/\/updates\.rokbot\.cosfoc\.com\//);
     assert.match(md, /SHA256SUMS\.txt/);
+    assert.match(md, /AGPL-3\.0-or-later \+ No Claude/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

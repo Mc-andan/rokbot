@@ -2974,7 +2974,7 @@
   "Selected": "Dipilih",
   "Selected messages will be permanently deleted. This cannot be undone.": "Pesan yang dipilih akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.",
   "Self-hosted · Your data & memory stay in your control": "Dihosting sendiri · Data & memori tetap dalam kendali Anda",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Ruang kerja multi-platform yang dihosting sendiri · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Ruang kerja multi-platform yang dihosting sendiri · AGPL-3.0-or-later + No Claude",
   "Send": "Kirim",
   "Send a message to start the conversation": "Kirim pesan untuk memulai percakapan",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Kirim permintaan HTTP POST ke URL di atas dengan header Authorization: Bearer <key> untuk memicu rutinitas ini.",

@@ -2974,7 +2974,7 @@
   "Selected": "Kijelölve",
   "Selected messages will be permanently deleted. This cannot be undone.": "A kijelölt üzenetek véglegesen törlődnek. Ez a művelet nem vonható vissza.",
   "Self-hosted · Your data & memory stay in your control": "Saját kiszolgálón · Adatai és memóriája az Ön irányítása alatt maradnak",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Saját kiszolgálós, többplatformos munkaterület · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Saját kiszolgálós, többplatformos munkaterület · AGPL-3.0-or-later + No Claude",
   "Send": "Küldés",
   "Send a message to start the conversation": "Küldjön egy üzenetet a beszélgetés indításához",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Küldjön HTTP POST kérést a fenti URL-re az Authorization: Bearer <key> fejléccel a rutin elindításához.",

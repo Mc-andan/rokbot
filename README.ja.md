@@ -16,7 +16,7 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="公式サイト" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-フルインストーラー-111111?style=flat-square" alt="GitHub Releases" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20NC%201.0.0%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
     <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Node-%3E%3D24.22.1-339933?style=flat-square" alt="Node.js" />
     <img src="https://img.shields.io/badge/pnpm-%3E%3D12.16.1-F69220?style=flat-square" alt="pnpm" />
@@ -25,7 +25,14 @@
   </p>
 </div>
 
-**RokBot** は、データ主権を手元に保ちながら専門特化した複数の AI チームメイトを常駐運用できる、セルフホスト型**マルチ Bot AI ワークスペース**です。Bot ごとに独立したキャラクター、永続 Markdown メモリ、個別モデルルーティング、サンドボックス化された仮想コンピュータを割り当て、**Web・macOS・Windows・Linux・iOS・Android** からリアルタイム音声、インタラクティブ Canvas、暗号化リモート接続で快適に協働できます。
+<h3 align="center">自分のサーバー上で常時動く AI チームをポケットに——実コンピュータ・最高水準の UX・6 プラットフォーム完全ネイティブ。</h3>
+
+**RokBot** は単なるチャットラッパーではなく、ゼロから自社開発されたセルフホスト型 **マルチ Bot AI オペレーティングシステム** です。各 Bot に役割・永続 Markdown メモリ・専用モデルルーティング（**API キー + OAuth ホットリロード + 最大 12 段フォールバック**）・サンドボックス Linux コンピュータを与え、**Web / macOS / Windows / Linux / ネイティブ iOS (SwiftUI) / ネイティブ Android (Jetpack Compose)** の 6 環境で、**Grok Bot 水準の洗練された操作感**で協働できます。
+
+> **今すぐ試す 3 つの方法**
+> - 🌐 **インストール不要のライブデモ**: [rokbot.cosfoc.com](https://rokbot.cosfoc.com) で本物の `@rokbot/web-ui` をそのまま体験
+> - ⚡ **クローン不要の全画面 TUI**: `npx rokbot`（ゼロ依存・セットアップ、モデル、Bot、Box モード、Tailcat を対話管理）
+> - 🐳 **Docker Compose 一括起動**: `cd box && docker compose up -d --build`（Host + Linux デスクトップサンドボックス）
 
 ---
 
@@ -33,62 +40,70 @@
 
 <div align="center">
   <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 製品紹介ムービーを見る（1:42・ナレーション、SFX & BGM）" width="90%" />
+    <img src="docs/assets/intro-poster.png" alt="RokBot 1080p 製品紹介動画を見る (1:42 · ナレーション・SFX・BGM)" width="90%" />
   </a>
-  <p><sub>サムネイルをクリックして <strong>1080p HD 9幕紹介動画</strong>（1:42・自然なナレーション、カスタムSFX &amp; BGM・インタラクティブCanvas、グループチャット、<code>boxd</code> クラウドPC &amp; 承認、通話履歴とルーティング切替、使用量統計、コンテキスト内訳、プロアクティブケア、プラグインワークベンチ）を再生 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中国語版 (rokbot-intro-zh.mp4, 1:33)</a></sub></p>
+  <p><sub>サムネイルをクリックして <strong>1080p HD 9 幕ローンチフィルム</strong>（1:42 · ナレーション・カスタム SFX &amp; BGM · インタラクティブ Canvas、グループチャット、<code>boxd</code> クラウド PC &amp; 承認、音声通話履歴 &amp; ルーティング、使用量分析、コンテキスト内訳、プロアクティブ通知、プラグインワークベンチ）を視聴 — <a href="docs/assets/rokbot-intro.mp4">English (rokbot-intro.mp4)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中国語版 (rokbot-intro-zh.mp4, 1:33)</a></sub></p>
 </div>
 
 ## ライブ製品デモ
 
 | デスクトップワークスペース | モバイルネイティブ体験 |
 | :---: | :---: |
-| <img src="docs/assets/demo.webp" alt="RokBot デスクトップデモ：マルチ Bot、対話型フォームカード、コードハイライト、OAuth ルーティング、プラグインマーケット" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot ネイティブ Android アプリ実機録画（Jetpack Compose）：Bot 一覧、Nova チャット＆Canvas プレビュー、Bot 詳細、使用量グラフ、Atlas コードチャット" width="215" /> |
+| <img src="docs/assets/demo.webp" alt="RokBot デスクトップデモ：マルチ Bot、対話型フォームカード、コードハイライト、OAuth モデルルーティング、プラグインマーケット" width="540" /> | <img src="docs/assets/demo-mobile.webp" alt="RokBot モバイルデモ：Bot 一覧、インタラクティブフォームカード、Bot 詳細、OAuth モデル設定" width="215" /> |
 
-*実機録画デモ：役割別の Bot（`Nova`、`Atlas`、`Pixel`、`Scout`）切替、対話型デプロイ設定カード、シンタックスハイライト、API/OAuth ライブモデルルーティング、統合プラグインマーケットプレイス。*
-
----
-
-## 主な特徴
-
-| 機能 | 概要 |
-| :--- | :--- |
-| **マルチ Bot チーム & ルーム** | 個別の有機的シルエットアバター、役割分担、永続 **Markdown メモリ・指示エディタ**、Bot 間コラボレーション履歴、全文検索、リッチ返信カード。 |
-| **サンドボックス仮想 PC (`boxd`)** | 隔離 Linux デスクトップコンテナ、exec / ウィンドウ API（`rokbot-box/v1`）、**noVNC** リアルタイムプレビューと操作引き継ぎ、Fork インスタンス、クリップボード同期。 |
-| **BYOM + OAuth ホットリロード** | API キーと **OAuth ログイン**（OpenAI、Claude、Gemini、GitHub Copilot、Qwen、カスタムエンドポイント）に対応。**Host 再起動なしで Bot 単位に即時切替**。 |
-| **リアルタイム音声 & ボイスノート** | VAD 対応の低遅延音声通話、吹き出し内での文字起こし展開・コピー、連続自動再生、TTS カスタマイズ。 |
-| **インタラクティブ Canvas** | チャット内で HTML/JS の対話型ミニアプリやダッシュボードを即時生成・プレビュー・限定リンク共有。 |
-| **ネイティブクロスプラットフォーム** | **Web**（React 19 + Vite）、**Desktop**（Electron）、**iOS**（SwiftUI）、**Android**（Kotlin + Jetpack Compose）が単一プロトコルとデザイントークンを共有。 |
-| **内蔵 Tailcat リモート接続** | パブリックポート開放や複雑な VPN 設定なしで、モバイル / デスクトップから自宅・社内 Host へ安全に接続。 |
-| **統合プラグイン基盤** | テーマトークン、宣言的 UI スロット、スラッシュコマンド、リモートブリッジ（内蔵 `agy-remote` 含む）をマーケットから導入。 |
-| **差分 OTA アップデート (`RBDELTA1`)** | Cloudflare R2 + CDN 経由のバイナリ差分パッチで、数 MB のダウンロードで各クライアントを高速更新。 |
+*実環境で録画：専門 Bot（`Nova` / `Atlas` / `Pixel` / `Scout`）の切り替え、対話型デプロイカード、シンタックスハイライト、API/OAuth ホットリロード、統合プラグインマーケット。*
 
 ---
 
-## 競合製品との比較
+## RokBot が選ばれる理由
 
-公開ドキュメントと製品情報に基づく客観的な比較です（2026 年 12 月時点）：
+- **🤖 自律協働するマルチ Bot チーム & 永続メモリ**: 有機的アニメーションアバター、人間が読める **Markdown メモリ（`profile.md` + `log/*.md`）**、`@mention` 委任グループルーム、サブエージェント、定期ルーチン、プロアクティブ通知、**ロスレス圧縮とコンテキスト内訳可視化**。
+- **🖥️ 手と目を備えたサンドボックスクラウド PC（`boxd`）**: 隔離された Debian Linux デスクトップコンテナ（Xvfb + Openbox + TigerVNC/noVNC、Chromium + Playwright MCP + CDP、Node.js、Python 3、CJK フォント）、最大 **8 つの同時 Fork デスクトップ**と全端タッチ対応 **noVNC ライブ操作**。承認カード・シークレット保管庫・AI 自動レビューで安全性を確保。
+- **🔀 任意モデル × OAuth ホットリロード × 最大 12 段フォールバック**: API キーと **OAuth ログイン**（OpenAI / Claude / Gemini / GitHub Copilot / Qwen / カスタム互換 API）を混在可能。**Host 再起動なし**で Bot 単位のモデル切替が即反映され、トークン・コスト分析も内蔵。
+- **📱 6 プラットフォーム完全ネイティブ品質**: **Web** (React 19 + Vite)、**Desktop** (Electron)、**iOS (SwiftUI)**、**Android (Jetpack Compose)** が単一プロトコルとデザイントークンを共有。**38 言語**、触覚フィードバック、滑らかなジェスチャー、ネイティブメディアビューア、Cloudflare R2 CDN による **`RBDELTA1` 差分 OTA** に対応。
+- **🎙️ リアルタイム音声・ライブ Canvas・拡張ワークベンチ**: 低遅延 VAD 通話、ストリーミング音声入力、インライン文字起こしと連続再生；共有リンク対応 **HTML/JS Canvas**；**Coding Workbench**（Codex / Claude Code + Git diff）、**`agy-remote`**、プラグインマーケット & Desktop Plugin SDK。
+- **🔐 内蔵 Tailcat P2P 穿透 + `npx rokbot` 全画面 TUI**: ポート開放や VPN 不要の QR ペアリング暗号化接続と、ゼロ依存ターミナル管理画面を統合。
+
+---
+
+## デプロイ方式比較：リソース消費と機能
+
+RokBot は制御面（`@rokbot/host`）と実行面（`box`）を完全に分離し、**4 つの柔軟なデプロイモード**を提供します。**すべてのコア AI 機能（マルチ Bot・メモリ・OAuth ルーティング・音声・Canvas・プラグイン・承認・デスクトップ端末のローカルツール連携）は全モードで 100% 利用可能です。**
+
+| モード | `ROKBOT_BOX_MODE` | 構成 | 最小要件 | 推奨要件 | Shell / FS | GUI / ブラウザ / noVNC | 隔離レベル | 向いている用途 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **コンテナ Box**（推奨） | `local` | Docker Compose で `host` + 隔離 `boxd` コンテナを実行 | **2 vCPU / 4 GB RAM**<br/>約 6–10 GB ディスク | **4 vCPU / 8 GB RAM**<br/>20 GB+ ディスク | 完全隔離 Linux Shell & ワークスペース | Linux GUI + Chromium/Playwright CDP + noVNC + 最大 8 Fork | **高**（コンテナ隔離） | 一般的な個人セルフホスト・チーム本番運用 |
+| **ホストマシン** | `host` | Docker 不要、`HostLocalBoxClient` でホスト上に直接実行 | **1 vCPU / 512 MB–1 GB RAM**<br/>約 300–500 MB ディスク | **2 vCPU / 2 GB+ RAM** | ホストのツール群（Git/Node/Python/Xcode/GPU）へ直接アクセス | 任意：`hostGuiEnabled` と GUI セッションが必要、noVNC は外部 `hostVncUrl` | プロセス制限（非コンテナ） | Mac mini / 遊休ノート / Docker なし環境でのローカル開発協働 |
+| **リモート Box プール** | `remote` | 軽量 VPS/NAS の Host から LAN/HTTPS/Tailcat 経由で 1 台以上の `boxd` に接続 | Host：**1C / 512 MB–1 GB**<br/>Box 毎：**2C / 4 GB** | Host：**1C / 1 GB**<br/>Box 毎：**4C / 8 GB+** | コンテナ Box と 100% 同等（複数台対応） | コンテナ Box と 100% 同等（GUI/CDP/noVNC/Fork） | **高**（ホスト分離） | 低価格 VPS Host + 自宅高性能 PC、または**マルチテナント個別サンドボックス** |
+| **No-Box** | `none` | `@rokbot/host` のみ起動し、サーバー側クラウド PC を無効化 | **1 vCPU / 512 MB RAM**<br/>約 300 MB ディスク | **1 vCPU / 1 GB RAM** | サーバー側 Shell/FS 無効（`E_NO_BOX`） | サーバー側ブラウザ / noVNC 無効 | 最高（サーバー実行ゼロ） | 1C512M–1G 超軽量 VPS、チャット/音声/Canvas 中心、コマンド実行禁止環境 |
+
+> **補足**
+> - **メモリ目安**: `none` 約 **100–200 MB**、`host` 約 **120–250 MB**、`local` アイドル時約 **550–900 MB**（Chromium/Playwright ピーク時 **~1.5–3 GB**、`shm_size: 1gb`）。内蔵クォータプリセットは `standard: 2C4G` / `high: 4C8G`。
+> - **ホストモードの安全策**: ワークスペース許可リスト（`hostWorkspaceDir` + `hostAllowedRoots`）、機密環境変数除去、システムパス遮断を既定で有効化。`hostFullFs` と `hostGuiEnabled` はオプトイン。
+> - **Bot / ユーザー単位で混在可能**: `/admin/` または `rokbot` TUI から再インストールなしで即座に切替可能。
+
+---
+
+## 他製品との比較
+
+公開情報に基づく客観的な比較です（2026 年 12 月時点）：
 
 | 項目 | **RokBot** | **Grok Bot** | **Rakazo** | **OpenBot** *(CopilotKit)* | **OpenClaw** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **ホスティング & データ管理** | セルフホスト（ローカル / Docker / VPS） | クラウド SaaS のみ | セルフホスト（Docker）または Cloud | ローカル / Docker / K8s または Cloud | セルフホスト（ローカル / VPS） |
-| **マルチ Bot & メモリ** | 対応 — 役割別・ルーム・Markdown メモリ | 対応 — 並列 Bot と委譲 | 対応 — 役割テンプレート・共有学習 | 対応 — 構造化チーム・チャンネル | セッションルーティング・Markdown 定義 |
-| **サンドボックス仮想 PC** | 対応 — `boxd` + GUI + **noVNC** 操作 | 対応 — 永続クラウド VM | 対応 — Docker / E2B / Daytona | 対応 — サンドボックスブラウザ・Shell | ホスト / コンテナ Shell（自前管理） |
-| **UX の磨き込み** | **Grok Bot 同等の洗練された体験** — 動きのあるアバター、滑らかな操作、ガタつきゼロ | コンシューマー向けリファレンス UX | 開発者ツール寄り | 企業向けダッシュボード寄り | CLI / チャットアプリ標準 |
-| **モバイルアプリの完成度** | **成熟したネイティブ SwiftUI & Compose** — フル機能、触覚フィードバック、ジェスチャー | 洗練されたネイティブアプリ | まだ粗削りなコンパニオン | まだ粗削りなコンパニオン | 外部チャットアプリ依存 |
-| **ネイティブアプリ** | Web、macOS、Win、Linux、**iOS & Android** | Web、デスクトップ、モバイル、Slack/Teams/X | Web、デスクトップ、iOS & Android | Web、デスクトップ、iOS & Android | チャットアプリ（WhatsApp/Telegram/Discord 等）+ Web/CLI |
-| **リアルタイム音声** | 対応 — 通話 + インライン文字起こし・連播 | 対応 — ネイティブ音声対話 | 対応 — 選択可能な TTS/STT | マルチモーダル音声対応 | チャット連携 / プラグイン経由 |
-| **モデル柔軟性 & OAuth** | API キー + **OAuth ホットリロード** + Bot 別割当 | クローズド（xAI のみ） | BYOM（API キー + Ollama / LM Studio） | BYOM + 既存サブスク + AG-UI | BYOM（API キー + Ollama） |
-| **インタラクティブ Canvas** | 対応 — HTML/JS Canvas + 共有リンク | 限定的 | Artifacts / Markdown ルーチン | 対応 — Generative UI | 主にテキスト / 添付ファイル |
-| **内蔵 NAT 越え** | **対応 — Tailcat 統合** | 非該当（クラウド） | ユーザー設定 / Cloud | ユーザー設定 / Cloud | ユーザー設定 / VPS |
-| **プラグイン UI 拡張** | 対応 — マーケット + UI スロット | クローズド連携 | MCP・コネクタ | MCP・Composio・AG-UI | 20+ メッセージング連携・スキル |
+| **ホスティング & データ主権** | セルフホスト（**4 モード対応**） | クラウド SaaS 専用 | セルフホスト / Cloud | ローカル / Docker / K8s / Cloud | セルフホスト |
+| **マルチ Bot & メモリ** | 対応 — 役割・ルーム・Markdown メモリ | 対応 — 並列 Bot・委任 | 対応 — テンプレート・共有学習 | 対応 — チーム・チャンネル | セッション・Markdown |
+| **サンドボックス PC** | 対応 — `boxd` + GUI + **noVNC** + **8 Fork** | 対応 — 永続クラウド VM | 対応 — Docker / E2B / Daytona | 対応 — ブラウザ・Shell | ホスト / コンテナ Shell |
+| **UX 完成度** | **Grok Bot 水準の洗練 UX** | 消費者向け基準 UX | 開発者ツール寄り | エンタープライズ寄り | CLI / チャットネイティブ |
+| **モバイル完成度** | **成熟したネイティブ SwiftUI & Compose** | 高品質ネイティブ | まだ粗削り | まだ粗削り | 外部チャット依存 |
+| **ネイティブアプリ** | Web, macOS, Win, Linux, **iOS & Android** | Web, Desktop, Mobile, Slack/Teams/X | Web, Desktop, iOS & Android | Web, Desktop, iOS & Android | チャットアプリ + Web/CLI |
+| **リアルタイム音声** | 対応 — 通話 + 文字起こし・連続再生 | 対応 — ネイティブ音声 | 対応 — 差替可能 TTS/STT | マルチモーダル音声 | チャット / プラグイン |
+| **モデル柔軟性 & OAuth** | API キー + **OAuth 熱切替 + 最大 12 予備** | クローズド（xAI のみ） | BYOM（API キー + Ollama / LM Studio） | BYOM + 既存サブスク + AG-UI | BYOM（API キー + Ollama） |
+| **インタラクティブ Canvas** | 対応 — HTML/JS Canvas + 共有リンク | 限定的 | Artifacts / ルーチン | 対応 — Generative UI | テキスト / 添付中心 |
+| **内蔵 NAT 越え** | **対応 — Tailcat + QR ペアリング** | 非該当（クラウド） | ユーザー設定 / Cloud | ユーザー設定 / Cloud | ユーザー設定 / VPS |
+| **プラグイン UI 拡張** | 対応 — マーケット + UI スロット + `agy-remote` | クローズド連携 | MCP・コネクタ | MCP・Composio・AG-UI | 20+ 連携・スキル |
 | **差分 OTA 更新** | **対応 — `RBDELTA1` + Cloudflare CDN** | ベンダー管理 | 通常リリース | 通常リリース | 手動 / イメージ更新 |
-| **価格** | 非商用セルフホスト無料 | 有料サブスク | セルフホスト無料 / Cloud `$15–$199+/月` | コア無料 / Cloud `~$5/月〜` + Enterprise | セルフホスト無料（API/VPS 実費のみ） |
-| **ライセンス** | `PolyForm-Noncommercial-1.0.0 + No Claude`（商用ライセンス別） | プロプライエタリ | Apache-2.0 | MIT（コアテンプレート） | オープンソース |
-
-### RokBot が選ばれる理由
-
-- **Grok Bot 水準の洗練された UX をセルフホストで**：有機的アニメーション、滑らかなスクロール、対話型フォーム＆Canvas、インライン文字起こし付きリアルタイム音声、Markdown メモリを備えつつ、データ主権と OAuth ホットリロードを完全に確保。
-- **妥協のないネイティブモバイル品質**：**Rakazo** や **OpenBot** のモバイルアプリがまだ粗削りな段階にある中、RokBot は触覚フィードバック、流暢なジェスチャー、ネイティブメディアビューア、バックグラウンド同期、タッチ最適化 noVNC、Tailcat 接続、`RBDELTA1` 差分 OTA を備えた **iOS (SwiftUI) / Android (Compose)** を提供します。
+| **価格** | セルフホスト無料（AGPLv3）/ 商用ライセンス | 有料サブスク | セルフホスト無料 / Cloud `$15–$199+/月` | コア無料 / Cloud `~$5/月〜` + Enterprise | セルフホスト無料（API/VPS 実費のみ） |
+| **ライセンス** | `AGPL-3.0-or-later + No Claude`（商用ライセンス別） | プロプライエタリ | Apache-2.0 | MIT（コアテンプレート） | オープンソース |
 
 ---
 
@@ -115,15 +130,24 @@ flowchart LR
     iOS["iOS (SwiftUI)"]
   end
 
-  subgraph Core["セルフホスト基盤"]
+  subgraph Core["セルフホスト制御面"]
     Host["@rokbot/host<br/>(HTTP / SSE / WS / SQLite)"]
-    Box["box (boxd)<br/>(Exec / GUI / noVNC)"]
+  end
+
+  subgraph Exec["柔軟な実行バックエンド（Bot 別に混在可）"]
+    LocalBox["local: コンテナ boxd<br/>(GUI / CDP / noVNC / 8 Fork)"]
+    HostMode["host: ホスト直実行<br/>(Docker 不要 / 許可リスト)"]
+    RemoteBox["remote: リモート Box プール<br/>(分離 / マルチテナント)"]
+    NoBox["none: No-Box<br/>(超軽量 / AI コア)"]
   end
 
   CDN["Cloudflare R2 + CDN<br/>(RBDELTA1 差分更新)"]
 
-  Web & Desktop & Android & iOS <-->|"REST / SSE / WebSocket"| Host
-  Host <-->|"rokbot-box/v1"| Box
+  Web & Desktop & Android & iOS <-->|"REST / SSE / WebSocket / Tailcat"| Host
+  Host <-->|"rokbot-box/v1"| LocalBox
+  Host <-->|"HostLocalBoxClient"| HostMode
+  Host <-->|"HTTPS / Tailcat"| RemoteBox
+  Host -.->|"クラウド実行無効"| NoBox
   Desktop & Android & iOS -.->|"更新確認 / 差分パッチ"| CDN
 ```
 
@@ -132,12 +156,24 @@ flowchart LR
 ## クイックスタート
 
 > **インストーラー・ダウンロード**
-> - **公式サイト**：[https://rokbot.cosfoc.com](https://rokbot.cosfoc.com)
+> - **公式サイト & ライブデモ**：[https://rokbot.cosfoc.com](https://rokbot.cosfoc.com)
 > - **全プラットフォーム フルインストーラー（GitHub Releases）**：[https://github.com/hongfaqiu/rokbot/releases/latest](https://github.com/hongfaqiu/rokbot/releases/latest)
 > - **Cloudflare R2 CDN & 差分 OTA ハブ**：[https://updates.rokbot.cosfoc.com/](https://updates.rokbot.cosfoc.com/)
 
+### 方法 1：クローン不要 `npx rokbot` 全画面 TUI
+
 ```bash
-# Docker Compose で Host + Box を一括起動
+npx rokbot
+
+# モード指定ワンライナー起動：
+npx rokbot init --mode native --box-mode host --start    # ホストモード（Docker 不要）
+npx rokbot init --mode native --box-mode none --start    # 超軽量 No-Box（1C512M–1G）
+npx rokbot init --mode docker --box-mode local --start   # Docker フル機能 Box
+```
+
+### 方法 2：Docker Compose で一括起動（Host + Box）
+
+```bash
 cd box
 docker compose up -d --build
 ```
@@ -154,7 +190,7 @@ docker compose up -d --build
 ## ドキュメント
 
 - [アーキテクチャ概要](docs/ARCHITECTURE.md)
-- [デプロイ・運用ガイド](docs/DEPLOYMENT.md)
+- [デプロイ・運用ガイド（4 モード詳解）](docs/DEPLOYMENT.md)
 - [クライアントビルド・署名手順](docs/CLIENTS.md)
 - [プラグイン開発ガイド](docs/PLUGINS.md)
 - [API 契約](spec/API_CONTRACT.md) · [UX 仕様](spec/UX_SPEC.md)
@@ -166,4 +202,6 @@ docker compose up -d --build
 
 Copyright © 2026 RokBot contributors.
 
-本プロジェクトは **[PolyForm Noncommercial License 1.0.0 + No Claude Exclusion Rider](LICENSE)**（`PolyForm-Noncommercial-1.0.0 + No Claude`、[公式テキスト](https://polyformproject.org/licenses/noncommercial/1.0.0)）の下で提供されます。個人利用、セルフホスト、研究・学習、非商用での共有が許可されています。商用利用には別途商用ライセンスが必要です。
+本プロジェクトは **[GNU AGPL-3.0-or-later + No Claude Exclusion Rider](LICENSE)**（`LicenseRef-AGPL-3.0-or-later-NoClaude`、[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)）の下で提供されます。個人・チーム・企業内部でのセルフホストや改変・共有は無料ですが、改変版の配布またはネットワーク越しのサービス提供には、No Claude Exclusion Rider を含む同一条項でのソース公開が必要です。AGPL のコピーレフト義務を伴わない商用ライセンス（クローズド統合・ホワイトラベル配布等）は、リポジトリページよりお問い合わせください。
+
+> **ブランチ注記:** 現在の `main` ブランチは 100% 自社開発コードであり上記ライセンスが適用されます。アーカイブ済みの `legacy-main` ブランチは従来の履歴ライセンスを保持します。

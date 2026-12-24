@@ -2974,7 +2974,7 @@
   "Selected": "Seçili",
   "Selected messages will be permanently deleted. This cannot be undone.": "Seçili mesajlar kalıcı olarak silinecek. Bu işlem geri alınamaz.",
   "Self-hosted · Your data & memory stay in your control": "Kendi sunucunuzda · Verileriniz ve belleğiniz sizin kontrolünüzde",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Kendi sunucunuzda çok platformlu çalışma alanı · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Kendi sunucunuzda çok platformlu çalışma alanı · AGPL-3.0-or-later + No Claude",
   "Send": "Gönder",
   "Send a message to start the conversation": "Sohbeti başlatmak için bir mesaj gönderin",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Bu rutini tetiklemek için yukarıdaki URL'ye Authorization: Bearer <key> üst bilgisiyle bir HTTP POST isteği gönderin.",

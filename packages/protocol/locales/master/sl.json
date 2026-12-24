@@ -2974,7 +2974,7 @@
   "Selected": "Izbrano",
   "Selected messages will be permanently deleted. This cannot be undone.": "Izbrana sporočila bodo trajno izbrisana. Tega ni mogoče razveljaviti.",
   "Self-hosted · Your data & memory stay in your control": "Samogostovanje · Vaši podatki in pomnilnik ostanejo pod vašim nadzorom",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Samogostujoči večplatformni delovni prostor · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Samogostujoči večplatformni delovni prostor · AGPL-3.0-or-later + No Claude",
   "Send": "Pošlji",
   "Send a message to start the conversation": "Pošljite sporočilo za začetek pogovora",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Pošljite zahtevo HTTP POST na zgornji URL z glavo Authorization: Bearer <key>, da sprožite to rutino.",

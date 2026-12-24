@@ -279,6 +279,7 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     expect(setBotSpy).toHaveBeenNthCalledWith(1, 'bot-1', {
       profileId: 'prof-gpt',
       effort: 'medium',
+      fallbacks: [],
     });
 
     // Switch effort to high inside BotDetailPanel (busy -> next_turn)
@@ -287,6 +288,7 @@ describe('M2 Quick Model Switcher, Settings Parity & Option C Favicons', () => {
     expect(setBotSpy).toHaveBeenNthCalledWith(2, 'bot-1', {
       profileId: 'prof-gpt',
       effort: 'high',
+      fallbacks: [],
     });
 
     // Switch back to Host Default from BotDetailPanel -> Model subview

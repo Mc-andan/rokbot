@@ -471,9 +471,9 @@ describe('Milestone M1: OAuth, Hot-Reload, Per-Bot Model Switching, Webhooks & F
   it('supports unified in-process hot-reload (unchanged PID, voice.json cache invalidation, scoped pinnedCandidate clearing, and SSE model-config)', async () => {
     const { dir, server, adminCookie, adminHeaders, adminToken } = await setupServer({ forceDemoLlm: true });
 
-    // /health stays minimal { ok, initialized }
+    // /health exposes { ok, initialized, version, fullVersion, bootId }
     const health = (await (await fetch(`${server.url}/health`)).json()) as Record<string, unknown>;
-    expect(health).toEqual({ ok: true, initialized: true });
+    expect(health).toMatchObject({ ok: true, initialized: true });
 
     const diag1 = (await (await fetch(`${server.url}/admin/api/diagnostics`, { headers: { Cookie: adminCookie } })).json()) as {
       pid: number;

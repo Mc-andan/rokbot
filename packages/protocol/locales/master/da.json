@@ -2974,7 +2974,7 @@
   "Selected": "Valgt",
   "Selected messages will be permanently deleted. This cannot be undone.": "Valgte beskeder slettes permanent. Dette kan ikke fortrydes.",
   "Self-hosted · Your data & memory stay in your control": "Selvhostet · Dine data og hukommelse forbliver under din kontrol",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Selvhostet arbejdsområde til flere platforme · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Selvhostet arbejdsområde til flere platforme · AGPL-3.0-or-later + No Claude",
   "Send": "Send",
   "Send a message to start the conversation": "Send en besked for at starte samtalen",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Send en HTTP POST-anmodning til ovenstående URL med headeren Authorization: Bearer <key> for at udløse denne rutine.",

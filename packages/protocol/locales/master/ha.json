@@ -2974,7 +2974,7 @@
   "Selected": "An zaɓa",
   "Selected messages will be permanently deleted. This cannot be undone.": "Za a goge zaɓaɓɓun saƙonni har abada. Ba za a iya dawo da su ba.",
   "Self-hosted · Your data & memory stay in your control": "Ajiya ta kanka · Bayananka da ƙwaƙwalwa suna ƙarƙashin ikonka",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Wurin aiki na dandamali da yawa na kanka · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Wurin aiki na dandamali da yawa na kanka · AGPL-3.0-or-later + No Claude",
   "Send": "Aika",
   "Send a message to start the conversation": "Aika saƙo don fara tattaunawa",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Aika buƙatar HTTP POST zuwa URL na sama tare da taken Authorization: Bearer <key> don kunna wannan aikin yau da kullun.",

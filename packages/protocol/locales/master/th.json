@@ -2974,7 +2974,7 @@
   "Selected": "เลือกแล้ว",
   "Selected messages will be permanently deleted. This cannot be undone.": "ข้อความที่เลือกจะถูกลบอย่างถาวร และไม่สามารถย้อนกลับได้",
   "Self-hosted · Your data & memory stay in your control": "โฮสต์เอง · ข้อมูลและความจำอยู่ในการควบคุมของคุณ",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "พื้นที่ทำงานหลายแพลตฟอร์มแบบโฮสต์เอง · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "พื้นที่ทำงานหลายแพลตฟอร์มแบบโฮสต์เอง · AGPL-3.0-or-later + No Claude",
   "Send": "ส่ง",
   "Send a message to start the conversation": "ส่งข้อความเพื่อเริ่มการสนทนา",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "ส่งคำขอ HTTP POST ไปยัง URL ด้านบนพร้อมส่วนหัว Authorization: Bearer <key> เพื่อทริกเกอร์งานประจำนี้",

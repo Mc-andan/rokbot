@@ -2974,7 +2974,7 @@
   "Selected": "已选",
   "Selected messages will be permanently deleted. This cannot be undone.": "所选消息将被永久删除，此操作无法撤销。",
   "Self-hosted · Your data & memory stay in your control": "私有部署 · 数据与记忆完全掌握在自己手中",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "私有部署多端原生工作区 · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "私有部署多端原生工作区 · AGPL-3.0-or-later + No Claude",
   "Send": "发送",
   "Send a message to start the conversation": "发送一条消息开始对话",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "向以上地址发送 HTTP POST 请求并携带 Authorization: Bearer <密钥> 标头即可触发此例行任务。",

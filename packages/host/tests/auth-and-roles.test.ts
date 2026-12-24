@@ -23,7 +23,7 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
     // 1. Uninitialized health
     const h0 = await fetch(`${server.url}/health`);
     expect(h0.status).toBe(200);
-    expect(await h0.json()).toEqual({ ok: true, initialized: false });
+    expect(await h0.json()).toMatchObject({ ok: true, initialized: false });
 
     // 2. Setup without CSRF fails 403
     const badSetup = await fetch(`${server.url}/admin/api/setup`, {
@@ -44,7 +44,7 @@ describe('Auth, Pairing, Cookies, CSRF, and Roles', () => {
     expect(adminCookie).toContain('rokbot_admin=');
 
     const h1 = await fetch(`${server.url}/health`);
-    expect(await h1.json()).toEqual({ ok: true, initialized: true });
+    expect(await h1.json()).toMatchObject({ ok: true, initialized: true });
 
     // 4. Pairing-code endpoints and pairingKey auth return 410 Gone
     const pkGet = await fetch(`${server.url}/admin/api/pairing-keys`, {

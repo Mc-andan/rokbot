@@ -2974,7 +2974,7 @@
   "Selected": "Imechaguliwa",
   "Selected messages will be permanently deleted. This cannot be undone.": "Ujumbe uliochaguliwa utafutwa kabisa. Hatua hii haiwezi kutenduliwa.",
   "Self-hosted · Your data & memory stay in your control": "Inajipangisha yenyewe · Data na kumbukumbu zako ziko chini ya udhibiti wako",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Nafasi ya kazi ya mifumo mingi inayojipangisha · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Nafasi ya kazi ya mifumo mingi inayojipangisha · AGPL-3.0-or-later + No Claude",
   "Send": "Tuma",
   "Send a message to start the conversation": "Tuma ujumbe ili kuanza mazungumzo",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Tuma ombi la HTTP POST kwa URL iliyo hapo juu ukiwa na kichwa cha Authorization: Bearer <key> ili kuanzisha utaratibu huu.",

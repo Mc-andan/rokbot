@@ -2974,7 +2974,7 @@
   "Selected": "Вибрано",
   "Selected messages will be permanently deleted. This cannot be undone.": "Вибрані повідомлення буде видалено назавжди. Цю дію неможливо скасувати.",
   "Self-hosted · Your data & memory stay in your control": "Самостійний хостинг · Ваші дані та пам’ять під вашим контролем",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Мультиплатформний робочий простір із самостійним хостингом · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Мультиплатформний робочий простір із самостійним хостингом · AGPL-3.0-or-later + No Claude",
   "Send": "Надіслати",
   "Send a message to start the conversation": "Надішліть повідомлення, щоб почати розмову",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Надішліть HTTP POST-запит на вказаний вище URL із заголовком Authorization: Bearer <key>, щоб запустити цю рутину.",

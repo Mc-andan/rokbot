@@ -2974,7 +2974,7 @@
   "Selected": "Geselecteerd",
   "Selected messages will be permanently deleted. This cannot be undone.": "Geselecteerde berichten worden definitief verwijderd. Dit kan niet ongedaan worden gemaakt.",
   "Self-hosted · Your data & memory stay in your control": "Zelf gehost · Jouw gegevens en geheugen blijven onder jouw controle",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Zelf gehoste multiplatform-werkruimte · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Zelf gehoste multiplatform-werkruimte · AGPL-3.0-or-later + No Claude",
   "Send": "Verzenden",
   "Send a message to start the conversation": "Stuur een bericht om het gesprek te beginnen",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Stuur een HTTP POST-verzoek naar de URL hierboven met de header Authorization: Bearer <key> om deze routine te activeren.",

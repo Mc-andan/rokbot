@@ -2974,7 +2974,7 @@
   "Selected": "Valittu",
   "Selected messages will be permanently deleted. This cannot be undone.": "Valitut viestit poistetaan pysyvästi. Tätä ei voi kumota.",
   "Self-hosted · Your data & memory stay in your control": "Itse isännöity · Tietosi ja muistisi pysyvät hallinnassasi",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Itse isännöity monialustainen työtila · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Itse isännöity monialustainen työtila · AGPL-3.0-or-later + No Claude",
   "Send": "Lähetä",
   "Send a message to start the conversation": "Aloita keskustelu lähettämällä viesti",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Lähetä HTTP POST -pyyntö yllä olevaan URL-osoitteeseen Authorization: Bearer <key> -otsikolla käynnistääksesi tämän rutiinin.",

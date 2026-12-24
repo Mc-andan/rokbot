@@ -2974,7 +2974,7 @@
   "Selected": "Επιλεγμένα",
   "Selected messages will be permanently deleted. This cannot be undone.": "Τα επιλεγμένα μηνύματα θα διαγραφούν οριστικά. Αυτή η ενέργεια δεν αναιρείται.",
   "Self-hosted · Your data & memory stay in your control": "Ιδιωτική φιλοξενία · Τα δεδομένα και η μνήμη παραμένουν υπό τον έλεγχό σας",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Πολυπλατφορμικός χώρος εργασίας ιδιωτικής φιλοξενίας · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Πολυπλατφορμικός χώρος εργασίας ιδιωτικής φιλοξενίας · AGPL-3.0-or-later + No Claude",
   "Send": "Αποστολή",
   "Send a message to start the conversation": "Στείλτε ένα μήνυμα για να ξεκινήσετε τη συνομιλία",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Στείλτε ένα αίτημα HTTP POST στο παραπάνω URL με την κεφαλίδα Authorization: Bearer <key> για να ενεργοποιήσετε αυτή τη ρουτίνα.",

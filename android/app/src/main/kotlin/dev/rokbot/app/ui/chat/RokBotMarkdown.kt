@@ -2990,122 +2990,20 @@ fun StandaloneTableCard(
             }
             .nestedScroll(horizontalScrollSink)
     ) {
-        Box(modifier = Modifier.background(sand.bgCard)) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(scrollState)
-                ) {
-                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                        // Header Row
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
-                        ) {
-                            for (c in 0 until colCount) {
-                                if (c > 0) {
-                                    VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-                                }
-                                val align = resolvedAlignments[c]
-                                val cellText = table.headers.getOrElse(c) { "" }
-                                TableCellBox(
-                                    rawText = cellText,
-                                    textColor = textColor,
-                                    isHeader = true,
-                                    align = align,
-                                    allAgents = allAgents,
-                                    gatewayUrl = gatewayUrl,
-                                    onClickBotChip = onClickBotChip,
-                                    findQuery = findQuery,
-                                    isActiveFindEntry = isActiveFindEntry,
-                                    activeOccurrenceIndex = activeOccurrenceIndex
-                                )
-                            }
-                        }
-                        HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-
-                        // Body Rows (NO zebra striping!)
-                        table.rows.forEachIndexed { rIdx, row ->
-                            if (rIdx > 0) {
-                                HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
-                            ) {
-                                for (c in 0 until colCount) {
-                                    if (c > 0) {
-                                        VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
-                                    }
-                                    val align = resolvedAlignments[c]
-                                    val cellText = row.getOrElse(c) { "" }
-                                    TableCellBox(
-                                        rawText = cellText,
-                                        textColor = textColor,
-                                        isHeader = false,
-                                        align = align,
-                                        allAgents = allAgents,
-                                        gatewayUrl = gatewayUrl,
-                                        onClickBotChip = onClickBotChip,
-                                        findQuery = findQuery,
-                                        isActiveFindEntry = isActiveFindEntry,
-                                        activeOccurrenceIndex = activeOccurrenceIndex
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val showTableScrollTrack by remember(scrollState) {
-                    derivedStateOf { scrollState.maxValue > 0 }
-                }
-                if (showTableScrollTrack) {
-                    val trackWidthRef = remember { intArrayOf(0) }
-                    val thumbW = 26.dp
-                    val thumbWidthPx = with(LocalDensity.current) { thumbW.toPx() }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .height(4.dp)
-                            .onSizeChanged { trackWidthRef[0] = it.width }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(sand.strokeSoft.copy(alpha = 0.5f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .offset {
-                                    val maxVal = scrollState.maxValue
-                                    val frac = if (maxVal > 0) (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) else 0f
-                                    val travelPx = (trackWidthRef[0] - thumbWidthPx).coerceAtLeast(0f)
-                                    IntOffset((travelPx * frac).roundToInt(), 0)
-                                }
-                                .width(thumbW)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(sand.textTertiary)
-                        )
-                    }
-                }
-            }
-
-            // Top-end compact actions: one-tap Copy CSV + fullscreen table expand
-            val context = LocalContext.current
-            val isZh = LocalIsChinese.current
+        val context = LocalContext.current
+        val isZh = LocalIsChinese.current
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(sand.bgCard)
+        ) {
+            // Dedicated top utility bar above the header row (matching Web & iOS) so Copy CSV never overlaps columns
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
             ) {
                 Surface(
                     onClick = {
@@ -3114,7 +3012,7 @@ fun StandaloneTableCard(
                         Toast.makeText(context, if (isZh) "已复制 CSV" else "Copied CSV", Toast.LENGTH_SHORT).show()
                     },
                     shape = CircleShape,
-                    color = sand.bgCardOpaque.copy(alpha = 0.90f),
+                    color = sand.bgCardOpaque,
                     border = BorderStroke(0.5.dp, sand.strokeSoft),
                     modifier = Modifier.height(26.dp)
                 ) {
@@ -3143,7 +3041,7 @@ fun StandaloneTableCard(
                         showFullscreenReader = true
                     },
                     shape = CircleShape,
-                    color = sand.bgCardOpaque.copy(alpha = 0.90f),
+                    color = sand.bgCardOpaque,
                     border = BorderStroke(0.5.dp, sand.strokeSoft),
                     modifier = Modifier.size(26.dp)
                 ) {
@@ -3155,6 +3053,111 @@ fun StandaloneTableCard(
                             modifier = Modifier.size(13.dp)
                         )
                     }
+                }
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+            ) {
+                Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                    // Header Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                    ) {
+                        for (c in 0 until colCount) {
+                            if (c > 0) {
+                                VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                            }
+                            val align = resolvedAlignments[c]
+                            val cellText = table.headers.getOrElse(c) { "" }
+                            TableCellBox(
+                                rawText = cellText,
+                                textColor = textColor,
+                                isHeader = true,
+                                align = align,
+                                allAgents = allAgents,
+                                gatewayUrl = gatewayUrl,
+                                onClickBotChip = onClickBotChip,
+                                findQuery = findQuery,
+                                isActiveFindEntry = isActiveFindEntry,
+                                activeOccurrenceIndex = activeOccurrenceIndex
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+
+                    // Body Rows (NO zebra striping!)
+                    table.rows.forEachIndexed { rIdx, row ->
+                        if (rIdx > 0) {
+                            HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            for (c in 0 until colCount) {
+                                if (c > 0) {
+                                    VerticalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
+                                }
+                                val align = resolvedAlignments[c]
+                                val cellText = row.getOrElse(c) { "" }
+                                TableCellBox(
+                                    rawText = cellText,
+                                    textColor = textColor,
+                                    isHeader = false,
+                                    align = align,
+                                    allAgents = allAgents,
+                                    gatewayUrl = gatewayUrl,
+                                    onClickBotChip = onClickBotChip,
+                                    findQuery = findQuery,
+                                    isActiveFindEntry = isActiveFindEntry,
+                                    activeOccurrenceIndex = activeOccurrenceIndex
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val showTableScrollTrack by remember(scrollState) {
+                derivedStateOf { scrollState.maxValue > 0 }
+            }
+            if (showTableScrollTrack) {
+                val trackWidthRef = remember { intArrayOf(0) }
+                val thumbW = 26.dp
+                val thumbWidthPx = with(LocalDensity.current) { thumbW.toPx() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .height(4.dp)
+                        .onSizeChanged { trackWidthRef[0] = it.width }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(sand.strokeSoft.copy(alpha = 0.5f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                val maxVal = scrollState.maxValue
+                                val frac = if (maxVal > 0) (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f) else 0f
+                                val travelPx = (trackWidthRef[0] - thumbWidthPx).coerceAtLeast(0f)
+                                IntOffset((travelPx * frac).roundToInt(), 0)
+                            }
+                            .width(thumbW)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(sand.textTertiary)
+                    )
                 }
             }
         }

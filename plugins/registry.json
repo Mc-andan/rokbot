@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "registryName": "RokBot Extensions Registry",
-  "updatedAt": "2026-12-23T11:29:19.285Z",
+  "updatedAt": "2026-12-24T20:16:45.247Z",
   "plugins": [
     {
       "id": "agy-remote",
@@ -33,7 +33,7 @@
         "linux"
       ],
       "bundleUrl": "https://updates.rokbot.cosfoc.com/plugins/bundles/agy-remote-1.1.0.json",
-      "sha256": "61bee36e675a6313b44d6ffc265cc806b47901e4ea3fb7ec5bde14ef1c37e62d",
+      "sha256": "54ae06cecb6800e6550e79007e4f116d1d5923a28eb5ca9ee1a83e7c22a82e91",
       "bundle": {
         "manifest": {
           "id": "agy-remote",
@@ -48,7 +48,7 @@
             "en": "Automatically discovers Antigravity Desktop on this machine, hosts an embedded proxy, and forwards traffic via Tailcat P2P or the existing RokBot connection."
           },
           "author": "RokBot",
-          "license": "PolyForm-Noncommercial-1.0.0",
+          "license": "LicenseRef-AGPL-3.0-or-later-NoClaude",
           "category": "development",
           "tags": [
             "antigravity",
@@ -90,7 +90,7 @@
           {
             "path": "rokbot-plugin.json",
             "encoding": "utf8",
-            "content": "{\n  \"id\": \"agy-remote\",\n  \"apiVersion\": 1,\n  \"version\": \"1.1.0\",\n  \"name\": {\n    \"zh\": \"反重力远程 (AGY Remote)\",\n    \"en\": \"AGY Remote\"\n  },\n  \"description\": {\n    \"zh\": \"自动发现本机 Antigravity 桌面端端口并自动托管代理，优先通过 Tailcat P2P 或现有 RokBot 连接转发，无需手动运行 proxy.mjs 或配置公网域名。\",\n    \"en\": \"Automatically discovers Antigravity Desktop on this machine, hosts an embedded proxy, and forwards traffic via Tailcat P2P or the existing RokBot connection.\"\n  },\n  \"author\": \"RokBot\",\n  \"license\": \"PolyForm-Noncommercial-1.0.0\",\n  \"category\": \"development\",\n  \"tags\": [\"antigravity\", \"remote\", \"tailcat\", \"auto-discovery\", \"ports\"],\n  \"icon\": \"terminal\",\n  \"experimental\": false,\n  \"platforms\": [\"darwin\", \"win32\", \"linux\"],\n  \"entry\": \"index.mjs\",\n  \"permissions\": {\n    \"network\": [\"local\", \"tailcat\"],\n    \"filesystem\": \"read-daemon\",\n    \"shell\": false\n  },\n  \"ui\": {\n    \"entry\": \"ui/index.html\",\n    \"title\": {\n      \"zh\": \"AGY Remote 控制台\",\n      \"en\": \"AGY Remote Console\"\n    }\n  }\n}\n"
+            "content": "{\n  \"id\": \"agy-remote\",\n  \"apiVersion\": 1,\n  \"version\": \"1.1.0\",\n  \"name\": {\n    \"zh\": \"反重力远程 (AGY Remote)\",\n    \"en\": \"AGY Remote\"\n  },\n  \"description\": {\n    \"zh\": \"自动发现本机 Antigravity 桌面端端口并自动托管代理，优先通过 Tailcat P2P 或现有 RokBot 连接转发，无需手动运行 proxy.mjs 或配置公网域名。\",\n    \"en\": \"Automatically discovers Antigravity Desktop on this machine, hosts an embedded proxy, and forwards traffic via Tailcat P2P or the existing RokBot connection.\"\n  },\n  \"author\": \"RokBot\",\n  \"license\": \"LicenseRef-AGPL-3.0-or-later-NoClaude\",\n  \"category\": \"development\",\n  \"tags\": [\"antigravity\", \"remote\", \"tailcat\", \"auto-discovery\", \"ports\"],\n  \"icon\": \"terminal\",\n  \"experimental\": false,\n  \"platforms\": [\"darwin\", \"win32\", \"linux\"],\n  \"entry\": \"index.mjs\",\n  \"permissions\": {\n    \"network\": [\"local\", \"tailcat\"],\n    \"filesystem\": \"read-daemon\",\n    \"shell\": false\n  },\n  \"ui\": {\n    \"entry\": \"ui/index.html\",\n    \"title\": {\n      \"zh\": \"AGY Remote 控制台\",\n      \"en\": \"AGY Remote Console\"\n    }\n  }\n}\n"
           },
           {
             "path": "ui/app.css",

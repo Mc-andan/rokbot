@@ -2974,7 +2974,7 @@
   "Selected": "Vybráno",
   "Selected messages will be permanently deleted. This cannot be undone.": "Vybrané zprávy budou trvale smazány. Tuto akci nelze vrátit.",
   "Self-hosted · Your data & memory stay in your control": "Vlastní hostování · Vaše data a paměť zůstávají pod vaší kontrolou",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Multiplatformní pracovní prostor na vlastním serveru · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Multiplatformní pracovní prostor na vlastním serveru · AGPL-3.0-or-later + No Claude",
   "Send": "Odeslat",
   "Send a message to start the conversation": "Odešlete zprávu a začněte konverzaci",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Pro spuštění této rutiny odešlete požadavek HTTP POST na výše uvedenou URL s hlavičkou Authorization: Bearer <key>.",

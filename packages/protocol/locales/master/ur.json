@@ -2974,7 +2974,7 @@
   "Selected": "منتخب شدہ",
   "Selected messages will be permanently deleted. This cannot be undone.": "منتخب کردہ پیغامات مستقل طور پر حذف ہو جائیں گے۔ اسے واپس نہیں لیا جا سکتا۔",
   "Self-hosted · Your data & memory stay in your control": "سیلف ہوسٹڈ · آپ کا ڈیٹا اور میموری آپ کے کنٹرول میں رہتی ہے",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "سیلف ہوسٹڈ ملٹی پلیٹ فارم ورک اسپیس · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "سیلف ہوسٹڈ ملٹی پلیٹ فارم ورک اسپیس · AGPL-3.0-or-later + No Claude",
   "Send": "بھیجیں",
   "Send a message to start the conversation": "گفتگو شروع کرنے کے لیے ایک پیغام بھیجیں",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "اس روٹین کو ٹریگر کرنے کے لیے اوپر دیے گئے URL پر Authorization: Bearer <key> ہیڈر کے ساتھ HTTP POST درخواست بھیجیں۔",

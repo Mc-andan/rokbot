@@ -2974,7 +2974,7 @@
   "Selected": "தேர்ந்தெடுக்கப்பட்டது",
   "Selected messages will be permanently deleted. This cannot be undone.": "தேர்ந்தெடுக்கப்பட்ட செய்திகள் நிரந்தரமாக நீக்கப்படும். இதைத் திரும்பப் பெற முடியாது.",
   "Self-hosted · Your data & memory stay in your control": "சுய-ஹோஸ்ட் செய்யப்பட்டது · உங்கள் தரவு & நினைவகம் உங்கள் கட்டுப்பாட்டில் இருக்கும்",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "சுய-ஹோஸ்ட் செய்யப்பட்ட பன்முகப் பணியிடம் · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "சுய-ஹோஸ்ட் செய்யப்பட்ட பன்முகப் பணியிடம் · AGPL-3.0-or-later + No Claude",
   "Send": "அனுப்பு",
   "Send a message to start the conversation": "உரையாடலைத் தொடங்க ஒரு செய்தியை அனுப்பவும்",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "இந்த வழக்கமான பணியைத் தூண்ட, Authorization: Bearer <key> தலைப்புடன் மேலே உள்ள URL-க்கு HTTP POST கோரிக்கையை அனுப்பவும்.",

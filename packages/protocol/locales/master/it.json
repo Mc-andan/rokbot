@@ -2974,7 +2974,7 @@
   "Selected": "Selezionati",
   "Selected messages will be permanently deleted. This cannot be undone.": "I messaggi selezionati verranno eliminati definitivamente. L'operazione è irreversibile.",
   "Self-hosted · Your data & memory stay in your control": "Self-hosted · Dati e memoria sempre sotto il tuo controllo",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Area di lavoro multipiattaforma self-hosted · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Area di lavoro multipiattaforma self-hosted · AGPL-3.0-or-later + No Claude",
   "Send": "Invia",
   "Send a message to start the conversation": "Invia un messaggio per iniziare la conversazione",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Invia una richiesta HTTP POST all'URL qui sopra con l'intestazione Authorization: Bearer <key> per attivare questa routine.",

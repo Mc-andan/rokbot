@@ -11,7 +11,7 @@
     "en": "Automatically discovers Antigravity Desktop on this machine, hosts an embedded proxy, and forwards traffic via Tailcat P2P or the existing RokBot connection."
   },
   "author": "RokBot",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "LicenseRef-AGPL-3.0-or-later-NoClaude",
   "category": "development",
   "tags": ["antigravity", "remote", "tailcat", "auto-discovery", "ports"],
   "icon": "terminal",

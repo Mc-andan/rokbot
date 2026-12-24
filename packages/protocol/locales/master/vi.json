@@ -2974,7 +2974,7 @@
   "Selected": "Đã chọn",
   "Selected messages will be permanently deleted. This cannot be undone.": "Các tin nhắn đã chọn sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.",
   "Self-hosted · Your data & memory stay in your control": "Tự lưu trữ · Dữ liệu & bộ nhớ luôn trong tầm kiểm soát của bạn",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Không gian làm việc đa nền tảng tự lưu trữ · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Không gian làm việc đa nền tảng tự lưu trữ · AGPL-3.0-or-later + No Claude",
   "Send": "Gửi",
   "Send a message to start the conversation": "Gửi tin nhắn để bắt đầu cuộc trò chuyện",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Gửi yêu cầu HTTP POST tới URL ở trên kèm tiêu đề Authorization: Bearer <key> để kích hoạt tác vụ định kỳ này.",

@@ -2974,7 +2974,7 @@
   "Selected": "ఎంచుకున్నవి",
   "Selected messages will be permanently deleted. This cannot be undone.": "ఎంచుకున్న సందేశాలు శాశ్వతంగా తొలగించబడతాయి. దీనిని రద్దు చేయలేరు.",
   "Self-hosted · Your data & memory stay in your control": "సెల్ఫ్-హోస్టెడ్ · మీ డేటా & మెమరీ మీ నియంత్రణలోనే ఉంటాయి",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "సెల్ఫ్-హోస్టెడ్ బహుళ-ప్లాట్‌ఫారమ్ వర్క్‌స్పేస్ · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "సెల్ఫ్-హోస్టెడ్ బహుళ-ప్లాట్‌ఫారమ్ వర్క్‌స్పేస్ · AGPL-3.0-or-later + No Claude",
   "Send": "పంపండి",
   "Send a message to start the conversation": "సంభాషణ ప్రారంభించడానికి సందేశం పంపండి",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "ఈ రొటీన్‌ను ట్రిగ్గర్ చేయడానికి Authorization: Bearer <key> హెడర్‌తో పై URL కు HTTP POST అభ్యర్థనను పంపండి.",

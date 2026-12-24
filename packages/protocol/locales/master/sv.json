@@ -2974,7 +2974,7 @@
   "Selected": "Valda",
   "Selected messages will be permanently deleted. This cannot be undone.": "Valda meddelanden raderas permanent. Detta går inte att ångra.",
   "Self-hosted · Your data & memory stay in your control": "Egen drift · Dina data och minnen förblir under din kontroll",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "Egen drift, plattformsoberoende arbetsyta · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "Egen drift, plattformsoberoende arbetsyta · AGPL-3.0-or-later + No Claude",
   "Send": "Skicka",
   "Send a message to start the conversation": "Skicka ett meddelande för att starta konversationen",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "Skicka en HTTP POST-begäran till URL:en ovan med headern Authorization: Bearer <key> för att utlösa denna rutin.",

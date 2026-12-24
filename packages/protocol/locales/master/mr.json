@@ -2974,7 +2974,7 @@
   "Selected": "निवडलेले",
   "Selected messages will be permanently deleted. This cannot be undone.": "निवडलेले संदेश कायमचे हटवले जातील. ही कृती पूर्ववत करता येणार नाही.",
   "Self-hosted · Your data & memory stay in your control": "स्व-होस्टेड · तुमचा डेटा आणि मेमरी तुमच्या नियंत्रणात राहते",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "स्व-होस्टेड बहु-प्लॅटफॉर्म कार्यक्षेत्र · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "स्व-होस्टेड बहु-प्लॅटफॉर्म कार्यक्षेत्र · AGPL-3.0-or-later + No Claude",
   "Send": "पाठवा",
   "Send a message to start the conversation": "संभाषण सुरू करण्यासाठी संदेश पाठवा",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "हा दिनक्रम ट्रिगर करण्यासाठी Authorization: Bearer <key> हेडरसह वरील URL वर HTTP POST विनंती पाठवा.",

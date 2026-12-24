@@ -11,4 +11,4 @@ docker compose up -d --build
 
 ## License
 
-[PolyForm Noncommercial License 1.0.0](../LICENSE) (`PolyForm-Noncommercial-1.0.0`). Commercial use is prohibited.
+[GNU AGPL-3.0-or-later + No Claude Exclusion Rider](../LICENSE) (`LicenseRef-AGPL-3.0-or-later-NoClaude`). Free to self-host and modify under network-copyleft terms (including the No Claude Exclusion Rider). Separate commercial licenses are available.

@@ -2974,7 +2974,7 @@
   "Selected": "নির্বাচিত",
   "Selected messages will be permanently deleted. This cannot be undone.": "নির্বাচিত বার্তাগুলো স্থায়ীভাবে মুছে ফেলা হবে। এটি আর ফিরিয়ে আনা যাবে না।",
   "Self-hosted · Your data & memory stay in your control": "সেলফ-হোস্টেড · আপনার ডেটা ও মেমোরি আপনার নিয়ন্ত্রণেই থাকে",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "সেলফ-হোস্টেড মাল্টি-প্ল্যাটফর্ম ওয়ার্কস্পেস · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "সেলফ-হোস্টেড মাল্টি-প্ল্যাটফর্ম ওয়ার্কস্পেস · AGPL-3.0-or-later + No Claude",
   "Send": "পাঠান",
   "Send a message to start the conversation": "কথোপকথন শুরু করতে একটি বার্তা পাঠান",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "এই রুটিন ট্রিগার করতে Authorization: Bearer <key> হেডারসহ উপরের URL-এ একটি HTTP POST অনুরোধ পাঠান।",

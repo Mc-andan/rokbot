@@ -2719,8 +2719,8 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
             </div>
             <div className="text-[11.5px] text-[var(--rok-text-muted)]">
               {bi(
-                '私有部署多端原生工作区 · PolyForm Noncommercial 1.0.0',
-                'Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0',
+                '私有部署多端原生工作区 · AGPL-3.0-or-later + No Claude',
+                'Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude',
                 lang,
               )}
             </div>

@@ -2974,7 +2974,7 @@
   "Selected": "選択済み",
   "Selected messages will be permanently deleted. This cannot be undone.": "選択したメッセージは完全に削除されます。この操作は元に戻せません。",
   "Self-hosted · Your data & memory stay in your control": "セルフホスト · データと記憶はあなたの手元に",
-  "Self-hosted multi-platform workspace · PolyForm Noncommercial 1.0.0": "セルフホスト型マルチプラットフォームワークスペース · PolyForm Noncommercial 1.0.0",
+  "Self-hosted multi-platform workspace · AGPL-3.0-or-later + No Claude": "セルフホスト型マルチプラットフォームワークスペース · AGPL-3.0-or-later + No Claude",
   "Send": "送信",
   "Send a message to start the conversation": "メッセージを送信して会話を始める",
   "Send an HTTP POST request to the URL above with the Authorization: Bearer <key> header to trigger this routine.": "このルーティンを実行するには、上の URL に Authorization: Bearer <key> ヘッダーを付けて HTTP POST リクエストを送信してください。",

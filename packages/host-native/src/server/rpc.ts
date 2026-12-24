@@ -2210,7 +2210,7 @@ export class RpcRouter {
       case 'getSubagents': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        return { items: [] };
+        return { items: this.deps.kernel.listSubagents(id) };
       }
 
       case 'getAgentTasks': {

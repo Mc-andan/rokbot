@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BoxMode } from './box/client.js';
 import { runAdminCli, runConfigCli, runDoctorCli } from './cli-commands.js';
+import { installModelRejectionGuard } from './kernel/engine/model-rejection-guard.js';
 import { createHostServer } from './server/app.js';
 import {
   buildLegacyMigrationPreview,
@@ -289,6 +290,7 @@ async function main() {
   }
 
   await server.start(true);
+  installModelRejectionGuard();
 
   const adminUser = server.db.getFirstAdminUser();
   const publicUrl = (process.env.ROKBOT_PUBLIC_URL?.trim() || server.url).replace(/\/+$/, '');

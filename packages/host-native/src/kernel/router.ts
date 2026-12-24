@@ -29,14 +29,53 @@ import type { ModelOAuthManager } from './oauth-providers.js';
 import { createCursorChatFetch, fetchCursorModels } from './providers/cursor-adapter.js';
 import { DemoLlmProvider } from './providers/demo.js';
 import { createProvider } from './providers/index.js';
+import {
+  isInputTokenLimitError,
+  isQuotaExhaustedError,
+  parseContextLimitDetailsFromError,
+} from './providers/model-errors.js';
+import {
+  clampSupportedEffort,
+  extractProviderContextWindow,
+  extractProviderEfforts,
+  summaryThresholdFor,
+} from './providers/model-policy.js';
 import { joinUrl } from './providers/sse-lines.js';
-import { ProviderError, type FetchLike, type LlmProvider, type StreamEvent, type StreamRequest } from './providers/types.js';
+import {
+  createProviderAdaptationState,
+  ProviderError,
+  type FetchLike,
+  type LlmProvider,
+  type ProviderAdaptationState,
+  type StreamEvent,
+  type StreamRequest,
+} from './providers/types.js';
+
+export const OBSERVED_CEILING_TTL_MS = 6 * 60 * 60 * 1000;
+export const OBSERVED_PERSIST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_OBSERVED_CEILINGS = 256;
+export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_ADAPTATIONS = 256;
+const OBSERVED_CEILINGS_SCOPE = 'model_observed_ceilings';
+
+interface ObservedCeilingEntry {
+  contextWindowTokens: number;
+  summaryThresholdTokens: number;
+  observedAt: number;
+  confirmCount: number;
+  persisted: boolean;
+}
+
+function candidateAdaptationKey(apiFormat: string, baseUrl: string, model: string): string {
+  return `${apiFormat}\n${baseUrl}\n${model}`;
+}
 
 export interface ResolvedCandidate {
   providerId: string;
   profileId: string;
   model: string;
   effort: string;
+  efforts?: readonly string[];
   contextWindowTokens: number;
   summaryThresholdTokens: number;
   provider: LlmProvider;
@@ -66,6 +105,9 @@ export class ModelRouter {
   private readonly routingLog: RoutingLogEntry[] = [];
   private readonly demoProvider = new DemoLlmProvider('prov-demo');
   private readonly providerCooldownUntil = new Map<string, number>();
+  private readonly routeCooldownUntil = new Map<string, number>();
+  private readonly adaptationStates = new Map<string, ProviderAdaptationState>();
+  private readonly observedCeilings = new Map<string, ObservedCeilingEntry>();
   private readonly pinnedCandidate = new Map<string, { profileId: string; primaryProfileId: string; expiresAtMs: number }>();
   private oauthManager?: ModelOAuthManager;
   private magpiePlugins?: MagpiePluginHost;
@@ -362,6 +404,8 @@ export class ModelRouter {
     };
     this.db.saveModelConfig(nextConfig, 'ok', null);
     this.providerCooldownUntil.clear();
+    this.routeCooldownUntil.clear();
+    this.adaptationStates.clear();
     this.pinnedCandidate.clear();
     return this.getPublicResponse(true);
   }
@@ -376,6 +420,8 @@ export class ModelRouter {
       }
     } else {
       this.providerCooldownUntil.clear();
+      this.routeCooldownUntil.clear();
+      this.adaptationStates.clear();
       this.pinnedCandidate.clear();
     }
     const row = this.db.getModelConfigRow();
@@ -383,6 +429,137 @@ export class ModelRouter {
       this.db.saveModelConfig(row.config, 'ok', null);
     }
     return this.getPublicResponse(true);
+  }
+
+  clearObservedContextCeilings(): void {
+    this.observedCeilings.clear();
+    try {
+      this.db.setJsonScope(OBSERVED_CEILINGS_SCOPE, {});
+    } catch {
+      // ignore if DB closed
+    }
+  }
+
+  private getAdaptationState(apiFormat: string, baseUrl: string, model: string): ProviderAdaptationState {
+    const key = candidateAdaptationKey(apiFormat, baseUrl, model);
+    let state = this.adaptationStates.get(key);
+    if (state) {
+      this.adaptationStates.delete(key);
+      this.adaptationStates.set(key, state);
+      return state;
+    }
+    state = createProviderAdaptationState();
+    if (this.adaptationStates.size >= MAX_ADAPTATIONS) {
+      const oldest = this.adaptationStates.keys().next().value;
+      if (oldest !== undefined) this.adaptationStates.delete(oldest);
+    }
+    this.adaptationStates.set(key, state);
+    return state;
+  }
+
+  getObservedContextCeiling(
+    apiFormat: string,
+    baseUrl: string,
+    model: string,
+    now = Date.now(),
+  ): { contextWindowTokens: number; summaryThresholdTokens: number } | undefined {
+    const key = candidateAdaptationKey(apiFormat, baseUrl, model);
+    const mem = this.observedCeilings.get(key);
+    if (mem && now - mem.observedAt < OBSERVED_CEILING_TTL_MS) {
+      return {
+        contextWindowTokens: mem.contextWindowTokens,
+        summaryThresholdTokens: mem.summaryThresholdTokens,
+      };
+    }
+    if (mem) this.observedCeilings.delete(key);
+    try {
+      const persisted = this.db.getJsonScope<Record<string, ObservedCeilingEntry>>(OBSERVED_CEILINGS_SCOPE, {});
+      const entry = persisted[key];
+      if (
+        entry &&
+        Number.isSafeInteger(entry.contextWindowTokens) &&
+        entry.contextWindowTokens >= 1_024 &&
+        now - entry.observedAt < OBSERVED_PERSIST_TTL_MS
+      ) {
+        return {
+          contextWindowTokens: entry.contextWindowTokens,
+          summaryThresholdTokens: entry.summaryThresholdTokens,
+        };
+      }
+    } catch {
+      // ignore read errors
+    }
+    return undefined;
+  }
+
+  recordObservedContextCeiling(
+    cand: Pick<ResolvedCandidate, 'model' | 'contextWindowTokens' | 'providerConfig' | 'provider'>,
+    errorMessage: string,
+    maxTokens?: number,
+    now = Date.now(),
+  ): ObservedCeilingEntry | null {
+    const parsed = parseContextLimitDetailsFromError(errorMessage);
+    const observedLimit = parsed?.limit;
+    if (!observedLimit || !Number.isSafeInteger(observedLimit) || observedLimit < 1_024) return null;
+    const apiFormat = cand.providerConfig?.apiFormat ?? cand.provider.apiFormat;
+    const baseUrl = cand.providerConfig?.baseUrl ?? '';
+    const key = candidateAdaptationKey(apiFormat, baseUrl, cand.model);
+
+    let existing = this.observedCeilings.get(key);
+    if (existing && now - existing.observedAt >= OBSERVED_CEILING_TTL_MS) {
+      this.observedCeilings.delete(key);
+      existing = undefined;
+    }
+
+    const effectiveWindow = existing?.contextWindowTokens ?? cand.contextWindowTokens ?? 0;
+    if (effectiveWindow > 0 && observedLimit > effectiveWindow) return null;
+
+    const observedThreshold = summaryThresholdFor(observedLimit, {
+      apiFormat,
+      model: cand.model,
+      maxTokens,
+      outputReserve: parsed.reserve,
+    });
+    const nextWindow = existing ? Math.min(existing.contextWindowTokens, observedLimit) : observedLimit;
+    const nextThreshold =
+      nextWindow === observedLimit
+        ? observedThreshold
+        : Math.min(existing!.summaryThresholdTokens, observedThreshold);
+    const confirmCount =
+      existing && existing.contextWindowTokens === observedLimit ? existing.confirmCount + 1 : 1;
+    const shouldPersist = Boolean(parsed.isComparison || confirmCount >= 2);
+    const entry: ObservedCeilingEntry = {
+      contextWindowTokens: nextWindow,
+      summaryThresholdTokens: nextThreshold,
+      observedAt: now,
+      confirmCount,
+      persisted: Boolean(existing?.persisted || shouldPersist),
+    };
+
+    if (existing) {
+      this.observedCeilings.delete(key);
+    } else if (this.observedCeilings.size >= MAX_OBSERVED_CEILINGS) {
+      for (const [k, v] of this.observedCeilings) {
+        if (now - v.observedAt >= OBSERVED_CEILING_TTL_MS) this.observedCeilings.delete(k);
+      }
+      while (this.observedCeilings.size >= MAX_OBSERVED_CEILINGS) {
+        const oldest = this.observedCeilings.keys().next().value;
+        if (oldest === undefined) break;
+        this.observedCeilings.delete(oldest);
+      }
+    }
+    this.observedCeilings.set(key, entry);
+
+    if (shouldPersist) {
+      try {
+        const all = this.db.getJsonScope<Record<string, ObservedCeilingEntry>>(OBSERVED_CEILINGS_SCOPE, {});
+        all[key] = entry;
+        this.db.setJsonScope(OBSERVED_CEILINGS_SCOPE, all);
+      } catch {
+        // ignore persistence failure
+      }
+    }
+    return entry;
   }
 
   snapshotRoute(agentId: string, scenario?: ScenarioKey): TurnRouteSnapshot {
@@ -459,18 +636,29 @@ export class ModelRouter {
             this.opts.fetchImpl,
           );
 
+      const baseCtx = profile.contextWindowTokens ?? 128_000;
+      const baseSummary = profile.summaryThresholdTokens ?? 96_000;
+      const observed = this.getObservedContextCeiling(provCfg.apiFormat, provCfg.baseUrl, profile.model, now);
+      const effectiveCtx = observed ? Math.min(baseCtx, observed.contextWindowTokens) : baseCtx;
+      const effectiveSummary = observed
+        ? Math.min(baseSummary, observed.summaryThresholdTokens, Math.max(1, effectiveCtx - 1))
+        : baseSummary;
+      const clampedEffort = clampSupportedEffort(item.effort, profile.efforts) ?? item.effort;
+
       const cand: ResolvedCandidate = {
         providerId: provCfg.id,
         profileId: profile.id,
         model: profile.model,
-        effort: item.effort,
-        contextWindowTokens: profile.contextWindowTokens ?? 128_000,
-        summaryThresholdTokens: profile.summaryThresholdTokens ?? 96_000,
+        effort: clampedEffort,
+        ...(profile.efforts && profile.efforts.length > 0 ? { efforts: profile.efforts } : {}),
+        contextWindowTokens: effectiveCtx,
+        summaryThresholdTokens: effectiveSummary,
         provider,
         providerConfig: provCfg,
       };
-      const coolUntil = this.providerCooldownUntil.get(provCfg.id) ?? 0;
-      if (coolUntil > now) {
+      const provCoolUntil = this.providerCooldownUntil.get(provCfg.id) ?? 0;
+      const routeCoolUntil = this.routeCooldownUntil.get(profile.id) ?? 0;
+      if (Math.max(provCoolUntil, routeCoolUntil) > now) {
         cooled.push(cand);
       } else {
         healthy.push(cand);
@@ -483,7 +671,13 @@ export class ModelRouter {
     const primaryProfileId = ordered[0]?.profileId ?? '';
     if (pinned && pinned.expiresAtMs > now && pinned.primaryProfileId === primaryProfileId) {
       const idx = out.findIndex((c) => c.profileId === pinned.profileId);
-      if (idx > 0 && (this.providerCooldownUntil.get(out[idx]!.providerId) ?? 0) <= now) {
+      if (
+        idx > 0 &&
+        Math.max(
+          this.providerCooldownUntil.get(out[idx]!.providerId) ?? 0,
+          this.routeCooldownUntil.get(out[idx]!.profileId) ?? 0,
+        ) <= now
+      ) {
         const [chosen] = out.splice(idx, 1);
         if (chosen) out.unshift(chosen);
       }
@@ -595,16 +789,19 @@ export class ModelRouter {
     scenario?: ScenarioKey,
     snapshot?: TurnRouteSnapshot,
   ): AsyncGenerator<{ event: StreamEvent; candidate: ResolvedCandidate }, void, void> {
-    const candidates = this.resolveCandidates(agentId, scenario, snapshot);
+    let candidates = this.resolveCandidates(agentId, scenario, snapshot);
     const pinKey = `${agentId}:${scenario ?? 'chat'}`;
     let lastError: unknown;
 
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i]!;
-      let emittedAny = false;
+      let emittedVisibleOutput = false;
       let strippedParams = false;
       let retriedOAuth = false;
       let activeProvider: LlmProvider | null = null;
+      const adaptation = cand.providerConfig
+        ? this.getAdaptationState(cand.providerConfig.apiFormat, cand.providerConfig.baseUrl, cand.model)
+        : undefined;
       attemptLoop: while (true) {
         try {
           if (!activeProvider) {
@@ -615,11 +812,20 @@ export class ModelRouter {
             model: cand.model,
             effort: strippedParams ? 'default' : cand.effort,
             ...(strippedParams ? { temperature: undefined } : {}),
+            ...(cand.efforts ? { efforts: cand.efforts } : {}),
+            ...(adaptation ? { providerAdaptation: adaptation } : {}),
+            promptCache: req.promptCache ?? true,
+            statelessReasoning: req.statelessReasoning ?? true,
           })) {
-            emittedAny = true;
+            // Hidden reasoning, its signature, and usage events do not escape to the user.
+            // Fallback remains safe until visible text or a tool call is emitted.
+            if (event.type === 'text' || event.type === 'tool-call') {
+              emittedVisibleOutput = true;
+            }
             yield { event, candidate: cand };
           }
           this.providerCooldownUntil.delete(cand.providerId);
+          this.routeCooldownUntil.delete(cand.profileId);
           this.pinnedCandidate.set(pinKey, {
             profileId: cand.profileId,
             primaryProfileId: candidates[0]?.profileId ?? cand.profileId,
@@ -640,10 +846,20 @@ export class ModelRouter {
           lastError = err;
           const errMsg = err instanceof Error ? err.message : String(err);
           const status = err instanceof ProviderError ? err.status : null;
-          // OAuth 401 forced refresh + retry once before streaming output starts
+          const code = err instanceof ProviderError ? err.code : undefined;
+          const retryAfter = err instanceof ProviderError ? err.retryAfterMs : undefined;
+
+          // Learn observed provider context ceilings from overflow errors.
+          if (
+            isInputTokenLimitError({ status, code, message: errMsg })
+          ) {
+            this.recordObservedContextCeiling(cand, errMsg, req.maxOutputTokens);
+          }
+
+          // OAuth 401 forced refresh + retry once before visible output starts
           if (
             activeProvider !== null &&
-            !emittedAny &&
+            !emittedVisibleOutput &&
             !retriedOAuth &&
             status === 401 &&
             !this.isDemoForced() &&
@@ -661,7 +877,7 @@ export class ModelRouter {
           }
           // Adaptive unsupported-param drop (e.g. reasoning_effort / temperature unsupported)
           if (
-            !emittedAny &&
+            !emittedVisibleOutput &&
             !strippedParams &&
             status === 400 &&
             /(?:unsupported|unknown|invalid).*(?:effort|reasoning|temperature|parameter)/i.test(errMsg)
@@ -670,17 +886,37 @@ export class ModelRouter {
             continue attemptLoop;
           }
 
-          const isQuotaErr = /quota|billing|insufficient_quota|credit balance/i.test(errMsg);
+          const isQuotaErr = isQuotaExhaustedError({ status, code, message: errMsg });
+          const now = Date.now();
           if (isQuotaErr) {
-            this.providerCooldownUntil.set(cand.providerId, Date.now() + 5 * 60_000);
-          } else if (status === 429 || (status !== null && status >= 500)) {
-            this.providerCooldownUntil.set(cand.providerId, Date.now() + 15_000);
+            this.providerCooldownUntil.set(cand.providerId, now + MAX_ROUTE_COOLDOWN_MS);
+            // Skip subsequent candidates sharing the exact same exhausted API key.
+            const exhaustedKey = cand.providerConfig?.apiKey;
+            if (exhaustedKey) {
+              const before = candidates.slice(0, i + 1);
+              const later = candidates.slice(i + 1).filter((item) => item.providerConfig?.apiKey !== exhaustedKey);
+              candidates = [...before, ...later];
+            }
+          } else if (
+            status === 429 ||
+            status === 503 ||
+            status === 529 ||
+            code === 'overloaded_error'
+          ) {
+            const waitMs =
+              retryAfter !== undefined && Number.isFinite(retryAfter) && retryAfter > 0
+                ? Math.min(retryAfter, MAX_ROUTE_COOLDOWN_MS)
+                : 15_000;
+            this.routeCooldownUntil.set(cand.profileId, now + waitMs);
+            this.providerCooldownUntil.set(cand.providerId, now + waitMs);
+          } else if (status !== null && status >= 500) {
+            this.routeCooldownUntil.set(cand.profileId, now + 15_000);
           } else if (status === 401 || status === 402 || status === 403) {
-            this.providerCooldownUntil.set(cand.providerId, Date.now() + 60_000);
+            this.providerCooldownUntil.set(cand.providerId, now + 60_000);
           }
 
           this.recordLog({
-            atMs: Date.now(),
+            atMs: now,
             agentId,
             scenario,
             profileId: cand.profileId,
@@ -698,7 +934,7 @@ export class ModelRouter {
             status === 402 ||
             status === 403 ||
             status === 404;
-          if (!emittedAny && canFallback && i + 1 < candidates.length && !req.signal?.aborted) {
+          if (!emittedVisibleOutput && canFallback && i + 1 < candidates.length && !req.signal?.aborted) {
             const backoffMs = Math.min(250, 30 * 2 ** i);
             await new Promise((r) => setTimeout(r, backoffMs));
             break attemptLoop;
@@ -1433,12 +1669,7 @@ export class ModelRouter {
             (typeof obj.display_name === 'string' && obj.display_name) ||
             (typeof obj.displayName === 'string' && obj.displayName) ||
             (typeof obj.name === 'string' && !obj.name.startsWith('models/') && obj.name !== id ? obj.name : undefined);
-          const rawCtx =
-            (typeof obj.max_context_window === 'number' && obj.max_context_window) ||
-            (typeof obj.context_window === 'number' && obj.context_window) ||
-            (typeof obj.context_length === 'number' && obj.context_length) ||
-            (typeof obj.inputTokenLimit === 'number' && obj.inputTokenLimit) ||
-            undefined;
+          const rawCtx = extractProviderContextWindow(obj);
           const maxOut =
             (typeof obj.max_output_tokens === 'number' && obj.max_output_tokens > 0 && Math.round(obj.max_output_tokens)) ||
             (typeof obj.outputTokenLimit === 'number' && obj.outputTokenLimit > 0 && Math.round(obj.outputTokenLimit)) ||
@@ -1449,11 +1680,7 @@ export class ModelRouter {
           const inputModalities = Array.isArray(obj.input_modalities)
             ? obj.input_modalities.filter((x): x is string => typeof x === 'string')
             : undefined;
-          const efforts = Array.isArray(obj.supported_reasoning_levels)
-            ? (obj.supported_reasoning_levels as Array<{ effort?: unknown }>)
-                .map((l) => (typeof l?.effort === 'string' ? l.effort.trim() : ''))
-                .filter(Boolean)
-            : undefined;
+          const efforts = extractProviderEfforts(obj);
           const modality = classifyModelModality(id, {
             outputModalities,
             type: typeof obj.type === 'string' ? obj.type : undefined,

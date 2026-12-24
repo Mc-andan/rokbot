@@ -1,8 +1,14 @@
 /**
  * OpenAI Chat Completions streaming adapter (`apiFormat: 'openai'`).
  * POSTs to `{baseUrl}/chat/completions` and decodes SSE `chat.completion.chunk` deltas.
+ *
+ * Hardened with reasoning_content provenance replay (active turn + same origin only),
+ * DeepSeek `thinking` switch, malformed function-name guard, `delta.refusal`,
+ * `max_tokens` <-> `max_completion_tokens` 400 fallback, and optional-param auto-strip.
  */
 
+import { isValidFunctionName, rejectedOptionalParam } from './model-errors.js';
+import { explicitEffort } from './model-policy.js';
 import {
   driveSseStream,
   joinUrl,
@@ -15,15 +21,24 @@ import {
   type StreamDecoder,
 } from './sse-lines.js';
 import {
+  createProviderAdaptationState,
   ProviderError,
   type ChatMessage,
   type FetchLike,
   type LlmProvider,
+  type ProviderAdaptationState,
   type ProviderConfig,
   type StreamEvent,
   type StreamRequest,
   type Usage,
 } from './types.js';
+
+const OPTIONAL_PARAMS = [
+  'stream_options',
+  'reasoning_effort',
+  'thinking',
+  'max_completion_tokens',
+] as const;
 
 interface PendingToolCall {
   index: number;
@@ -32,50 +47,100 @@ interface PendingToolCall {
   args: string;
 }
 
-function mapMessage(m: ChatMessage): Record<string, unknown> {
-  switch (m.role) {
-    case 'system':
-      return { role: 'system', content: m.content };
-    case 'user': {
-      if (!m.images || m.images.length === 0) {
-        return { role: 'user', content: m.content };
-      }
-      const parts: Record<string, unknown>[] = [];
-      if (m.content !== '') {
-        parts.push({ type: 'text', text: m.content });
-      }
-      for (const img of m.images) {
-        parts.push({
-          type: 'image_url',
-          image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
-        });
-      }
-      return { role: 'user', content: parts };
+function shouldReplayChatReasoning(
+  msg: Extract<ChatMessage, { role: 'assistant' }>,
+  model: string,
+  providerId: string,
+): boolean {
+  if (!msg.reasoning) return false;
+  const origin = msg.reasoningOrigin;
+  if (!origin) return true;
+  if (origin.apiFormat !== 'openai') return false;
+  if (origin.model && origin.model !== model) return false;
+  if (origin.providerId && origin.providerId !== providerId) return false;
+  return true;
+}
+
+function mapMessages(
+  messages: ChatMessage[],
+  opts: { model: string; providerId: string; replayReasoning: boolean },
+): Record<string, unknown>[] {
+  let lastUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      lastUserIndex = i;
+      break;
     }
-    case 'assistant': {
-      const out: Record<string, unknown> = {
-        role: 'assistant',
-        content: m.content === '' && m.toolCalls && m.toolCalls.length > 0 ? null : m.content,
-      };
-      if (m.toolCalls && m.toolCalls.length > 0) {
-        out.tool_calls = m.toolCalls.map((tc) => ({
-          id: tc.id,
-          type: 'function',
-          function: {
-            name: tc.name,
-            arguments: JSON.stringify(tc.arguments),
-          },
-        }));
-      }
-      return out;
-    }
-    case 'tool':
-      return {
-        role: 'tool',
-        tool_call_id: m.toolCallId,
-        content: m.content,
-      };
   }
+
+  const skippedToolCalls = new Set<string>();
+  const out: Record<string, unknown>[] = [];
+
+  for (let msgIndex = 0; msgIndex < messages.length; msgIndex++) {
+    const m = messages[msgIndex]!;
+    switch (m.role) {
+      case 'system':
+        out.push({ role: 'system', content: m.content });
+        break;
+      case 'user': {
+        if (!m.images || m.images.length === 0) {
+          out.push({ role: 'user', content: m.content });
+          break;
+        }
+        const parts: Record<string, unknown>[] = [];
+        if (m.content !== '') {
+          parts.push({ type: 'text', text: m.content });
+        }
+        for (const img of m.images) {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+          });
+        }
+        out.push({ role: 'user', content: parts });
+        break;
+      }
+      case 'assistant': {
+        const validCalls = (m.toolCalls ?? []).filter((tc) => {
+          if (isValidFunctionName(tc.name)) return true;
+          if (tc.id) skippedToolCalls.add(tc.id);
+          return false;
+        });
+        const rec: Record<string, unknown> = {
+          role: 'assistant',
+          content: m.content === '' && validCalls.length > 0 ? null : m.content,
+        };
+        if (
+          opts.replayReasoning &&
+          msgIndex > lastUserIndex &&
+          shouldReplayChatReasoning(m, opts.model, opts.providerId)
+        ) {
+          rec.reasoning_content = m.reasoning;
+        }
+        if (validCalls.length > 0) {
+          rec.tool_calls = validCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: {
+              name: tc.name,
+              arguments: JSON.stringify(tc.arguments),
+            },
+          }));
+        }
+        out.push(rec);
+        break;
+      }
+      case 'tool':
+        if (skippedToolCalls.has(m.toolCallId)) break;
+        out.push({
+          role: 'tool',
+          tool_call_id: m.toolCallId,
+          content: m.content,
+        });
+        break;
+    }
+  }
+  return out;
 }
 
 function mapFinishReason(raw: unknown, hasToolCalls: boolean): DoneReason {
@@ -94,14 +159,36 @@ function mapFinishReason(raw: unknown, hasToolCalls: boolean): DoneReason {
 }
 
 function parseUsage(raw: Record<string, unknown>): Usage {
-  const input = typeof raw.prompt_tokens === 'number' ? raw.prompt_tokens : 0;
-  const output = typeof raw.completion_tokens === 'number' ? raw.completion_tokens : 0;
+  const rawInput = typeof raw.prompt_tokens === 'number' && Number.isFinite(raw.prompt_tokens) ? raw.prompt_tokens : 0;
+  const output =
+    typeof raw.completion_tokens === 'number' && Number.isFinite(raw.completion_tokens) ? raw.completion_tokens : 0;
   const promptDetails = raw.prompt_tokens_details as Record<string, unknown> | undefined;
   const completionDetails = raw.completion_tokens_details as Record<string, unknown> | undefined;
+
+  const cacheRead =
+    typeof raw.prompt_cache_hit_tokens === 'number'
+      ? raw.prompt_cache_hit_tokens
+      : typeof promptDetails?.cached_tokens === 'number'
+        ? promptDetails.cached_tokens
+        : undefined;
+  const cacheWrite =
+    typeof raw.cache_creation_input_tokens === 'number'
+      ? raw.cache_creation_input_tokens
+      : typeof promptDetails?.cache_creation_tokens === 'number'
+        ? promptDetails.cache_creation_tokens
+        : typeof promptDetails?.cache_write_tokens === 'number'
+          ? promptDetails.cache_write_tokens
+          : undefined;
+
+  // Some OpenAI-compatible gateways report uncached-only prompt_tokens alongside a larger cached token count.
+  const input =
+    cacheRead !== undefined && cacheRead > rawInput
+      ? rawInput + cacheRead + (cacheWrite ?? 0)
+      : rawInput;
+
   const usage: Usage = { input, output };
-  if (typeof promptDetails?.cached_tokens === 'number') {
-    usage.cacheRead = promptDetails.cached_tokens;
-  }
+  if (cacheRead !== undefined) usage.cacheRead = cacheRead;
+  if (cacheWrite !== undefined) usage.cacheWrite = cacheWrite;
   if (typeof completionDetails?.reasoning_tokens === 'number') {
     usage.reasoning = completionDetails.reasoning_tokens;
   }
@@ -151,6 +238,9 @@ class OpenAiChatDecoder implements StreamDecoder {
         if (typeof delta.content === 'string' && delta.content.length > 0) {
           out.push({ type: 'text', delta: delta.content });
         }
+        if (typeof delta.refusal === 'string' && delta.refusal.length > 0) {
+          out.push({ type: 'text', delta: delta.refusal });
+        }
 
         if (Array.isArray(delta.tool_calls)) {
           for (const item of delta.tool_calls) {
@@ -186,17 +276,23 @@ class OpenAiChatDecoder implements StreamDecoder {
 
   finish(): { events: StreamEvent[]; stopReason: DoneReason } {
     const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
-    const events: StreamEvent[] = sorted.map((tc) => ({
-      type: 'tool-call',
-      call: {
-        id: tc.id || makeCallId(),
-        name: tc.name,
-        arguments: parseToolArgs(tc.args),
-      },
-    }));
+    const events: StreamEvent[] = [];
+    for (const tc of sorted) {
+      if (!isValidFunctionName(tc.name)) {
+        throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);
+      }
+      events.push({
+        type: 'tool-call',
+        call: {
+          id: tc.id || makeCallId(),
+          name: tc.name,
+          arguments: parseToolArgs(tc.args),
+        },
+      });
+    }
     return {
       events,
-      stopReason: mapFinishReason(this.finishReason, sorted.length > 0),
+      stopReason: mapFinishReason(this.finishReason, events.length > 0),
     };
   }
 }
@@ -206,38 +302,15 @@ export function createOpenAiChatProvider(
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
 ): LlmProvider {
   const url = joinUrl(cfg.baseUrl, '/chat/completions');
+  const defaultAdaptation: ProviderAdaptationState = createProviderAdaptationState();
 
   return {
     id: cfg.id,
     apiFormat: 'openai',
     stream(req: StreamRequest): AsyncIterable<StreamEvent> {
-      const payload: Record<string, unknown> = {
-        model: req.model,
-        messages: req.messages.map(mapMessage),
-        stream: true,
-        stream_options: { include_usage: true },
-      };
-
-      if (req.tools && req.tools.length > 0) {
-        payload.tools = req.tools.map((t) => ({
-          type: 'function',
-          function: {
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          },
-        }));
-      }
-
-      if (req.effort && req.effort !== 'default') {
-        payload.reasoning_effort = req.effort;
-      }
-      if (req.maxOutputTokens !== undefined) {
-        payload.max_tokens = req.maxOutputTokens;
-      }
-      if (req.temperature !== undefined) {
-        payload.temperature = req.temperature;
-      }
+      const adaptation = req.providerAdaptation ?? defaultAdaptation;
+      const level = explicitEffort(req.effort);
+      const isDeepSeek = /deepseek/i.test(req.model);
 
       const headers: Record<string, string> = {};
       if (cfg.apiKey) {
@@ -247,14 +320,96 @@ export function createOpenAiChatProvider(
         Object.assign(headers, cfg.headers);
       }
 
+      const buildPayload = (): Record<string, unknown> => {
+        const payload: Record<string, unknown> = {
+          model: req.model,
+          messages: mapMessages(req.messages, {
+            model: req.model,
+            providerId: cfg.id,
+            replayReasoning: !adaptation.stripReasoning,
+          }),
+          stream: true,
+          stream_options: { include_usage: true },
+        };
+
+        if (req.tools && req.tools.length > 0) {
+          payload.tools = req.tools.map((t) => ({
+            type: 'function',
+            function: {
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            },
+          }));
+        }
+
+        if (level) {
+          payload.reasoning_effort = level;
+          if (isDeepSeek) {
+            payload.thinking = { type: level === 'none' ? 'disabled' : 'enabled' };
+          }
+        }
+        if (req.maxOutputTokens !== undefined) {
+          const limitParam =
+            !adaptation.useMaxCompletionTokens && !adaptation.dropped.has('max_tokens')
+              ? 'max_tokens'
+              : !adaptation.dropped.has('max_completion_tokens')
+                ? 'max_completion_tokens'
+                : undefined;
+          if (limitParam) payload[limitParam] = req.maxOutputTokens;
+        }
+        if (req.temperature !== undefined) {
+          payload.temperature = req.temperature;
+        }
+        return payload;
+      };
+
+      const fallbacks = [
+        {
+          name: 'switch max_tokens to max_completion_tokens',
+          applies: (err: ProviderError, body: Record<string, unknown>) =>
+            err.status === 400 &&
+            body.max_tokens !== undefined &&
+            !adaptation.useMaxCompletionTokens &&
+            (err.param === 'max_tokens' ||
+              /\bmax_tokens\b.*\bmax_completion_tokens\b|\bmax_completion_tokens\b/i.test(err.message)),
+          apply: () => {
+            adaptation.useMaxCompletionTokens = true;
+          },
+        },
+        {
+          name: 'retry without replayed reasoning',
+          applies: (err: ProviderError, body: Record<string, unknown>) => {
+            if (err.status !== 400) return false;
+            const msgs = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
+            if (!msgs.some((m) => m.reasoning_content !== undefined)) return false;
+            return (
+              /(?:^|\.)reasoning_content$/.test(err.param ?? '') ||
+              rejectedOptionalParam(
+                { status: err.status, message: err.message, param: err.param },
+                ['reasoning_content'],
+              ) !== undefined
+            );
+          },
+          apply: () => {
+            adaptation.stripReasoning = true;
+          },
+        },
+      ];
+
       return driveSseStream(
         {
           providerId: cfg.id,
           fetchImpl,
           url,
           headers,
-          payload,
+          buildPayload,
+          apiKey: cfg.apiKey,
+          optionalParams: OPTIONAL_PARAMS,
+          adaptation,
+          fallbacks,
           signal: req.signal,
+          idleTimeoutMs: req.idleTimeoutMs,
         },
         new OpenAiChatDecoder(cfg.id),
       );

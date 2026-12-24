@@ -10,18 +10,59 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
-import { classifyAutoReviewAction } from './auto-review.js';
-import { AutoCompactionController } from './compaction.js';
-import { pruneToolMessagesForWindow } from './context-pruning.js';
+import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
+import { AutoCompactionController, compactMessagesInPlaceForOverflow } from './compaction.js';
+import { pruneHistoricalToolResults, pruneToolMessagesForWindow } from './context-pruning.js';
 import type { CuaRelay } from './cua-relay.js';
+import {
+  awaitToolCallTurn,
+  buildPendingToolBatch,
+  checkForAgentMessageLooping,
+  ContextCacheTracker,
+  createLoopReminderMessage,
+  createUnofferedToolCallsReminder,
+  DeferredInteractionPauseError,
+  drainPendingWrites,
+  EMPTY_RESPONSE_NUDGE_PROMPT,
+  estimateChatMessagesSize,
+  executeToolBatch,
+  FireAndForgetCheckpointWrites,
+  LENGTH_CONTINUATION_PROMPT,
+  messageDigest,
+  optimizeMessageImages,
+  parseParkedBatch,
+  PendingToolBatchStore,
+  promisesLaterReport,
+  READ_ONLY_CONCURRENT_TOOLS,
+  rebuildPaysOff,
+  recordToolCallOrder,
+  resolveMaxSteps,
+  schedulesFutureWork,
+  serializeParkedBatch,
+  SingleMessageLoopDetector,
+  StreamingToolPrefetcher,
+  SubagentRuntime,
+  SummarizationOrchestrator,
+  ToolExecutionJournal,
+  ToolTimeoutSuspension,
+  TurnStateHandle,
+  TurnSteerController,
+  UNBACKED_PROMISE_NUDGE_PROMPT,
+  withToolExecutionTimeoutSuspended,
+  type ParkedToolBatch,
+  type SubagentRecord,
+  type SummarizableEntry,
+  type TurnSteerHandle,
+} from './engine/index.js';
 import { GroupOrchestrator } from './group-orchestrator.js';
 import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
-import type { ChatMessage, FetchLike, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
+import { isInputTokenLimitError, ProviderError } from './providers/index.js';
+import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
-import { recoverInterruptedRuns } from './turn-continuity.js';
+import { BackgroundWorkWatchdog, describeInterruptedWork, PendingWorkLedger, recoverInterruptedRuns } from './turn-continuity.js';
 
 export const WEBHOOK_EVENT_NAMES = [
   'message.created',
@@ -266,11 +307,21 @@ export class AgentKernel {
   private readonly pendingWebhooks = new Set<Promise<void>>();
   private readonly boxAttachmentMap = new Map<string, Map<string, string>>();
   private readonly boxHostDataAccessible = new Map<string, boolean>();
+  private readonly backgroundWakeSkip = new Set<string>();
   readonly tools: ToolRunner;
   readonly prompts: PromptAssembler;
   readonly compactor: AutoCompactionController;
   readonly groupOrchestrator: GroupOrchestrator;
   readonly proactive: ProactiveEngine;
+  readonly subagents: SubagentRuntime;
+  readonly summarizer: SummarizationOrchestrator;
+  readonly pendingBatches: PendingToolBatchStore;
+  readonly checkpointWrites: FireAndForgetCheckpointWrites;
+  readonly contextCacheTracker: ContextCacheTracker;
+  readonly pendingWorkLedger: PendingWorkLedger;
+  readonly toolJournal: ToolExecutionJournal;
+  readonly turnSteer: TurnSteerController;
+  readonly backgroundWatchdog: BackgroundWorkWatchdog;
 
   constructor(
     private readonly db: HostDatabase,
@@ -284,7 +335,95 @@ export class AgentKernel {
     private readonly push?: PushDispatcher,
   ) {
     this.prompts = new PromptAssembler(db);
-    this.compactor = new AutoCompactionController(db, bus);
+    this.summarizer = new SummarizationOrchestrator();
+    this.pendingBatches = new PendingToolBatchStore();
+    this.checkpointWrites = new FireAndForgetCheckpointWrites();
+    this.contextCacheTracker = new ContextCacheTracker();
+    this.pendingWorkLedger = new PendingWorkLedger(db);
+    this.toolJournal = new ToolExecutionJournal(db);
+    this.turnSteer = new TurnSteerController();
+    this.backgroundWatchdog = new BackgroundWorkWatchdog(
+      this.pendingWorkLedger,
+      (entry, idleMs, elapsedMs) => {
+        if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+        const conv = this.db.getAgentRecord(entry.agentId);
+        if (!conv) return;
+        const notice = describeInterruptedWork(entry, { type: 'stall', idleMs, elapsedMs });
+        const stallAct = this.db.createActivityItem({
+          userId: conv.ownerUserId,
+          agentId: entry.agentId,
+          kind: 'subagent-stalled',
+          title: `Background task stalled (${entry.subagentType ?? entry.kind})`,
+          body: notice.slice(0, 300),
+          payload: { workId: entry.workId, kind: entry.kind, idleMs, elapsedMs },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: stallAct.id, agentId: entry.agentId },
+          { ownerUserId: conv.ownerUserId, agentId: entry.agentId },
+        );
+        void this.runHiddenTurn(entry.agentId, conv.ownerUserId, notice, { role: 'parent' });
+      },
+    );
+    this.compactor = new AutoCompactionController(db, bus, this.summarizer);
+    this.subagents = new SubagentRuntime({
+      onSettled: (record, outcome) => {
+        const skipWake = this.backgroundWakeSkip.delete(record.id);
+        if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
+          this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
+        }
+        if (!this.db.db.open) return;
+        const conv = this.db.getAgentRecord(record.conversationAgentId);
+        const ownerId = conv?.ownerUserId;
+        if (!ownerId) return;
+        const kind = outcome.status === 'done' ? 'subagent-completed' : 'subagent-failed';
+        const title =
+          outcome.status === 'done'
+            ? `Subagent completed (${record.subagentType})`
+            : outcome.status === 'aborted'
+              ? `Subagent stopped (${record.subagentType})`
+              : `Subagent failed (${record.subagentType})`;
+        const body = (outcome.status === 'done' ? outcome.result : outcome.error || outcome.result).slice(0, 300);
+        const subAct = this.db.createActivityItem({
+          userId: ownerId,
+          agentId: record.conversationAgentId,
+          kind,
+          title,
+          body,
+          payload: {
+            parentAgentId: record.parentAgentId,
+            subagentId: record.id,
+            subagentType: record.subagentType,
+            status: outcome.status,
+            stepsCompleted: outcome.stepsCompleted,
+          },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
+          { ownerUserId: ownerId, agentId: record.conversationAgentId },
+        );
+
+        // Auto-wake parent bot when a background subagent finishes or fails (mirrors background-recovery.mjs).
+        if (
+          record.background &&
+          !skipWake &&
+          !this.pendingWorkLedger.shuttingDown &&
+          outcome.status !== 'aborted'
+        ) {
+          const verb = outcome.status === 'done' ? 'finished' : 'failed';
+          const detail = (outcome.status === 'done' ? outcome.result : outcome.error || outcome.result).slice(0, 12_000);
+          const wakePrompt = [
+            `[A background task just completed] Background task "${record.prompt.slice(0, 120)}" (${record.subagentType}, id: ${record.id}) ${verb}:`,
+            '',
+            detail,
+            '',
+            'Pick the work back up: review the result and either continue working or report the outcome clearly to the user.',
+          ].join('\n');
+          void this.runHiddenTurn(record.conversationAgentId, ownerId, wakePrompt, { role: 'parent' });
+        }
+      },
+    });
     this.groupOrchestrator = new GroupOrchestrator(db, 4);
     this.proactive = new ProactiveEngine(db);
     this.proactive.setTriggerHandler(async (agentId, userId, promptHint) => {
@@ -326,6 +465,11 @@ export class AgentKernel {
           }
         },
         runSubagentFn: (params) => this.runSubagent(params),
+        spawnBackgroundSubagentFn: (params) => this.spawnBackgroundSubagent(params),
+        awaitSubagentFn: (subagentId, timeoutMs) => this.awaitSubagent(subagentId, timeoutMs),
+        steerSubagentFn: (subagentId, message) => this.steerSubagent(subagentId, message),
+        stopSubagentFn: (subagentId, reason) => this.stopSubagent(subagentId, reason),
+        listSubagentsFn: (parentAgentId) => this.listSubagents(parentAgentId),
         onSkillReview: (agentId, reviewId) => {
           const ag = this.db.getAgentRecord(agentId);
           const sr = this.db.db
@@ -384,12 +528,19 @@ export class AgentKernel {
   }
 
   async stopAll(): Promise<void> {
+    this.backgroundWatchdog.stop();
+    this.pendingWorkLedger.shuttingDown = true;
     for (const ac of this.activeAborts.values()) {
       ac.abort();
     }
     this.activeAborts.clear();
     await Promise.allSettled([...this.queues.values()]);
     await this.drainWebhooks();
+  }
+
+  /** Attempt to steer an in-flight turn for `agentId` (preempting any idle model sample). */
+  steerActiveTurn(agentId: string, prompt: string): { steered: boolean; preemptedIdleSample: boolean } {
+    return this.turnSteer.trySteer(agentId, { text: prompt });
   }
 
   sendAgentMessage(params: {
@@ -653,6 +804,16 @@ export class AgentKernel {
       }
     }
 
+    if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0) {
+      const steerRes = this.turnSteer.trySteer(input.agentId, {
+        text: promptText,
+        entryId: createdUserEntry?.id,
+      });
+      if (steerRes.steered) {
+        return responsePayload;
+      }
+    }
+
     this.enqueueTurn(input.agentId, () => this.executeTurn(input.agentId, input.userId, promptText));
     return responsePayload;
   }
@@ -688,6 +849,7 @@ export class AgentKernel {
     promptText: string,
     opts: { role?: PromptRole } = {},
   ): Promise<void> {
+    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
     const updated = this.db.updateAgentFields(agentId, { isRunning: true });
     if (updated) {
       this.bus.publish(
@@ -714,6 +876,9 @@ export class AgentKernel {
       ac.abort();
       this.activeAborts.delete(agentId);
     }
+    this.subagents.abortAllForParent(agentId, 'Parent run interrupted');
+    this.summarizer.abortForAgent(agentId);
+    void drainPendingWrites(this.checkpointWrites);
     const updated = this.db.updateAgentFields(agentId, {
       isRunning: false,
       isComposingMessage: false,
@@ -758,6 +923,7 @@ export class AgentKernel {
     regeneratedFromEntryId?: string,
     turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
   ): Promise<void> {
+    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return;
 
@@ -766,6 +932,7 @@ export class AgentKernel {
     const turnId = `turn-${uuid().slice(0, 12)}`;
     const requestId = `req-${uuid().slice(0, 12)}`;
     const turnStart = Date.now();
+    const pendingWorkKey = this.pendingWorkLedger.beginTurn(agentId, turnId, promptText, turnStart);
 
     const startedEntry = this.db.appendTranscriptEntry(agentId, {
       kind: 'turn-started',
@@ -835,6 +1002,9 @@ export class AgentKernel {
         );
       }
     } finally {
+      this.pendingWorkLedger.endTurn(pendingWorkKey, {
+        interrupted: this.pendingWorkLedger.shuttingDown,
+      });
       if (this.activeAborts.get(agentId) === ac) {
         this.activeAborts.delete(agentId);
       }
@@ -953,10 +1123,12 @@ export class AgentKernel {
     if (status === 'completed' && totalUsage.input > 0) {
       const cands = this.router.resolveCandidates(agentId);
       const summaryThreshold = cands[0]?.summaryThresholdTokens ?? 96_000;
+      const effectiveInput =
+        totalUsage.input + (totalUsage.cacheRead ?? 0) + (totalUsage.cacheWrite ?? 0);
       this.compactor.compactIfNeeded({
         agentId,
         ownerUserId: agent.ownerUserId,
-        estimatedTokens: totalUsage.input + totalUsage.output,
+        estimatedTokens: effectiveInput + totalUsage.output,
         summaryThresholdTokens: summaryThreshold,
       });
     }
@@ -1564,9 +1736,40 @@ export class AgentKernel {
     const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
 
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
-    const maxSteps = 16;
-    for (let step = 0; step < maxSteps; step++) {
-      if (signal.aborted) break;
+    const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
+    const timeoutSuspension = new ToolTimeoutSuspension();
+    const turnToolNamesUsed: string[] = [];
+    let unbackedPromiseNudged = false;
+    let inlineCompactionRetries = 0;
+    const MAX_INLINE_COMPACTION_RETRIES = 2;
+    let skipPerStepCounterReset = false;
+    interface SentPrefixState {
+      sourceHashes: string[];
+      messages: ChatMessage[];
+      rebuiltTokens: number;
+      appends: number;
+    }
+    let sentState: SentPrefixState | null = null;
+    const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
+
+    try {
+      for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
+        if (signal.aborted) break;
+        if (skipPerStepCounterReset) {
+          skipPerStepCounterReset = false;
+        } else {
+          turnState.resetPerStepCounters();
+        }
+
+        if (steerHandle) {
+          const steers = this.turnSteer.drain(convId, steerHandle);
+          if (steers.length > 0) {
+            for (const s of steers) {
+              messages.push({ role: 'user', content: s.text });
+            }
+            unbackedPromiseNudged = false;
+          }
+        }
 
       const stepStartMs = Date.now();
       let stepFirstTokenMs: number | null = null;
@@ -1580,187 +1783,401 @@ export class AgentKernel {
       let reasoningEntryId: string | null = null;
       let reasoningSeq: number | null = null;
       let reasoningTs: number | null = null;
+      let stepStopReason: string | undefined;
+      let stepLoopDetected = false;
+
+      const textLoopDetector = new SingleMessageLoopDetector({ channel: 'response' });
+      const reasoningLoopDetector = new SingleMessageLoopDetector({ channel: 'reasoning' });
+      const stepAbort = new AbortController();
+      const onParentAbort = () => stepAbort.abort(signal.reason);
+      if (signal.aborted) break;
+      signal.addEventListener('abort', onParentAbort, { once: true });
 
       const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
-      let lastCandidateInfo = { providerId: 'prov-demo', profileId: 'prof-demo', model: 'rokbot-demo-1', contextWindowTokens: 128_000 };
-      const pruned = pruneToolMessagesForWindow(messages, {
-        maxContextTokens: this.router.resolveCandidates(speaker.id, scenario, routeSnapshot)[0]?.contextWindowTokens ?? 128_000,
+      const activeCandidate = this.router.resolveCandidates(speaker.id, scenario, routeSnapshot)[0];
+      let lastCandidateInfo = {
+        providerId: 'prov-demo',
+        profileId: 'prof-demo',
+        model: 'rokbot-demo-1',
+        contextWindowTokens: 128_000,
+      };
+      let lastCandidateOrigin: ReasoningOrigin | undefined;
+
+      // Two-phase KV-cache-preserving batch pruning + historical image eviction/optional compression.
+      const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
+      const offeredTools = this.tools.getToolsForAgent(speaker.id);
+      const offeredToolNames = new Set(offeredTools.map((t) => t.name));
+      const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 4 });
+      const freshPruned = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
+        signal: stepAbort.signal,
+      });
+      const sourceHashes = messages.map(messageDigest);
+      const prevSent: SentPrefixState | null = sentState;
+      let candidateRequestMessages = freshPruned;
+      let nextSentState: SentPrefixState;
+      const strictPrefix = Boolean(
+        prevSent &&
+          prevSent.sourceHashes.length <= sourceHashes.length &&
+          prevSent.sourceHashes.every((h, idx) => h === sourceHashes[idx]),
+      );
+      if (strictPrefix && prevSent) {
+        const tail = messages.slice(prevSent.sourceHashes.length);
+        const appended = [...prevSent.messages, ...tail];
+        const keptSize = estimateChatMessagesSize(appended);
+        const freshSize = estimateChatMessagesSize(freshPruned);
+        const overTokens = keptSize.tokens > windowLimit && freshSize.tokens <= windowLimit;
+        if (!overTokens && !rebuildPaysOff(keptSize, freshSize, prevSent.rebuiltTokens, prevSent.appends)) {
+          candidateRequestMessages = appended;
+          nextSentState = {
+            sourceHashes,
+            messages: appended,
+            rebuiltTokens: prevSent.rebuiltTokens,
+            appends: prevSent.appends + 1,
+          };
+        } else {
+          nextSentState = {
+            sourceHashes,
+            messages: freshPruned,
+            rebuiltTokens: freshSize.tokens,
+            appends: 0,
+          };
+        }
+      } else {
+        nextSentState = {
+          sourceHashes,
+          messages: freshPruned,
+          rebuiltTokens: estimateChatMessagesSize(freshPruned).tokens,
+          appends: 0,
+        };
+      }
+      const pruned = pruneToolMessagesForWindow(candidateRequestMessages, {
+        maxContextTokens: windowLimit,
       });
 
+      let stepCacheReadTokens: number | undefined;
       let sawUsage = false;
-      for await (const { event, candidate } of this.router.streamWithFallback(
-        speaker.id,
-        {
-          messages: pruned.messages,
-          tools: this.tools.getToolsForAgent(speaker.id),
-          signal,
-          metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
-        },
-        scenario,
-        routeSnapshot,
-      )) {
-        lastCandidateInfo = candidate;
+      let emittedVisibleInStep = false;
+      let stepPreemptedForSteer = false;
+      if (steerHandle) {
+        this.turnSteer.setIdleSamplePreempter(convId, steerHandle, () => {
+          if (!emittedVisibleInStep && !stepAbort.signal.aborted) {
+            stepPreemptedForSteer = true;
+            stepAbort.abort(new DOMException('Steer preempted idle sample', 'AbortError'));
+            return true;
+          }
+          return false;
+        });
+      }
+      try {
+        for await (const { event, candidate } of this.router.streamWithFallback(
+          speaker.id,
+          {
+            messages: pruned.messages,
+            tools: offeredTools,
+            signal: stepAbort.signal,
+            metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
+          },
+          scenario,
+          routeSnapshot,
+        )) {
+          lastCandidateInfo = candidate;
+          lastCandidateOrigin = candidate.provider
+            ? {
+                apiFormat: candidate.provider.apiFormat,
+                providerId: candidate.providerId,
+                model: candidate.model,
+              }
+            : undefined;
 
-        if (event.type === 'reasoning-signature') {
-          thinkingBlocks.push({
-            thinking: event.thinking ?? reasoningAccum,
-            signature: event.signature,
-          });
+          if (event.type === 'done') {
+            stepStopReason = event.stopReason;
+            continue;
+          }
+
+          if (event.type === 'reasoning-signature') {
+            thinkingBlocks.push({
+              thinking: event.thinking ?? reasoningAccum,
+              signature: event.signature,
+              ...(event.redactedData ? { redactedData: event.redactedData } : {}),
+              origin: event.origin ?? lastCandidateOrigin,
+            });
+            continue;
+          }
+
+          if (event.type === 'reasoning') {
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+            if (reasoningLoopDetector.push(event.delta)) {
+              stepLoopDetected = true;
+              stepAbort.abort(new DOMException('Single-message reasoning loop detected', 'AbortError'));
+              break;
+            }
+            if (!reasoningEntryId) {
+              reasoningEntryId = `rsn-${uuid().slice(0, 12)}`;
+              reasoningTs = Date.now();
+              reasoningAccum = event.delta;
+              const created = this.db.appendTranscriptEntry(convId, {
+                kind: 'reasoning',
+                id: reasoningEntryId,
+                content: reasoningAccum,
+                isStreaming: true,
+                requestId,
+                ...(author ? { author } : {}),
+                timestampMs: reasoningTs,
+              });
+              reasoningSeq = created.seq ?? null;
+              this.bus.publish(
+                'transcript',
+                { type: 'appended', agentId: convId, entry: created },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+            } else {
+              reasoningAccum += event.delta;
+              const updated = this.db.updateTranscriptEntry(convId, {
+                kind: 'reasoning',
+                id: reasoningEntryId,
+                seq: reasoningSeq ?? undefined,
+                content: reasoningAccum,
+                isStreaming: true,
+                requestId,
+                ...(author ? { author } : {}),
+                timestampMs: reasoningTs ?? Date.now(),
+              });
+              this.bus.publish(
+                'transcript',
+                { type: 'updated', agentId: convId, entry: updated },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+            }
+            this.bus.publish(
+              'reasoning',
+              { agentId: convId, entryId: reasoningEntryId, delta: event.delta },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          } else if (event.type === 'text') {
+            if (!emittedVisibleInStep) {
+              emittedVisibleInStep = true;
+              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+            }
+            if (reasoningEntryId && reasoningAccum) {
+              // Finalize reasoning before text starts
+              const doneRsn = this.db.updateTranscriptEntry(convId, {
+                kind: 'reasoning',
+                id: reasoningEntryId,
+                seq: reasoningSeq ?? undefined,
+                content: reasoningAccum,
+                isStreaming: false,
+                durationMs: Math.max(1, Date.now() - (reasoningTs ?? Date.now())),
+                requestId,
+                ...(author ? { author } : {}),
+                timestampMs: reasoningTs ?? Date.now(),
+              });
+              this.bus.publish(
+                'transcript',
+                { type: 'updated', agentId: convId, entry: doneRsn },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+              reasoningEntryId = null;
+            }
+
+            if (textLoopDetector.push(event.delta)) {
+              stepLoopDetected = true;
+              if (textAccum.length === 0 && event.delta.trim().length > 0) {
+                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+                if (textTs === null) textTs = Date.now();
+                textAccum = event.delta.slice(0, 512);
+              }
+              stepAbort.abort(new DOMException('Single-message response loop detected', 'AbortError'));
+              break;
+            }
+
+            if (!streamingRepliesEnabled) {
+              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+              if (textTs === null) textTs = Date.now();
+              textAccum += event.delta;
+              if (!markedComposing) {
+                markedComposing = true;
+                this.db.updateAgentFields(convId, { isComposingMessage: true });
+                const rec = this.db.getAgentRecord(convId);
+                if (rec) {
+                  this.bus.publish(
+                    'agent-upserted',
+                    { agent: this.db.toAgentSummary(rec) },
+                    { ownerUserId: conversation.ownerUserId, agentId: convId },
+                  );
+                }
+              }
+            } else if (!textEntryId) {
+              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+              textEntryId = `reply-${uuid().slice(0, 12)}`;
+              textTs = Date.now();
+              textAccum = event.delta;
+              const created = this.db.appendTranscriptEntry(convId, {
+                kind: 'send-message',
+                id: textEntryId,
+                streaming: true,
+                requestId,
+                ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+                ...(author ? { author } : {}),
+                message: { type: 'text', content: textAccum },
+                timestampMs: textTs,
+              });
+              textSeq = created.seq ?? null;
+              this.db.updateAgentFields(convId, { isComposingMessage: true });
+              this.bus.publish(
+                'transcript',
+                { type: 'appended', agentId: convId, entry: created },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+            } else {
+              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+              textAccum += event.delta;
+              const updated = this.db.updateTranscriptEntry(convId, {
+                kind: 'send-message',
+                id: textEntryId,
+                seq: textSeq ?? undefined,
+                streaming: true,
+                requestId,
+                ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+                ...(author ? { author } : {}),
+                message: { type: 'text', content: textAccum },
+                timestampMs: textTs ?? Date.now(),
+              });
+              this.bus.publish(
+                'transcript',
+                { type: 'updated', agentId: convId, entry: updated },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+            }
+          } else if (event.type === 'tool-call') {
+            if (!emittedVisibleInStep) {
+              emittedVisibleInStep = true;
+              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+            }
+            toolCalls.push(event.call);
+            if (offeredToolNames.has(event.call.name) && READ_ONLY_CONCURRENT_TOOLS.has(event.call.name)) {
+              const preReview = this.tools.checkAutoReview(
+                speaker.id,
+                userId,
+                event.call.name,
+                event.call.arguments,
+                requestId,
+              );
+              const canPrefetch = !preReview.required && !preReview.blocked && !stepAbort.signal.aborted;
+              toolPrefetcher.maybePrefetch(event.call, canPrefetch, () =>
+                this.tools.execute(speaker.id, userId, event.call.name, event.call.arguments, {
+                  conversationAgentId: convId,
+                  requestId,
+                  author,
+                }),
+              );
+            }
+          } else if (event.type === 'usage') {
+            sawUsage = true;
+            stepCacheReadTokens = event.usage.cacheRead;
+            agg.input += event.usage.input;
+            agg.output += event.usage.output;
+            agg.cacheRead = (agg.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
+            agg.cacheWrite = (agg.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
+            agg.reasoning = (agg.reasoning ?? 0) + (event.usage.reasoning ?? 0);
+
+            this.db.recordUsage({
+              userId,
+              agentId: convId,
+              providerId: candidate.providerId,
+              profileId: candidate.profileId,
+              model: candidate.model,
+              input: event.usage.input,
+              output: event.usage.output,
+              cacheRead: event.usage.cacheRead,
+              cacheWrite: event.usage.cacheWrite,
+              reasoning: event.usage.reasoning,
+              latencyMs: Math.max(1, Date.now() - stepStartMs),
+              ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
+              generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+            });
+          }
+        }
+      } catch (err) {
+        toolPrefetcher.discardAll();
+        if (stepPreemptedForSteer && !signal.aborted) {
+          turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
           continue;
         }
-
-        if (event.type === 'reasoning') {
-          if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-          if (!reasoningEntryId) {
-            reasoningEntryId = `rsn-${uuid().slice(0, 12)}`;
-            reasoningTs = Date.now();
-            reasoningAccum = event.delta;
-            const created = this.db.appendTranscriptEntry(convId, {
-              kind: 'reasoning',
-              id: reasoningEntryId,
-              content: reasoningAccum,
-              isStreaming: true,
-              requestId,
-              ...(author ? { author } : {}),
-              timestampMs: reasoningTs,
-            });
-            reasoningSeq = created.seq ?? null;
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: created },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          } else {
-            reasoningAccum += event.delta;
-            const updated = this.db.updateTranscriptEntry(convId, {
-              kind: 'reasoning',
-              id: reasoningEntryId,
-              seq: reasoningSeq ?? undefined,
-              content: reasoningAccum,
-              isStreaming: true,
-              requestId,
-              ...(author ? { author } : {}),
-              timestampMs: reasoningTs ?? Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'updated', agentId: convId, entry: updated },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          }
-          this.bus.publish(
-            'reasoning',
-            { agentId: convId, entryId: reasoningEntryId, delta: event.delta },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-        } else if (event.type === 'text') {
-          if (reasoningEntryId && reasoningAccum) {
-            // Finalize reasoning before text starts
-            const doneRsn = this.db.updateTranscriptEntry(convId, {
-              kind: 'reasoning',
-              id: reasoningEntryId,
-              seq: reasoningSeq ?? undefined,
-              content: reasoningAccum,
-              isStreaming: false,
-              durationMs: Math.max(1, Date.now() - (reasoningTs ?? Date.now())),
-              requestId,
-              ...(author ? { author } : {}),
-              timestampMs: reasoningTs ?? Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'updated', agentId: convId, entry: doneRsn },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-            reasoningEntryId = null;
-          }
-
-          if (!streamingRepliesEnabled) {
-            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-            if (textTs === null) textTs = Date.now();
-            textAccum += event.delta;
-            if (!markedComposing) {
-              markedComposing = true;
-              this.db.updateAgentFields(convId, { isComposingMessage: true });
-              const rec = this.db.getAgentRecord(convId);
-              if (rec) {
-                this.bus.publish(
-                  'agent-upserted',
-                  { agent: this.db.toAgentSummary(rec) },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
-              }
-            }
-          } else if (!textEntryId) {
-            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-            textEntryId = `reply-${uuid().slice(0, 12)}`;
-            textTs = Date.now();
-            textAccum = event.delta;
-            const created = this.db.appendTranscriptEntry(convId, {
-              kind: 'send-message',
-              id: textEntryId,
-              streaming: true,
-              requestId,
-              ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-              ...(author ? { author } : {}),
-              message: { type: 'text', content: textAccum },
-              timestampMs: textTs,
-            });
-            textSeq = created.seq ?? null;
-            this.db.updateAgentFields(convId, { isComposingMessage: true });
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: created },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          } else {
-            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-            textAccum += event.delta;
-            const updated = this.db.updateTranscriptEntry(convId, {
-              kind: 'send-message',
-              id: textEntryId,
-              seq: textSeq ?? undefined,
-              streaming: true,
-              requestId,
-              ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-              ...(author ? { author } : {}),
-              message: { type: 'text', content: textAccum },
-              timestampMs: textTs ?? Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'updated', agentId: convId, entry: updated },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          }
-        } else if (event.type === 'tool-call') {
-          toolCalls.push(event.call);
-        } else if (event.type === 'usage') {
-          sawUsage = true;
-          agg.input += event.usage.input;
-          agg.output += event.usage.output;
-          agg.cacheRead = (agg.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
-          agg.cacheWrite = (agg.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
-          agg.reasoning = (agg.reasoning ?? 0) + (event.usage.reasoning ?? 0);
-
-          this.db.recordUsage({
-            userId,
+        const errStatus = err instanceof ProviderError ? err.status : null;
+        const errCode = err instanceof ProviderError ? err.code : undefined;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (
+          !stepLoopDetected &&
+          !signal.aborted &&
+          !textAccum &&
+          toolCalls.length === 0 &&
+          inlineCompactionRetries < MAX_INLINE_COMPACTION_RETRIES &&
+          isInputTokenLimitError({ status: errStatus, code: errCode, message: errMsg })
+        ) {
+          inlineCompactionRetries += 1;
+          const compacted = await compactMessagesInPlaceForOverflow({
             agentId: convId,
-            providerId: candidate.providerId,
-            profileId: candidate.profileId,
-            model: candidate.model,
-            input: event.usage.input,
-            output: event.usage.output,
-            cacheRead: event.usage.cacheRead,
-            cacheWrite: event.usage.cacheWrite,
-            reasoning: event.usage.reasoning,
-            latencyMs: Math.max(1, Date.now() - stepStartMs),
-            ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
-            generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+            messages,
+            attempt: inlineCompactionRetries,
+            summarizer: this.summarizer,
+            useLlm: !this.isDemoLlmMode(),
+            streamSummaryFn: (p) => this.streamSummaryText(p),
           });
+          if (compacted) {
+            messages.splice(0, messages.length, ...compacted.messages);
+            sentState = null;
+            const cmpEntry = this.db.appendTranscriptEntry(convId, {
+              kind: 'context-compaction',
+              id: `cmp-${uuid().slice(0, 12)}`,
+              summary: compacted.summary,
+              isSummary: true,
+              compactedEntriesCount: compacted.compactedCount,
+              forced: false,
+              timestampMs: Date.now(),
+            });
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: cmpEntry },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+            turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
+            continue;
+          }
         }
+        if (
+          !stepLoopDetected &&
+          !signal.aborted &&
+          !textAccum &&
+          toolCalls.length === 0 &&
+          turnState.canRetryProviderDecode(err)
+        ) {
+          turnState.recordProviderDecodeRetry();
+          skipPerStepCounterReset = true;
+          turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
+          continue;
+        }
+        if (stepLoopDetected) {
+          // Handled cleanly below without aborting parent turn.
+        } else if (!signal.aborted && !textAccum && toolCalls.length === 0) {
+          turnState.recordAbandonedStep(errMsg);
+          throw err;
+        } else {
+          throw err;
+        }
+      } finally {
+        if (stepLoopDetected || signal.aborted || stepPreemptedForSteer) {
+          toolPrefetcher.discardAll();
+        }
+        if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+        signal.removeEventListener('abort', onParentAbort);
       }
+
+      sentState = nextSentState;
+      this.contextCacheTracker.record(
+        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
+        stepCacheReadTokens,
+      );
 
       if (!sawUsage && (textAccum.length > 0 || reasoningAccum.length > 0 || toolCalls.length > 0)) {
         const estInput = Math.max(
@@ -1846,23 +2263,393 @@ export class AgentKernel {
         );
       }
 
-      if (toolCalls.length === 0 || signal.aborted) {
+      sentState = nextSentState;
+      this.contextCacheTracker.record(
+        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
+        stepCacheReadTokens,
+      );
+
+      if (stepLoopDetected) {
+        const info = textLoopDetector.check() ?? reasoningLoopDetector.check();
+        const decision = turnState.onMultiMessageLoopDetected();
+        if (decision === 'nudge' && !signal.aborted && toolCalls.length === 0 && textAccum.trim().length === 0) {
+          messages.push(
+            createLoopReminderMessage({
+              kind: info?.loopKind ?? 'single_message_multi_line',
+              evidenceFingerprint: info?.evidenceFingerprint,
+            }),
+          );
+          continue;
+        }
         break;
       }
 
+      if (toolCalls.length === 0) {
+        if (signal.aborted) break;
+        if (turnState.canRetryLengthTruncation(stepStopReason, false)) {
+          messages.push({ role: 'assistant', content: textAccum });
+          messages.push({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
+          turnState.recordLengthContinuation();
+          continue;
+        }
+        if (turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)) {
+          messages.push({ role: 'user', content: EMPTY_RESPONSE_NUDGE_PROMPT });
+          turnState.recordEmptyResponseRetry();
+          continue;
+        }
+        // Catch unbacked "I'll get back to you / 稍后告诉你" promises when no background work is running.
+        if (
+          !this.isDemoLlmMode() &&
+          !unbackedPromiseNudged &&
+          textAccum.trim().length > 0 &&
+          promisesLaterReport(textAccum) &&
+          !schedulesFutureWork(turnToolNamesUsed) &&
+          !this.listSubagents(convId).some((s) => s.status === 'running')
+        ) {
+          unbackedPromiseNudged = true;
+          messages.push({ role: 'assistant', content: textAccum });
+          messages.push({ role: 'user', content: UNBACKED_PROMISE_NUDGE_PROMPT });
+          continue;
+        }
+        // If the user steered a follow-up message while this step was running, keep going in the same turn.
+        if (steerHandle && this.turnSteer.hasPending(convId)) {
+          if (textAccum.trim().length > 0) {
+            messages.push({ role: 'assistant', content: textAccum });
+          }
+          continue;
+        }
+        break;
+      }
+      if (signal.aborted) {
+        break;
+      }
+
+      turnState.hadToolWork = true;
+      for (const tc of toolCalls) {
+        turnToolNamesUsed.push(tc.name);
+      }
       messages.push({
         role: 'assistant',
         content: textAccum,
         toolCalls,
         ...(reasoningAccum ? { reasoning: reasoningAccum } : {}),
+        ...(reasoningAccum && lastCandidateOrigin ? { reasoningOrigin: lastCandidateOrigin } : {}),
         ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
       });
 
-      let pauseForCard = false;
+      const visionImages: Array<{ mimeType: string; base64: string }> = [];
+      let pendingApprovalMeta:
+        | {
+            cardId: string;
+            tc: ToolCall;
+            approvalType: string;
+            actionSignature: string;
+            reason: string;
+            expiresAtMs: number;
+            now: number;
+            blockedEffect?: string;
+            actionDescription?: string;
+            proposedAllowRule?: string;
+            proposedAllowRuleReplaces?: string;
+            appliedRules?: AutoReviewAppliedRule[];
+          }
+        | null = null;
 
-      for (const tc of toolCalls) {
-        if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
-          const isWidget = tc.name === 'emit_widget';
+      type ToolOutcomePayload =
+        | {
+            kind: 'executed';
+            tcEntry: TolerantTranscriptEntry;
+            execRes: ToolExecutionResult;
+          }
+        | {
+            kind: 'blocked';
+            reason: string;
+          };
+
+      const journalTurnId = `${requestId}:step-${turnState.stepIndex}`;
+      const releaseOrder = recordToolCallOrder(
+        toolCalls.map((tc) => ({ toolCallId: tc.id, toolName: tc.name })),
+      );
+      let batchResult: Awaited<ReturnType<typeof executeToolBatch<ToolOutcomePayload>>>;
+      try {
+        batchResult = await executeToolBatch<ToolOutcomePayload>(toolCalls, {
+        maxConcurrency: 4,
+        executeOne: async (tc) => {
+          const doneOrder = await awaitToolCallTurn(tc.id, signal);
+          try {
+            if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
+              return { status: 'paused', kind: tc.name === 'emit_widget' ? 'widget' : 'user-form' };
+            }
+
+            let review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+            let reviewMeta:
+              | {
+                  blockedEffect?: string;
+                  actionDescription?: string;
+                  proposedAllowRule?: string;
+                  proposedAllowRuleReplaces?: string;
+                  appliedRules?: AutoReviewAppliedRule[];
+                }
+              | undefined;
+            if (
+              !review.required &&
+              !review.blocked &&
+              (tc.name === 'box_exec' || tc.name === 'await_shell' || tc.name === 'box_write_file' || tc.name === 'box_gui_action')
+            ) {
+              const llmReview = await withToolExecutionTimeoutSuspended(timeoutSuspension, () =>
+                classifyAutoReviewAction({
+                  db: this.db,
+                  connectors: this.connectors,
+                  router: this.router,
+                  agentId: speaker.id,
+                  userId,
+                  toolName: tc.name,
+                  args: tc.arguments,
+                }),
+              );
+              if (llmReview.decision === 'block') {
+                review = {
+                  required: false,
+                  blocked: true,
+                  approvalType: 'auto-review-approval',
+                  actionSignature: '',
+                  reason: llmReview.reason,
+                };
+              } else if (llmReview.source === 'heuristic' || llmReview.source === 'llm') {
+                review = {
+                  required: llmReview.decision === 'ask',
+                  blocked: false,
+                  approvalType: 'auto-review-approval',
+                  actionSignature: buildActionSignature(tc.name, tc.arguments),
+                  reason: llmReview.reason,
+                };
+                reviewMeta = {
+                  ...(llmReview.blockedEffect ? { blockedEffect: llmReview.blockedEffect } : {}),
+                  ...(llmReview.actionDescription ? { actionDescription: llmReview.actionDescription } : {}),
+                  ...(llmReview.proposedAllowRule ? { proposedAllowRule: llmReview.proposedAllowRule } : {}),
+                  ...(llmReview.proposedAllowRuleReplaces
+                    ? { proposedAllowRuleReplaces: llmReview.proposedAllowRuleReplaces }
+                    : {}),
+                  ...(llmReview.appliedRules && llmReview.appliedRules.length > 0
+                    ? { appliedRules: llmReview.appliedRules }
+                    : {}),
+                };
+              }
+            }
+
+            if (review.blocked) {
+              return {
+                status: 'completed',
+                outcome: {
+                  toolCall: tc,
+                  index: 0,
+                  result: { kind: 'blocked', reason: review.reason ?? 'Blocked' },
+                  isError: true,
+                  classification: 'permission',
+                },
+              };
+            }
+
+            if (review.required) {
+              if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) {
+                await this.toolJournal
+                  .run({
+                    conversationId: convId,
+                    turnId: journalTurnId,
+                    toolCallId: tc.id,
+                    toolName: tc.name,
+                    args: tc.arguments,
+                    isDeferred: (e) => e instanceof DeferredInteractionPauseError,
+                    execute: async () => {
+                      throw new DeferredInteractionPauseError({
+                        kind: 'approval',
+                        pausedToolCallId: tc.id,
+                      });
+                    },
+                  })
+                  .catch(() => undefined);
+              }
+              const now = Date.now();
+              pendingApprovalMeta = {
+                cardId: `apr-${uuid().slice(0, 12)}`,
+                tc,
+                approvalType: review.approvalType,
+                actionSignature: review.actionSignature,
+                reason: review.reason ?? String(tc.arguments.reason ?? ''),
+                expiresAtMs: now + APPROVAL_CARD_TTL_MS,
+                now,
+                ...(reviewMeta ?? {}),
+              };
+              return { status: 'paused', kind: 'approval' };
+            }
+
+            const tcEntry = this.db.appendTranscriptEntry(convId, {
+              kind: 'tool-call',
+              id: `tc-${uuid().slice(0, 12)}`,
+              toolCallId: tc.id,
+              name: tc.name,
+              input: tc.arguments,
+              status: 'running',
+              requestId,
+              timestampMs: Date.now(),
+            });
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: tcEntry },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+
+            let execRes: ToolExecutionResult;
+            if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) {
+              const jRes = await this.toolJournal.run<ToolExecutionResult>({
+                conversationId: convId,
+                turnId: journalTurnId,
+                toolCallId: tc.id,
+                toolName: tc.name,
+                args: tc.arguments,
+                signal,
+                execute: () =>
+                  this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
+                    conversationAgentId: convId,
+                    requestId,
+                    author,
+                  }),
+              });
+              execRes =
+                jRes.status === 'unknown'
+                  ? {
+                      output: {
+                        error: jRes.value.message,
+                        executionStatus: 'unknown',
+                        automaticReplayBlocked: true,
+                      },
+                      isError: true,
+                    }
+                  : jRes.value;
+            } else {
+              const prefetched = toolPrefetcher.take(tc.id);
+              execRes = prefetched
+                ? await prefetched
+                : await this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
+                    conversationAgentId: convId,
+                    requestId,
+                    author,
+                  });
+            }
+            return {
+              status: 'completed',
+              outcome: {
+                toolCall: tc,
+                index: 0,
+                result: { kind: 'executed', tcEntry, execRes },
+                isError: Boolean(execRes.isError),
+                classification: execRes.isError ? 'unknown' : 'none',
+              },
+            };
+          } finally {
+            doneOrder();
+          }
+        },
+        onOutcome: async (outcome) => {
+          const tc = outcome.toolCall;
+          if (outcome.result.kind === 'blocked') {
+            const tcEntry = this.db.appendTranscriptEntry(convId, {
+              kind: 'tool-call',
+              id: `tc-${uuid().slice(0, 12)}`,
+              toolCallId: tc.id,
+              name: tc.name,
+              input: tc.arguments,
+              status: 'error',
+              requestId,
+              timestampMs: Date.now(),
+            });
+            const trEntry = this.db.appendTranscriptEntry(convId, {
+              kind: 'tool-result',
+              id: `tr-${uuid().slice(0, 12)}`,
+              toolCallId: tc.id,
+              output: { error: outcome.result.reason },
+              isError: true,
+              requestId,
+              timestampMs: Date.now(),
+            });
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: tcEntry },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: trEntry },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: outcome.result.reason,
+              isError: true,
+            });
+            return;
+          }
+
+          const { tcEntry, execRes } = outcome.result;
+          const tcDone = this.db.updateTranscriptEntry(convId, {
+            ...tcEntry,
+            status: execRes.isError ? 'error' : 'done',
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId: convId, entry: tcDone },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+
+          const trEntry = this.db.appendTranscriptEntry(convId, {
+            kind: 'tool-result',
+            id: `tr-${uuid().slice(0, 12)}`,
+            toolCallId: tc.id,
+            output: execRes.output as Record<string, unknown>,
+            isError: Boolean(execRes.isError),
+            requestId,
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: convId, entry: trEntry },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+
+          await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
+
+          if (execRes.imageAttachment) {
+            const visionFrame = this.readImageForVisionFeedback(execRes.imageAttachment);
+            if (visionFrame) {
+              visionImages.push(visionFrame);
+            }
+          }
+
+          const rawToolOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
+          const cappedLiveToolOut =
+            Buffer.byteLength(rawToolOut, 'utf8') > 32_768
+              ? `${rawToolOut.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${rawToolOut.slice(-4_000)}`
+              : rawToolOut;
+          messages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.name,
+            content: cappedLiveToolOut,
+            isError: execRes.isError,
+          });
+        },
+        });
+      } finally {
+        toolPrefetcher.discardAll();
+        for (const tc of toolCalls) releaseOrder(tc.id);
+      }
+
+      if (batchResult.paused) {
+        const tc = batchResult.pausedToolCall;
+        if (batchResult.kind === 'widget' || batchResult.kind === 'user-form') {
+          const isWidget = batchResult.kind === 'widget';
           const options = normalizeCardOptions(tc.arguments.options);
           const steps = normalizeCardSteps(tc.arguments.steps);
           const cardEntry = this.db.appendTranscriptEntry(convId, {
@@ -1907,6 +2694,17 @@ export class AgentKernel {
             widgetDismissed: false,
             timestampMs: Date.now(),
           });
+          if (batchResult.remainingToolCalls.length > 0 && cardEntry.id) {
+            const parked = buildPendingToolBatch({
+              requestId,
+              speakerId: speaker.id,
+              userId,
+              pausedToolCallId: tc.id,
+              remainingToolCalls: batchResult.remainingToolCalls,
+              startIndex: batchResult.pausedIndex + 1,
+            });
+            this.pendingBatches.park(convId, cardEntry.id, parked);
+          }
           this.db.updateAgentFields(convId, {
             awaitingUserResponse: { kind: isWidget ? 'widget' : 'user-form', entryId: cardEntry.id },
           });
@@ -1915,94 +2713,71 @@ export class AgentKernel {
             { type: 'appended', agentId: convId, entry: cardEntry },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
-          pauseForCard = true;
-          continue;
-        }
-
-        let review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
-        if (
-          !review.required &&
-          !review.blocked &&
-          (tc.name === 'box_exec' || tc.name === 'await_shell' || tc.name === 'box_write_file' || tc.name === 'box_gui_action')
-        ) {
-          const llmReview = await classifyAutoReviewAction({
-            db: this.db,
-            connectors: this.connectors,
-            router: this.router,
-            agentId: speaker.id,
-            userId,
-            toolName: tc.name,
-            args: tc.arguments,
-          });
-          if (llmReview.decision === 'block') {
-            review = { required: false, blocked: true, approvalType: 'auto-review-approval', actionSignature: '', reason: llmReview.reason };
-          } else if (llmReview.source === 'heuristic' || llmReview.source === 'llm') {
-            review = {
-              required: llmReview.decision === 'ask',
-              blocked: false,
-              approvalType: 'auto-review-approval',
-              actionSignature: buildActionSignature(tc.name, tc.arguments),
-              reason: llmReview.reason,
-            };
-          }
-        }
-
-        if (review.blocked) {
-          const tcEntry = this.db.appendTranscriptEntry(convId, {
-            kind: 'tool-call',
-            id: `tc-${uuid().slice(0, 12)}`,
-            toolCallId: tc.id,
-            name: tc.name,
-            input: tc.arguments,
-            status: 'error',
-            requestId,
-            timestampMs: Date.now(),
-          });
-          const trEntry = this.db.appendTranscriptEntry(convId, {
-            kind: 'tool-result',
-            id: `tr-${uuid().slice(0, 12)}`,
-            toolCallId: tc.id,
-            output: { error: review.reason ?? 'Blocked' },
-            isError: true,
-            requestId,
-            timestampMs: Date.now(),
-          });
-          this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: tcEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-          this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: trEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-          messages.push({ role: 'tool', toolCallId: tc.id, name: tc.name, content: review.reason ?? 'Blocked', isError: true });
-          continue;
-        }
-
-        if (review.required) {
-          const now = Date.now();
-          const expiresAtMs = now + APPROVAL_CARD_TTL_MS;
-          const cardId = `apr-${uuid().slice(0, 12)}`;
-          const approvalType = review.approvalType;
+        } else if (batchResult.kind === 'approval' && pendingApprovalMeta) {
+          const meta = pendingApprovalMeta as {
+            cardId: string;
+            tc: ToolCall;
+            approvalType: string;
+            actionSignature: string;
+            reason: string;
+            expiresAtMs: number;
+            now: number;
+            blockedEffect?: string;
+            actionDescription?: string;
+            proposedAllowRule?: string;
+            proposedAllowRuleReplaces?: string;
+            appliedRules?: AutoReviewAppliedRule[];
+          };
           const containerKey =
-            approvalType === 'local-tool-permission' || approvalType === 'connector-grant' ? 'ask' : 'approval';
+            meta.approvalType === 'local-tool-permission' || meta.approvalType === 'connector-grant'
+              ? 'ask'
+              : 'approval';
           const cardEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'send-message',
-            id: cardId,
+            id: meta.cardId,
             streaming: false,
             requestId,
             ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
             ...(author ? { author } : {}),
             message: {
-              type: approvalType,
-              title: String(tc.arguments.title ?? `Approve ${tc.name}`),
+              type: meta.approvalType,
+              title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
               [containerKey]: {
-                requestId: tc.id,
-                toolName: String(tc.arguments.toolName ?? tc.name),
-                title: String(tc.arguments.title ?? `Approve ${tc.name}`),
-                subtitle: String(tc.arguments.subtitle ?? 'Requires approval'),
-                command: String(tc.arguments.command ?? JSON.stringify(tc.arguments)),
-                reason: review.reason ?? String(tc.arguments.reason ?? ''),
+                requestId: meta.tc.id,
+                toolName: String(meta.tc.arguments.toolName ?? meta.tc.name),
+                title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
+                subtitle: String(meta.tc.arguments.subtitle ?? 'Requires approval'),
+                command: String(meta.tc.arguments.command ?? JSON.stringify(meta.tc.arguments)),
+                reason: meta.reason,
                 status: 'pending',
-                expiresAtMs,
+                expiresAtMs: meta.expiresAtMs,
+                ...(meta.blockedEffect ? { blockedEffect: meta.blockedEffect } : {}),
+                ...(meta.actionDescription ? { actionDescription: meta.actionDescription } : {}),
+                ...(meta.proposedAllowRule ? { proposedAllowRule: meta.proposedAllowRule } : {}),
+                ...(meta.proposedAllowRuleReplaces
+                  ? { proposedAllowRuleReplaces: meta.proposedAllowRuleReplaces }
+                  : {}),
+                ...(meta.appliedRules && meta.appliedRules.length > 0
+                  ? { appliedRules: meta.appliedRules }
+                  : {}),
               },
             },
-            timestampMs: now,
+            timestampMs: meta.now,
           });
+          const parkedBatch =
+            batchResult.remainingToolCalls.length > 0
+              ? buildPendingToolBatch({
+                  requestId,
+                  speakerId: speaker.id,
+                  userId,
+                  pausedToolCallId: meta.tc.id,
+                  remainingToolCalls: batchResult.remainingToolCalls,
+                  startIndex: batchResult.pausedIndex + 1,
+                })
+              : null;
+          if (parkedBatch) {
+            this.pendingBatches.park(convId, meta.cardId, parkedBatch);
+          }
           this.db.db
             .prepare(
               `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
@@ -2011,23 +2786,25 @@ export class AgentKernel {
             .run(
               uuid(),
               convId,
-              cardId,
-              approvalType,
-              tc.name,
-              review.actionSignature,
+              meta.cardId,
+              meta.approvalType,
+              meta.tc.name,
+              meta.actionSignature,
               JSON.stringify({
-                toolCallId: tc.id,
-                toolName: tc.name,
-                arguments: tc.arguments,
+                toolCallId: meta.tc.id,
+                toolName: meta.tc.name,
+                arguments: meta.tc.arguments,
                 requestId,
+                journalTurnId,
                 userId,
                 speakerId: speaker.id,
+                ...(parkedBatch ? { parkedBatch: serializeParkedBatch(parkedBatch) } : {}),
               }),
-              expiresAtMs,
-              now,
+              meta.expiresAtMs,
+              meta.now,
             );
           this.db.updateAgentFields(convId, {
-            awaitingUserResponse: { kind: 'approval', entryId: cardId },
+            awaitingUserResponse: { kind: 'approval', entryId: meta.cardId },
           });
           this.bus.publish(
             'transcript',
@@ -2036,21 +2813,21 @@ export class AgentKernel {
           );
           this.emitWebhookEvent(convId, 'approval.requested', {
             agentId: convId,
-            entryId: cardId,
+            entryId: meta.cardId,
             requestId,
-            approvalType,
-            toolName: tc.name,
-            reason: review.reason ?? String(tc.arguments.reason ?? ''),
-            expiresAtMs,
-            timestampMs: now,
+            approvalType: meta.approvalType,
+            toolName: meta.tc.name,
+            reason: meta.reason,
+            expiresAtMs: meta.expiresAtMs,
+            timestampMs: meta.now,
           });
           const aprAct = this.db.createActivityItem({
             userId: conversation.ownerUserId,
             agentId: convId,
             kind: 'approval-needed',
-            title: String(tc.arguments.title ?? `Approval needed: ${tc.name}`),
-            body: review.reason ?? String(tc.arguments.reason ?? tc.name),
-            payload: { entryId: cardId, requestId, approvalType, toolName: tc.name },
+            title: String(meta.tc.arguments.title ?? `Approval needed: ${meta.tc.name}`),
+            body: meta.reason || meta.tc.name,
+            payload: { entryId: meta.cardId, requestId, approvalType: meta.approvalType, toolName: meta.tc.name },
           });
           this.bus.publish(
             'activity-inbox',
@@ -2058,9 +2835,9 @@ export class AgentKernel {
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
           const aprNotifId = uuid();
-          const aprCreatedAt = new Date(now).toISOString();
-          const aprTitle = String(tc.arguments.title ?? `${conversation.name}: Approval needed`);
-          const aprBody = review.reason ?? String(tc.arguments.reason ?? tc.name);
+          const aprCreatedAt = new Date(meta.now).toISOString();
+          const aprTitle = String(meta.tc.arguments.title ?? `${conversation.name}: Approval needed`);
+          const aprBody = meta.reason || meta.tc.name;
           const aprDeepLink = `rokbot-local://agent/${convId}`;
           const hostNotifSettingsAppr = this.db.getHostSettings(conversation.ownerUserId) as {
             notifications?: { isEnabled?: boolean };
@@ -2079,7 +2856,7 @@ export class AgentKernel {
                 aprBody,
                 aprDeepLink,
                 aprCreatedAt,
-                now,
+                meta.now,
               );
             this.bus.publishNotification(conversation.ownerUserId, {
               id: aprNotifId,
@@ -2102,67 +2879,159 @@ export class AgentKernel {
               })
               .catch(() => {});
           }
-          pauseForCard = true;
-          continue;
         }
+        break;
+      }
 
-        // Execute tool cleanly
-        const tcEntry = this.db.appendTranscriptEntry(convId, {
-          kind: 'tool-call',
-          id: `tc-${uuid().slice(0, 12)}`,
-          toolCallId: tc.id,
-          name: tc.name,
-          input: tc.arguments,
-          status: 'running',
-          requestId,
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: tcEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-
-        const execRes = await this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
-          conversationAgentId: convId,
-          requestId,
-          author,
-        });
-
-        const tcDone = this.db.updateTranscriptEntry(convId, {
-          ...tcEntry,
-          status: execRes.isError ? 'error' : 'done',
-        });
-        this.bus.publish('transcript', { type: 'updated', agentId: convId, entry: tcDone }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-
-        const trEntry = this.db.appendTranscriptEntry(convId, {
-          kind: 'tool-result',
-          id: `tr-${uuid().slice(0, 12)}`,
-          toolCallId: tc.id,
-          output: execRes.output as Record<string, unknown>,
-          isError: Boolean(execRes.isError),
-          requestId,
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: convId, entry: trEntry }, { ownerUserId: conversation.ownerUserId, agentId: convId });
-
-        await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
-
-        const rawToolOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
-        const cappedLiveToolOut =
-          Buffer.byteLength(rawToolOut, 'utf8') > 32_768
-            ? `${rawToolOut.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${rawToolOut.slice(-4_000)}`
-            : rawToolOut;
+      // Append screenshot visual observation ONLY after ALL role:'tool' messages of this batch
+      // so OpenAI/Anthropic strict tool_use -> tool_result adjacency is preserved.
+      if (visionImages.length > 0) {
         messages.push({
-          role: 'tool',
-          toolCallId: tc.id,
-          name: tc.name,
-          content: cappedLiveToolOut,
-          isError: execRes.isError,
+          role: 'user',
+          content: '[Visual observation from tool screenshot]',
+          images: visionImages,
         });
       }
 
-      if (pauseForCard) break;
+      // Recover from hallucinated/unoffered tool calls ONLY after all role:'tool' results
+      // (and any vision observation) so strict tool_use -> tool_result adjacency is preserved.
+      const unofferedCalls: string[] = [];
+      for (const outcome of batchResult.outcomes) {
+        if (outcome.result.kind !== 'executed') continue;
+        if (offeredToolNames.has(outcome.toolCall.name)) continue;
+        const execOut = outcome.result.execRes.output;
+        const errText =
+          typeof execOut === 'string'
+            ? execOut
+            : execOut && typeof execOut === 'object' && 'error' in execOut
+              ? String((execOut as { error?: unknown }).error ?? '')
+              : '';
+        if (outcome.result.execRes.isError && /unknown tool:/i.test(errText)) {
+          unofferedCalls.push(outcome.toolCall.name);
+        }
+      }
+      if (unofferedCalls.length > 0 && turnState.canRetryUnofferedTools()) {
+        turnState.recordUnofferedToolRetry();
+        messages.push(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
+      }
+
+      // Multi-message tool-call loop detection (with f998b54 noProgress semantics).
+      const loopCheck = checkForAgentMessageLooping({
+        currentMessages: messages,
+        isToolCall: true,
+        minRepetitions: 3,
+        shouldOnlyCheckToolArgs: true,
+      });
+      if (loopCheck.loopDetected) {
+        const action = turnState.onMultiMessageLoopDetected();
+        if (action === 'nudge') {
+          messages.push(
+            createLoopReminderMessage({
+              kind: loopCheck.loopKind,
+              evidenceFingerprint: loopCheck.evidenceFingerprint,
+            }),
+          );
+        } else {
+          const stopEntry = this.db.appendTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: `reply-${uuid().slice(0, 12)}`,
+            streaming: false,
+            requestId,
+            ...(author ? { author } : {}),
+            message: {
+              type: 'text',
+              content:
+                'Stopped repeating the same tool calls without making progress. Please let me know how you would like to proceed.',
+            },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: convId, entry: stopEntry },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+          break;
+        }
+      }
+
+      // Best-effort speculative background summarization once context crosses 85% threshold.
+      if (!this.isDemoLlmMode()) {
+        const thresholdTokens =
+          (activeCandidate as { summaryThresholdTokens?: number } | undefined)?.summaryThresholdTokens ??
+          Math.floor((activeCandidate?.contextWindowTokens ?? 128_000) * 0.75);
+        if (pruned.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {
+          const bgEntries = this.db.getTranscriptTail(convId, undefined, 500).entries as unknown as SummarizableEntry[];
+          this.summarizer.maybeStartBackgroundSummarization({
+            agentId: convId,
+            entries: bgEntries,
+            estimatedTokens: pruned.estimatedTokens,
+            summaryThresholdTokens: thresholdTokens,
+            streamSummaryFn: (p) => this.streamSummaryText(p),
+          });
+        }
+      }
       void lastCandidateInfo;
+    }
+    } finally {
+      if (steerHandle) {
+        const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
+        if (leftover.length > 0 && !signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open) {
+          const combined = leftover.map((s) => s.text).join('\n\n');
+          this.enqueueTurn(convId, () => this.executeTurn(convId, userId, combined));
+        }
+      }
     }
 
     return agg;
+  }
+
+  private readImageForVisionFeedback(imageAttachment: {
+    path: string;
+    mimeType: string;
+    sizeBytes?: number;
+  }): { mimeType: string; base64: string } | null {
+    if (!this.attachments) return null;
+    let mime = (imageAttachment.mimeType || '').toLowerCase();
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    if (!MULTIMODAL_IMAGE_MIMES.has(mime)) return null;
+    if (typeof imageAttachment.sizeBytes === 'number' && imageAttachment.sizeBytes > MAX_PROMPT_IMAGE_BYTES) {
+      return null;
+    }
+    try {
+      const { dataUrl } = this.attachments.readImageDataUrl(imageAttachment.path, false);
+      const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+      if (!match || !match[1] || !match[2]) return null;
+      let resolvedMime = match[1].toLowerCase();
+      if (resolvedMime === 'image/jpg') resolvedMime = 'image/jpeg';
+      if (!MULTIMODAL_IMAGE_MIMES.has(resolvedMime)) return null;
+      return { mimeType: resolvedMime, base64: match[2] };
+    } catch {
+      return null;
+    }
+  }
+
+  private async streamSummaryText(params: {
+    agentId: string;
+    systemPrompt: string;
+    transcriptText: string;
+    signal: AbortSignal;
+  }): Promise<string> {
+    let llmSummary = '';
+    for await (const { event } of this.router.streamWithFallback(
+      params.agentId,
+      {
+        messages: [
+          { role: 'system', content: params.systemPrompt },
+          { role: 'user', content: params.transcriptText },
+        ],
+        signal: params.signal,
+        metadata: { agentId: params.agentId, scenario: 'compaction' },
+      },
+      'compaction',
+    )) {
+      if (event.type === 'text') llmSummary += event.delta;
+    }
+    return llmSummary;
   }
 
   private async publishToolArtifacts(
@@ -2336,16 +3205,21 @@ export class AgentKernel {
           toolName?: string;
           arguments?: Record<string, unknown>;
           requestId?: string;
+          journalTurnId?: string;
           userId?: string;
           speakerId?: string;
+          parkedBatch?: unknown;
         })
       : null;
     const realToolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
     const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
     const tcArgs = stored?.arguments ?? {};
     const reqId = stored?.requestId ?? `req-${uuid().slice(0, 12)}`;
+    const journalTurnId = stored?.journalTurnId ?? reqId;
     const userId = stored?.userId ?? agent?.ownerUserId ?? prevAgent?.ownerUserId ?? '';
     const speakerId = stored?.speakerId ?? params.agentId;
+    const parkedBatch: ParkedToolBatch | null =
+      this.pendingBatches.consume(params.agentId, params.entryId) ?? parseParkedBatch(stored?.parkedBatch);
 
     let shouldResumeTurn = false;
 
@@ -2363,10 +3237,29 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
 
-        const execRes = await this.tools.execute(speakerId, userId, realToolName, tcArgs, {
-          conversationAgentId: params.agentId,
-          requestId: reqId,
+        const jRes = await this.toolJournal.run<ToolExecutionResult>({
+          conversationId: params.agentId,
+          turnId: journalTurnId,
+          toolCallId: tcId,
+          toolName: realToolName,
+          args: tcArgs,
+          execute: () =>
+            this.tools.execute(speakerId, userId, realToolName, tcArgs, {
+              conversationAgentId: params.agentId,
+              requestId: reqId,
+            }),
         });
+        const execRes: ToolExecutionResult =
+          jRes.status === 'unknown'
+            ? {
+                output: {
+                  error: jRes.value.message,
+                  executionStatus: 'unknown',
+                  automaticReplayBlocked: true,
+                },
+                isError: true,
+              }
+            : jRes.value;
 
         const tcDone = this.db.updateTranscriptEntry(params.agentId, {
           ...tcEntry,
@@ -2435,6 +3328,159 @@ export class AgentKernel {
       });
       this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
       shouldResumeTurn = true;
+    }
+
+    if (agent && shouldResumeTurn && parkedBatch && parkedBatch.remainingCalls.length > 0) {
+      // Execute any remaining sibling tool calls from the paused assistant turn in strict order.
+      for (let idx = 0; idx < parkedBatch.remainingCalls.length; idx++) {
+        const sibling = parkedBatch.remainingCalls[idx]!;
+        const siblingReview = this.tools.checkAutoReview(
+          parkedBatch.speakerId,
+          parkedBatch.userId,
+          sibling.outerToolName,
+          sibling.arguments,
+          parkedBatch.requestId,
+        );
+        if (siblingReview.blocked) {
+          const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
+            kind: 'tool-call',
+            id: `tc-${uuid().slice(0, 12)}`,
+            toolCallId: sibling.toolCallId,
+            name: sibling.outerToolName,
+            input: sibling.arguments,
+            status: 'error',
+            requestId: parkedBatch.requestId,
+            timestampMs: Date.now(),
+          });
+          const trEntry = this.db.appendTranscriptEntry(params.agentId, {
+            kind: 'tool-result',
+            id: `tr-${uuid().slice(0, 12)}`,
+            toolCallId: sibling.toolCallId,
+            output: { error: siblingReview.reason ?? 'Blocked' },
+            isError: true,
+            requestId: parkedBatch.requestId,
+            timestampMs: Date.now(),
+          });
+          this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+          this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+          continue;
+        }
+        if (siblingReview.required) {
+          const nextNow = Date.now();
+          const nextExpiresAtMs = nextNow + APPROVAL_CARD_TTL_MS;
+          const nextCardId = `apr-${uuid().slice(0, 12)}`;
+          const nextType = siblingReview.approvalType;
+          const nextKey = nextType === 'local-tool-permission' || nextType === 'connector-grant' ? 'ask' : 'approval';
+          const rest = parkedBatch.remainingCalls.slice(idx + 1).map((c) => ({
+            id: c.toolCallId,
+            name: c.outerToolName,
+            arguments: c.arguments,
+          }));
+          const nextParked =
+            rest.length > 0
+              ? buildPendingToolBatch({
+                  requestId: parkedBatch.requestId,
+                  speakerId: parkedBatch.speakerId,
+                  userId: parkedBatch.userId,
+                  pausedToolCallId: sibling.toolCallId,
+                  remainingToolCalls: rest,
+                  startIndex: sibling.index + 1,
+                })
+              : null;
+          if (nextParked) {
+            this.pendingBatches.park(params.agentId, nextCardId, nextParked);
+          }
+          const nextCardEntry = this.db.appendTranscriptEntry(params.agentId, {
+            kind: 'send-message',
+            id: nextCardId,
+            streaming: false,
+            requestId: parkedBatch.requestId,
+            message: {
+              type: nextType,
+              title: String(sibling.arguments.title ?? `Approve ${sibling.outerToolName}`),
+              [nextKey]: {
+                requestId: sibling.toolCallId,
+                toolName: String(sibling.arguments.toolName ?? sibling.outerToolName),
+                title: String(sibling.arguments.title ?? `Approve ${sibling.outerToolName}`),
+                subtitle: String(sibling.arguments.subtitle ?? 'Requires approval'),
+                command: String(sibling.arguments.command ?? JSON.stringify(sibling.arguments)),
+                reason: siblingReview.reason ?? String(sibling.arguments.reason ?? ''),
+                status: 'pending',
+                expiresAtMs: nextExpiresAtMs,
+              },
+            },
+            timestampMs: nextNow,
+          });
+          this.db.db
+            .prepare(
+              `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+            )
+            .run(
+              uuid(),
+              params.agentId,
+              nextCardId,
+              nextType,
+              sibling.outerToolName,
+              siblingReview.actionSignature,
+              JSON.stringify({
+                toolCallId: sibling.toolCallId,
+                toolName: sibling.outerToolName,
+                arguments: sibling.arguments,
+                requestId: parkedBatch.requestId,
+                userId: parkedBatch.userId,
+                speakerId: parkedBatch.speakerId,
+                ...(nextParked ? { parkedBatch: serializeParkedBatch(nextParked) } : {}),
+              }),
+              nextExpiresAtMs,
+              nextNow,
+            );
+          this.db.updateAgentFields(params.agentId, {
+            awaitingUserResponse: { kind: 'approval', entryId: nextCardId },
+          });
+          this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: nextCardEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+          shouldResumeTurn = false;
+          break;
+        }
+
+        const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-call',
+          id: `tc-${uuid().slice(0, 12)}`,
+          toolCallId: sibling.toolCallId,
+          name: sibling.outerToolName,
+          input: sibling.arguments,
+          status: 'running',
+          requestId: parkedBatch.requestId,
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+        const execRes = await this.tools.execute(
+          parkedBatch.speakerId,
+          parkedBatch.userId,
+          sibling.outerToolName,
+          sibling.arguments,
+          {
+            conversationAgentId: params.agentId,
+            requestId: parkedBatch.requestId,
+          },
+        );
+        const tcDone = this.db.updateTranscriptEntry(params.agentId, {
+          ...tcEntry,
+          status: execRes.isError ? 'error' : 'done',
+        });
+        this.bus.publish('transcript', { type: 'updated', agentId: params.agentId, entry: tcDone }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+        const trEntry = this.db.appendTranscriptEntry(params.agentId, {
+          kind: 'tool-result',
+          id: `tr-${uuid().slice(0, 12)}`,
+          toolCallId: sibling.toolCallId,
+          output: execRes.output as Record<string, unknown>,
+          isError: Boolean(execRes.isError),
+          requestId: parkedBatch.requestId,
+          timestampMs: Date.now(),
+        });
+        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
+        await this.publishToolArtifacts(params.agentId, agent.ownerUserId, parkedBatch.requestId, execRes);
+      }
     }
 
     if (agent) {
@@ -2550,6 +3596,197 @@ export class AgentKernel {
 
   /* ----------------------- Subagent & Voice Turns ----------------------- */
 
+  private executeSubagentLoop(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    subagentType: PromptRole;
+    maxSteps?: number;
+    background: boolean;
+    wakeParent?: boolean;
+  }): { record: SubagentRecord; promise: Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> } {
+    const speaker = this.db.getAgentRecord(params.parentAgentId) ?? this.db.getAgentRecord(params.conversationAgentId);
+    if (!speaker) {
+      const missingId = `sub-missing-${uuid().slice(0, 8)}`;
+      const fallbackRec: SubagentRecord = {
+        id: missingId,
+        parentAgentId: params.parentAgentId,
+        conversationAgentId: params.conversationAgentId,
+        subagentType: params.subagentType,
+        prompt: params.prompt,
+        status: 'error',
+        startedAtMs: Date.now(),
+        endedAtMs: Date.now(),
+        stepsCompleted: 0,
+        error: `unknown agent: ${params.parentAgentId}`,
+        background: params.background,
+      };
+      return {
+        record: fallbackRec,
+        promise: Promise.resolve({
+          ok: false,
+          result: '',
+          error: fallbackRec.error,
+          subagentId: missingId,
+        }),
+      };
+    }
+
+    const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
+    // Pin route snapshot at subagent start (f998b54 delta: resumed/steered subagent keeps initial model).
+    const routeSnapshot = this.router.snapshotRoute(speaker.id, 'subagent');
+    const pinnedModel = this.router.resolveCandidates(speaker.id, 'subagent', routeSnapshot)[0]?.model;
+    const excludedTools = new Set([
+      'Task',
+      'spawn_subagent',
+      'await_subagent',
+      'steer_subagent',
+      'stop_subagent',
+      'emit_widget',
+      'emit_user_form',
+    ]);
+
+    let subToolCount = 0;
+    const { record, promise } = this.subagents.registerAndRun(
+      {
+        parentAgentId: params.parentAgentId,
+        conversationAgentId: conv.id,
+        subagentType: params.subagentType,
+        prompt: params.prompt,
+        model: pinnedModel,
+        background: params.background,
+      },
+      async (ctx) => {
+        const assembled = this.prompts.assemble({
+          role: params.subagentType,
+          speaker,
+          conversation: conv,
+          userId: params.userId,
+          isGroup: false,
+          boxAvailable: Boolean(this.boxManager.getClientForAgent(conv.id)),
+        });
+        const messages: ChatMessage[] = [
+          { role: 'system', content: assembled.prompt },
+          { role: 'user', content: params.prompt },
+        ];
+        const tools = this.tools.getToolsForAgent(speaker.id).filter((t) => !excludedTools.has(t.name));
+        const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
+        const turnState = new TurnStateHandle({ maxSteps });
+        let finalText = '';
+
+        for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
+          if (ctx.signal.aborted) {
+            return { ok: false, result: '', aborted: true };
+          }
+          const steers = ctx.drainSteers();
+          for (const steerText of steers) {
+            messages.push({
+              role: 'user',
+              content: `[Steering instruction from parent]: ${steerText}`,
+            });
+          }
+
+          let textAccum = '';
+          const toolCalls: ToolCall[] = [];
+          for await (const { event } of this.router.streamWithFallback(
+            speaker.id,
+            {
+              messages,
+              tools,
+              signal: ctx.signal,
+              metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
+            },
+            'subagent',
+            routeSnapshot,
+          )) {
+            if (event.type === 'text') textAccum += event.delta;
+            else if (event.type === 'tool-call') toolCalls.push(event.call);
+          }
+          ctx.recordStep();
+          if (textAccum.trim()) finalText = textAccum.trim();
+          if (toolCalls.length === 0 || ctx.signal.aborted) break;
+
+          messages.push({ role: 'assistant', content: textAccum, toolCalls });
+          for (const tc of toolCalls) {
+            if (ctx.signal.aborted) break;
+            const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
+            if (review.blocked || review.required) {
+              messages.push({
+                role: 'tool',
+                toolCallId: tc.id,
+                name: tc.name,
+                content: review.reason ?? 'Tool requires interactive approval',
+                isError: true,
+              });
+              continue;
+            }
+            const execRes = await this.tools.execute(speaker.id, params.userId, tc.name, tc.arguments, {
+              conversationAgentId: conv.id,
+            });
+            if (params.background) {
+              subToolCount += 1;
+              this.pendingWorkLedger.updateSubagentProgress(conv.id, record.id, {
+                toolCallCount: subToolCount,
+                lastActivity: tc.name,
+              });
+            }
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
+              isError: execRes.isError,
+            });
+          }
+
+          const loopCheck = checkForAgentMessageLooping({
+            currentMessages: messages,
+            isToolCall: true,
+            minRepetitions: 3,
+            shouldOnlyCheckToolArgs: true,
+          });
+          if (loopCheck.loopDetected) {
+            if (turnState.onMultiMessageLoopDetected() === 'nudge') {
+              messages.push(
+                createLoopReminderMessage({
+                  kind: loopCheck.loopKind,
+                  evidenceFingerprint: loopCheck.evidenceFingerprint,
+                }),
+              );
+            } else {
+              break;
+            }
+          }
+        }
+
+        if (ctx.signal.aborted) {
+          return { ok: false, result: '', aborted: true };
+        }
+        return { ok: true, result: finalText || 'Subagent task completed.' };
+      },
+    );
+
+    if (params.background) {
+      if (params.wakeParent === false) {
+        this.backgroundWakeSkip.add(record.id);
+      }
+      this.pendingWorkLedger.armSubagent(conv.id, record.id, {
+        title: params.prompt.slice(0, 120),
+        prompt: params.prompt,
+        subagentType: params.subagentType,
+      });
+    }
+
+    const mapped = promise.then((outcome) => ({
+      ok: outcome.status === 'done',
+      result: outcome.result,
+      ...(outcome.error ? { error: outcome.error } : {}),
+      subagentId: record.id,
+    }));
+    return { record, promise: mapped };
+  }
+
   async runSubagent(params: {
     parentAgentId: string;
     conversationAgentId: string;
@@ -2557,112 +3794,38 @@ export class AgentKernel {
     prompt: string;
     subagentType: PromptRole;
     maxSteps?: number;
-  }): Promise<{ ok: boolean; result: string; error?: string }> {
-    const speaker = this.db.getAgentRecord(params.parentAgentId) ?? this.db.getAgentRecord(params.conversationAgentId);
-    if (!speaker) {
-      return { ok: false, result: '', error: `unknown agent: ${params.parentAgentId}` };
-    }
-    const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
-    const assembled = this.prompts.assemble({
-      role: params.subagentType,
-      speaker,
-      conversation: conv,
-      userId: params.userId,
-      isGroup: false,
-      boxAvailable: Boolean(this.boxManager.getClientForAgent(conv.id)),
-    });
-    const messages: ChatMessage[] = [
-      { role: 'system', content: assembled.prompt },
-      { role: 'user', content: params.prompt },
-    ];
-    const tools = this.tools
-      .getToolsForAgent(speaker.id)
-      .filter((t) => t.name !== 'Task' && t.name !== 'emit_widget' && t.name !== 'emit_user_form');
-    const maxSteps = Math.max(1, Math.min(12, params.maxSteps ?? 8));
-    let finalText = '';
+  }): Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> {
+    const { promise } = this.executeSubagentLoop({ ...params, background: false });
+    return await promise;
+  }
 
-    try {
-      for (let step = 0; step < maxSteps; step++) {
-        let textAccum = '';
-        const toolCalls: ToolCall[] = [];
-        for await (const { event } of this.router.streamWithFallback(
-          speaker.id,
-          {
-            messages,
-            tools,
-            metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
-          },
-          'subagent',
-        )) {
-          if (event.type === 'text') textAccum += event.delta;
-          else if (event.type === 'tool-call') toolCalls.push(event.call);
-        }
-        if (textAccum.trim()) finalText = textAccum.trim();
-        if (toolCalls.length === 0) break;
+  spawnBackgroundSubagent(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    subagentType: PromptRole;
+    maxSteps?: number;
+    wakeParent?: boolean;
+  }): { ok: true; subagentId: string; status: 'running' } {
+    const { record } = this.executeSubagentLoop({ ...params, background: true });
+    return { ok: true, subagentId: record.id, status: 'running' };
+  }
 
-        messages.push({ role: 'assistant', content: textAccum, toolCalls });
-        for (const tc of toolCalls) {
-          const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
-          if (review.blocked || review.required) {
-            messages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: review.reason ?? 'Tool requires interactive approval',
-              isError: true,
-            });
-            continue;
-          }
-          const execRes = await this.tools.execute(speaker.id, params.userId, tc.name, tc.arguments, {
-            conversationAgentId: conv.id,
-          });
-          messages.push({
-            role: 'tool',
-            toolCallId: tc.id,
-            name: tc.name,
-            content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
-            isError: execRes.isError,
-          });
-        }
-      }
-      const resultText = finalText || 'Subagent task completed.';
-      const ownerId = conv.ownerUserId || params.userId;
-      if (ownerId) {
-        const subAct = this.db.createActivityItem({
-          userId: ownerId,
-          agentId: conv.id,
-          kind: 'subagent-completed',
-          title: `Subagent completed (${params.subagentType})`,
-          body: resultText.slice(0, 300),
-          payload: { parentAgentId: params.parentAgentId, subagentType: params.subagentType },
-        });
-        this.bus.publish(
-          'activity-inbox',
-          { action: 'created', itemId: subAct.id, agentId: conv.id },
-          { ownerUserId: ownerId, agentId: conv.id },
-        );
-      }
-      return { ok: true, result: resultText };
-    } catch (err) {
-      const errText = err instanceof Error ? err.message : String(err);
-      const ownerId = conv.ownerUserId || params.userId;
-      if (ownerId) {
-        const subErrAct = this.db.createActivityItem({
-          userId: ownerId,
-          agentId: conv.id,
-          kind: 'subagent-failed',
-          title: `Subagent failed (${params.subagentType})`,
-          body: errText.slice(0, 300),
-          payload: { parentAgentId: params.parentAgentId, subagentType: params.subagentType },
-        });
-        this.bus.publish(
-          'activity-inbox',
-          { action: 'created', itemId: subErrAct.id, agentId: conv.id },
-          { ownerUserId: ownerId, agentId: conv.id },
-        );
-      }
-      return { ok: false, result: '', error: errText };
-    }
+  listSubagents(parentAgentId: string): SubagentRecord[] {
+    return this.subagents.listSubagents(parentAgentId);
+  }
+
+  awaitSubagent(subagentId: string, timeoutMs?: number) {
+    return this.subagents.awaitSubagent(subagentId, timeoutMs);
+  }
+
+  steerSubagent(subagentId: string, message: string) {
+    return this.subagents.steerSubagent(subagentId, message);
+  }
+
+  stopSubagent(subagentId: string, reason?: string): boolean {
+    return this.subagents.abortSubagent(subagentId, reason);
   }
 
   async runVoiceTurn(
@@ -2903,52 +4066,14 @@ export class AgentKernel {
 
     const before = this.inspectContext(agentId, false);
     const entries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
-    let summary = `Compacted ${entries.length} entries (${before.usedTokens} tokens).`;
-
-    if (!this.isDemoLlmMode() && entries.length > 0) {
-      try {
-        const snippetLines: string[] = [];
-        for (const e of entries.slice(-80)) {
-          if (e.kind === 'message') {
-            const m = e as { role?: string; content?: string };
-            if (m.content) snippetLines.push(`${m.role ?? 'user'}: ${m.content.slice(0, 500)}`);
-          } else if (e.kind === 'send-message') {
-            const sm = e as { message?: { content?: string; text?: string } };
-            const t = sm.message?.content ?? sm.message?.text;
-            if (t) snippetLines.push(`assistant: ${t.slice(0, 500)}`);
-          } else if (e.kind === 'tool-call') {
-            const tc = e as { name?: string };
-            if (tc.name) snippetLines.push(`tool-call: ${tc.name}`);
-          }
-        }
-        if (snippetLines.length > 0) {
-          let llmSummary = '';
-          for await (const { event } of this.router.streamWithFallback(
-            agentId,
-            {
-              messages: [
-                {
-                  role: 'system',
-                  content:
-                    'Summarize the conversation below into a concise structured handoff note covering: (1) user goals & preferences, (2) key decisions & verified facts/paths, (3) open tasks or blockers. Preserve the user language.',
-                },
-                { role: 'user', content: snippetLines.join('\n').slice(0, 24_000) },
-              ],
-              signal: AbortSignal.timeout(15_000),
-              metadata: { agentId, scenario: 'compaction' },
-            },
-            'compaction',
-          )) {
-            if (event.type === 'text') llmSummary += event.delta;
-          }
-          if (llmSummary.trim()) {
-            summary = llmSummary.trim();
-          }
-        }
-      } catch {
-        // Fall back gracefully when offline or compaction LLM fails
-      }
-    }
+    const { summary } = await this.summarizer.summarizeNow({
+      agentId,
+      entries: entries as unknown as SummarizableEntry[],
+      tokensBefore: before.usedTokens,
+      useLlm: !this.isDemoLlmMode(),
+      streamSummaryFn: (p) => this.streamSummaryText(p),
+      fallbackSummary: `Compacted ${entries.length} entries (${before.usedTokens} tokens).`,
+    });
 
     const tokensAfter = Math.max(200, Math.ceil(summary.length / 4) + 180);
 
@@ -2956,6 +4081,7 @@ export class AgentKernel {
       kind: 'context-compaction',
       id: `cmp-${uuid().slice(0, 12)}`,
       summary,
+      isSummary: true,
       compactedEntriesCount: entries.length,
       tokensBefore: before.usedTokens,
       tokensAfter,

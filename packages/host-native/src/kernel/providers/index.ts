@@ -11,6 +11,8 @@ export { createAnthropicProvider } from './anthropic.js';
 export { createOpenAiChatProvider } from './openai-chat.js';
 export { createOpenAiResponsesProvider } from './openai-responses.js';
 export { parseSse, type SseEvent } from './sse-lines.js';
+export * from './model-errors.js';
+export * from './model-policy.js';
 export * from './types.js';
 
 export function createProvider(cfg: ProviderConfig, fetchImpl?: FetchLike): LlmProvider {

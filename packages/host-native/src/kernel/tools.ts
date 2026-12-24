@@ -565,7 +565,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'Task',
     description:
-      'Delegate a focused subtask to a nested subagent (generalPurpose, computerUse, browserUse, or automation) and return its concise final report.',
+      'Delegate a focused subtask to a nested subagent (generalPurpose, computerUse, browserUse, or automation). Defaults to foreground; set run_in_background=true to launch asynchronously.',
     parameters: {
       type: 'object',
       properties: {
@@ -573,6 +573,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         description: { type: 'string' },
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
         maxSteps: { type: 'number' },
+        run_in_background: { type: 'boolean' },
       },
       required: ['prompt'],
     },
@@ -779,6 +780,50 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       required: ['command'],
     },
   },
+  {
+    name: 'await_subagent',
+    description: 'Wait for a background subagent to settle and return its final outcome.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['subagentId'],
+    },
+  },
+  {
+    name: 'steer_subagent',
+    description: 'Queue a steering instruction to be delivered to a running background subagent on its next step.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['subagentId', 'message'],
+    },
+  },
+  {
+    name: 'stop_subagent',
+    description: 'Abort a running background subagent.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string' },
+        reason: { type: 'string' },
+      },
+      required: ['subagentId'],
+    },
+  },
+  {
+    name: 'list_subagents',
+    description: 'List active and recent subagents spawned by this bot.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
 ];
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
@@ -911,12 +956,26 @@ export type RunSubagentFn = (params: {
   prompt: string;
   subagentType: PromptRole;
   maxSteps?: number;
-}) => Promise<{ ok: boolean; result: string; error?: string }>;
+}) => Promise<{ ok: boolean; result: string; error?: string; subagentId?: string }>;
+
+export type SpawnBackgroundSubagentFn = (params: {
+  parentAgentId: string;
+  conversationAgentId: string;
+  userId: string;
+  prompt: string;
+  subagentType: PromptRole;
+  maxSteps?: number;
+}) => { ok: true; subagentId: string; status: 'running' };
 
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
   sendToUserFn?: SendToUserFn;
   runSubagentFn?: RunSubagentFn;
+  spawnBackgroundSubagentFn?: SpawnBackgroundSubagentFn;
+  awaitSubagentFn?: (subagentId: string, timeoutMs?: number) => Promise<unknown>;
+  steerSubagentFn?: (subagentId: string, message: string) => { ok: boolean; queued: boolean; reason?: string };
+  stopSubagentFn?: (subagentId: string, reason?: string) => boolean;
+  listSubagentsFn?: (parentAgentId: string) => unknown[];
   onTasksChanged?: (agentId: string) => void;
   onSkillReview?: (agentId: string, reviewId: string) => void;
   onCanvasUpdated?: (evt: {
@@ -1829,15 +1888,26 @@ export class ToolRunner {
     if (toolName === 'Task') {
       const prompt = String(args.prompt ?? '').trim();
       if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
-      if (!this.hooks.runSubagentFn) {
-        return { output: { error: 'Subagent runner not configured' }, isError: true };
-      }
       const rawType = String(args.subagentType ?? 'generalPurpose');
       const subagentType: PromptRole =
         rawType === 'computerUse' || rawType === 'browserUse' || rawType === 'automation'
           ? rawType
           : 'generalPurpose';
-      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(12, Math.floor(args.maxSteps))) : 8;
+      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(32, Math.floor(args.maxSteps))) : 16;
+      if (args.run_in_background === true && this.hooks.spawnBackgroundSubagentFn) {
+        const bg = this.hooks.spawnBackgroundSubagentFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType,
+          maxSteps,
+        });
+        return { output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType } };
+      }
+      if (!this.hooks.runSubagentFn) {
+        return { output: { error: 'Subagent runner not configured' }, isError: true };
+      }
       const res = await this.hooks.runSubagentFn({
         parentAgentId: agentId,
         conversationAgentId: convId,
@@ -1846,7 +1916,16 @@ export class ToolRunner {
         subagentType,
         maxSteps,
       });
-      return { output: { ok: res.ok, subagentType, result: res.result, ...(res.error ? { error: res.error } : {}) }, isError: !res.ok };
+      return {
+        output: {
+          ok: res.ok,
+          subagentType,
+          ...(res.subagentId ? { subagentId: res.subagentId } : {}),
+          result: res.result,
+          ...(res.error ? { error: res.error } : {}),
+        },
+        isError: !res.ok,
+      };
     }
 
     if (toolName === 'message_agent') {
@@ -2246,23 +2325,71 @@ export class ToolRunner {
     }
 
     if (toolName === 'spawn_subagent') {
-      const taskId = `sub-${uuid().slice(0, 10)}`;
       const prompt = String(args.prompt ?? '').trim();
       if (!prompt) return { output: { error: 'prompt required' }, isError: true };
-      const subagentType = String(args.subagentType ?? 'generalPurpose');
+      const rawType = String(args.subagentType ?? 'generalPurpose');
+      const subagentType: PromptRole = (
+        ['generalPurpose', 'computerUse', 'browserUse', 'automation'].includes(rawType)
+          ? rawType
+          : 'generalPurpose'
+      ) as PromptRole;
+      if (this.hooks.spawnBackgroundSubagentFn) {
+        const bg = this.hooks.spawnBackgroundSubagentFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType,
+        });
+        return { output: { ok: true, taskId: bg.subagentId, subagentId: bg.subagentId, status: 'running', subagentType } };
+      }
+      const taskId = `sub-${uuid().slice(0, 10)}`;
       if (this.hooks.runSubagentFn) {
         const res = await this.hooks.runSubagentFn({
           parentAgentId: agentId,
           conversationAgentId: convId,
           userId,
           prompt,
-          subagentType: (['generalPurpose', 'computerUse', 'browserUse', 'automation'].includes(subagentType)
-            ? subagentType
-            : 'generalPurpose') as PromptRole,
+          subagentType,
         });
         return { output: { taskId, status: 'completed', ...res } };
       }
       return { output: { ok: true, taskId, status: 'queued' } };
+    }
+
+    if (toolName === 'await_subagent') {
+      const subagentId = String(args.subagentId ?? '').trim();
+      if (!subagentId) return { output: { error: 'subagentId required' }, isError: true };
+      if (!this.hooks.awaitSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
+      const timeoutMs = typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? args.timeoutMs : undefined;
+      const outcome = await this.hooks.awaitSubagentFn(subagentId, timeoutMs);
+      if (outcome === null) {
+        return { output: { ok: false, subagentId, status: 'unknown_or_timeout' }, isError: false };
+      }
+      return { output: { ok: true, subagentId, outcome } };
+    }
+
+    if (toolName === 'steer_subagent') {
+      const subagentId = String(args.subagentId ?? '').trim();
+      const message = String(args.message ?? '').trim();
+      if (!subagentId || !message) return { output: { error: 'subagentId and message required' }, isError: true };
+      if (!this.hooks.steerSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
+      const res = this.hooks.steerSubagentFn(subagentId, message);
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'stop_subagent') {
+      const subagentId = String(args.subagentId ?? '').trim();
+      if (!subagentId) return { output: { error: 'subagentId required' }, isError: true };
+      if (!this.hooks.stopSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
+      const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+      const stopped = this.hooks.stopSubagentFn(subagentId, reason);
+      return { output: { ok: stopped, subagentId, status: stopped ? 'aborted' : 'not-running' } };
+    }
+
+    if (toolName === 'list_subagents') {
+      const items = this.hooks.listSubagentsFn ? this.hooks.listSubagentsFn(agentId) : [];
+      return { output: { items } };
     }
 
     if (toolName === 'wake_parent') {

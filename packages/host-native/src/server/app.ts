@@ -472,7 +472,8 @@ export class HostServer {
     }
     if (lastBindErr) throw lastBindErr;
     if (startScheduler) {
-      recoverInterruptedRuns(this.db, this.bus);
+      recoverInterruptedRuns(this.db, this.bus, { ledger: this.kernel.pendingWorkLedger });
+      this.kernel.backgroundWatchdog.start();
       this.scheduler.start();
       this.kernel.proactive.start();
       this.updates.start();
@@ -497,6 +498,7 @@ export class HostServer {
     }
     this.scheduler.stop();
     this.kernel.proactive.stop();
+    this.kernel.backgroundWatchdog.stop();
     this.updates.stop();
     this.agyBridge.stop();
     this.modelOAuth.close();

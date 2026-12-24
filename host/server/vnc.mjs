@@ -13,6 +13,40 @@ export function normalizeVncUpgradeUrl(rawUrl) {
     ? rawUrl.replace(/^\/\/(?=vnc\/(?:desktop|fork)\/websockify(?:\?|$))/, "/")
     : rawUrl;
 }
+/**
+ * The native Android app (v0.1.58) strips the leading slash from the viewer page's `path`. noVNC resolves
+ * `path` against the page, so its socket became /vnc/fork/vnc/fork/websockify, which nothing serves. Returns
+ * the same page with the absolute socket path back in place, or null when the URL needs no repair.
+ */
+export function repairedViewerPage(rawUrl) {
+  const [path, query = ""] = String(rawUrl ?? "").split(/\?(.*)/s);
+  if (!/^\/vnc\/(?:desktop|fork)\/vnc(?:_auto|_lite)?\.html$/.test(path)) return null;
+  const params = new URLSearchParams(query);
+  const socket = params.get("path") ?? "";
+  if (!/^vnc\/(?:desktop|fork)\/websockify(?:\?|$)/.test(socket)) return null;
+  params.set("path", `/${socket}`);
+  return `${path}?${params}`;
+}
+/**
+ * noVNC 1.6 decodes a test H.264 frame while its modules load and waits for it without a limit. Some phones'
+ * hardware decoder (seen: Snapdragon, Android WebView) never returns that frame, so the viewer never starts.
+ * The box's x11vnc does not send H.264: hide the decoder and the probe answers "unsupported" at once.
+ */
+export function withoutH264Probe(html) {
+  return html.replace(/<head(\s[^>]*)?>/i, (head) => `${head}<script>delete window.VideoDecoder;</script>`);
+}
+/** The self-developed Android app's bundle id, as its devices pair with. */
+const NATIVE_ANDROID_BUNDLE = "dev.rokbot.app";
+/**
+ * A Bot that has not used its desktop since the Host started reports `absent`. The native Android viewer
+ * opens the desktop itself only for `stopped`; for `absent` it says it is waking the computer and never
+ * asks. Report the state it acts on, to that app alone.
+ */
+export function boxStatusForDevice(status, device) {
+  return status?.state === "absent" && device?.bundleId === NATIVE_ANDROID_BUNDLE
+    ? { ...status, state: "stopped" }
+    : status;
+}
 /** Device kinds whose official app views the desktop from inline HTML (`Origin: null`). */
 export const NATIVE_APP_VNC_PLATFORMS = new Set(["ios", "android"]);
 /**

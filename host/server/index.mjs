@@ -78,7 +78,7 @@ import {
 import { DeviceConnections, proxyHttp, proxyWebSocket, sendMaybeGzipped } from "./proxy.mjs";
 import { LocalExecProxy } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
-import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, BRIDGE_VNC_RETRY, VNC_RETRY_HEADER, VNC_RETRY_ASK, VNC_RETRY_QUERY, windowToken } from "./vnc.mjs";
+import { VncTickets, vncPath, normalizeVncUpgradeUrl, repairedViewerPage, withoutH264Probe, boxStatusForDevice, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, BRIDGE_VNC_RETRY, VNC_RETRY_HEADER, VNC_RETRY_ASK, VNC_RETRY_QUERY, windowToken } from "./vnc.mjs";
 import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
@@ -2522,15 +2522,21 @@ export async function createSelfHostServer(options = {}) {
     if (path.startsWith("/vnc/")) {
       check(["GET", "HEAD"].includes(request.method), 405, "不支持的请求方法");
       const access = await vncAccess(request, url, path, clientOriginFor(request, web), web);
+      const repaired = repairedViewerPage(request.url);
+      if (repaired) {
+        response.writeHead(302, { location: repaired, "cache-control": "no-store", "content-length": 0 });
+        return response.end();
+      }
       connections.track(access.deviceId, response);
       // The web client's computer view gains the bridge (web-routes.mjs serves its scripts).
-      const page = web && request.method === "GET" && /^\/vnc\/(desktop|fork)\/vnc(_lite|_auto)?\.html$/.test(path);
+      const page = request.method === "GET" && /^\/vnc\/(desktop|fork)\/vnc(_lite|_auto)?\.html$/.test(path);
       // What the shared websockify should see as Origin (and which display): the Host's decision.
       const headers = { ...request.headers, origin: viewerOrigin(access, request) };
       delete headers.authorization;
       const forwarded = { ...access, headers, path: upstreamPath(access, request), refused: "电脑画面服务未接受这个查看请求，请重新打开电脑预览" };
-      return proxyHttp(request, response, page && webClient.available
-        ? { ...forwarded, transformHtml: html => WebClient.injectVncBridge(html, path.slice(0, path.lastIndexOf("/"))) }
+      return proxyHttp(request, response, page
+        ? { ...forwarded, transformHtml: html => web && webClient.available
+          ? WebClient.injectVncBridge(withoutH264Probe(html), path.slice(0, path.lastIndexOf("/"))) : withoutH264Probe(html) }
         : forwarded);
     }
     if (await desktopCapabilities.route(request, response, path)) return;
@@ -3476,7 +3482,7 @@ export async function createSelfHostServer(options = {}) {
         // The Bot computer's address must be the desktop of the box that Bot runs on, not the
         // deployment-wide one upstream builds it from.
         if (rpcMethod === "getForeverBoxStatus" || rpcMethod === "ensureForeverBox") {
-          return boxDesktopForReply(value, input?.id ?? input?.agentId);
+          return boxStatusForDevice(boxDesktopForReply(value, input?.id ?? input?.agentId), auth.device(found.id));
         }
         return value;
       };

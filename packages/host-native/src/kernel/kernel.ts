@@ -6,11 +6,12 @@ import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
-import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
+import { computeUsageCostUsd } from './model-pricing.js';
 import { AutoCompactionController, compactMessagesInPlaceForOverflow } from './compaction.js';
 import { pruneHistoricalToolResults, pruneToolMessagesForWindow } from './context-pruning.js';
 import type { CuaRelay } from './cua-relay.js';
@@ -25,6 +26,7 @@ import {
   drainPendingWrites,
   EMPTY_RESPONSE_NUDGE_PROMPT,
   estimateChatMessagesSize,
+  estimateTextTokens,
   executeToolBatch,
   FireAndForgetCheckpointWrites,
   LENGTH_CONTINUATION_PROMPT,
@@ -300,6 +302,77 @@ function normalizeCardSteps(raw: unknown): Record<string, unknown>[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
+const SILENT_SENTINEL_PHRASES = new Set([
+  'no reply needed',
+  'no response needed',
+  'no reply',
+  'no response',
+  'no action needed',
+  'nothing to report',
+  'no change',
+  'silent',
+  'no_reply',
+  'no_response',
+  'heartbeat_ok',
+  'none',
+  '无需回复',
+  '不用回复',
+  '无变化',
+]);
+
+const POST_SEND_ACK_PHRASES = new Set([
+  'done',
+  'sent',
+  'ok',
+  'okay',
+  'completed',
+  '完成',
+  '已完成',
+  '已发送',
+  '发好了',
+  '好的',
+  '收到',
+]);
+
+export function isSilentSentinelText(text: string, opts?: { afterSend?: boolean }): boolean {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return true;
+  let normalized = trimmed
+    .replace(/^[\s([（【]+/, '')
+    .replace(/[\s)\]）】]+$/, '')
+    .replace(/[.。!！]+$/, '')
+    .trim()
+    .toLowerCase();
+  if (SILENT_SENTINEL_PHRASES.has(normalized)) return true;
+  if (opts?.afterSend && trimmed.length <= 24) {
+    normalized = normalized.replace(/^[.,;:!?，。；：！？\s]+|[.,;:!?，。；：！？\s]+$/g, '');
+    if (POST_SEND_ACK_PHRASES.has(normalized)) return true;
+  }
+  return false;
+}
+
+export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
+  '[首次启动] 这是你的第一轮对话。用户刚刚创建了你，还没有发送消息；这条提示只是让你主动开场，不要在回复中提及或复述它。',
+  '请主动向用户打招呼并开启对话：先用简短自然的中文问候（你的名称和简介已在上方 Bot profile 中，不要照本宣科地背诵），也不要为了确认配置去读取 profile 文件。',
+  '如果上方 Bot profile 没有具体任务说明（Description 为空），说明用户还没交代具体事项：像自然聊天一样逐步了解他们希望你帮什么、偏好怎样的工作方式和表达风格、常用资料或工作区在哪里；每次只问最关键的一个问题，不要做成问卷表单。一旦用户给出真实任务，就停止寒暄并直接开始执行。',
+  '如果上方 Bot profile 的 Description 已经给出了明确的具体任务，就把它当作用户创建你来做的事：跳过引导提问，先简短说明你将立即着手处理，然后马上开始执行，并在拿到结果或需要确认时第一时间发给用户。',
+  '不要罗列你的工具列表，也不要向用户复述这些内部说明。如果后续任务需要连接外部服务，先按当前已配置的能力处理，或引导用户在本地设置中配置，不要凭空编造外部连接链接。',
+  '直接回复简短自然的问候；如果需要提供选项，可以调用 emit_widget（问题放在 prompt）。不要提及这条首次启动提示或你收到了引导指令。',
+  '发送问候后请直接结束本轮，不要在工具返回后再额外输出纯文本回复。',
+].join('\n');
+
+const KERNEL_ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
+const KERNEL_ORGANIC_COLORS = ['#3B82F6', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981', '#06B6D4', '#EF4444'] as const;
+
+function kernelNameHash(name: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 export class AgentKernel {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly activeAborts = new Map<string, AbortController>();
@@ -308,6 +381,26 @@ export class AgentKernel {
   private readonly boxAttachmentMap = new Map<string, Map<string, string>>();
   private readonly boxHostDataAccessible = new Map<string, boolean>();
   private readonly backgroundWakeSkip = new Set<string>();
+  private autoOnboardingEnabled = false;
+  private readonly onboardingInFlight = new Set<string>();
+  private readonly lastObservedContext = new Map<
+    string,
+    {
+      inputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      outputTokens: number;
+      contextWindowTokens: number;
+      model: string;
+      providerId: string;
+      providerName: string;
+      apiFormat: string;
+      observedAtMs: number;
+      inFlight: boolean;
+    }
+  >();
+  private readonly onboardingSuppressed = new Set<string>();
+  private readonly onboardingScheduledOnce = new Set<string>();
   readonly tools: ToolRunner;
   readonly prompts: PromptAssembler;
   readonly compactor: AutoCompactionController;
@@ -512,6 +605,233 @@ export class AgentKernel {
             { ownerUserId, agentId },
           );
         },
+        createAgentFn: ({ userId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, kickstart }) => {
+          const cleanName = name.trim() || 'Assistant';
+          const now = Date.now();
+          const id = `bot-${uuid().slice(0, 12)}`;
+          const rec: AgentRecord = {
+            id,
+            ownerUserId: userId,
+            name: cleanName,
+            title: title ?? '',
+            description: description ?? '',
+            instructions: instructions ?? '',
+            role: 'assistant',
+            avatarPath: null,
+            avatarVersion: 1,
+            avatarShape: avatarShape || KERNEL_ORGANIC_SHAPES[kernelNameHash(cleanName) % KERNEL_ORGANIC_SHAPES.length]!,
+            avatarColor: avatarColor || KERNEL_ORGANIC_COLORS[(kernelNameHash(`color:${cleanName}`) >>> 3) % KERNEL_ORGANIC_COLORS.length]!,
+            avatarStyle: normalizeAvatarStyle(avatarStyle),
+            isActive: false,
+            isRunning: false,
+            isComposingMessage: false,
+            hasUnread: false,
+            unreadCount: 0,
+            lastViewedAtMs: now,
+            lastActivityAtMs: now,
+            awaitingUserResponse: null,
+            activeProgress: null,
+            notificationsEnabled: true,
+            notifyOnUpdatesEnabled: true,
+            isHiddenFromSidebar: false,
+            origin: 'agent',
+            isGroup: false,
+            voice: {},
+            createdAtMs: now,
+            updatedAtMs: now,
+          };
+          this.db.insertAgent(rec);
+          const summary = this.db.toAgentSummary(rec, false);
+          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
+          this.bus.publishAgentsSnapshot(userId);
+          if (kickstart === true) {
+            this.scheduleOnboarding(id, userId, { force: true });
+          }
+          return { ok: true, agent: summary as unknown as Record<string, unknown> };
+        },
+        updateAgentFn: ({ userId, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar }) => {
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
+          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
+          const patch: Partial<AgentRecord> = {};
+          if (name !== undefined && name.trim()) patch.name = name.trim().slice(0, 120);
+          if (title !== undefined) patch.title = title;
+          if (description !== undefined) patch.description = description;
+          if (instructions !== undefined) patch.instructions = instructions;
+          if (avatarShape !== undefined && avatarShape) patch.avatarShape = avatarShape;
+          if (avatarColor !== undefined && avatarColor) patch.avatarColor = avatarColor;
+          if (avatarStyle !== undefined && avatarStyle) patch.avatarStyle = normalizeAvatarStyle(avatarStyle);
+          if (notifyOnUpdatesEnabled !== undefined) patch.notifyOnUpdatesEnabled = notifyOnUpdatesEnabled;
+          if (isHiddenFromSidebar !== undefined) patch.isHiddenFromSidebar = isHiddenFromSidebar;
+          const updated = this.db.updateAgentFields(targetId, patch);
+          if (!updated) return { ok: false, error: `Agent not found: ${targetId}` };
+          const summary = this.db.toAgentSummary(updated, false);
+          this.bus.publish('agent-upserted', { activeAgentId: targetId, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: targetId });
+          return { ok: true, agent: summary as unknown as Record<string, unknown> };
+        },
+        deleteAgentFn: ({ userId, agentId: targetId }) => {
+          if (targetId === 'main') return { ok: false, error: 'Cannot delete the primary main bot' };
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
+          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
+          this.interruptAgentRun(targetId);
+          const deletedIds = this.db.deleteAgents([targetId]);
+          if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
+          this.forgetOnboarding(targetId);
+          this.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
+          this.bus.publishAgentsSnapshot(userRole === 'admin' ? undefined : userId);
+          return { ok: true, deleted: true };
+        },
+        updateAvatarFn: ({ userId, agentId: targetId, imageBytes, mimeType }) => {
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
+          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
+          const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+          const dir = path.join(this.db.agentsDir, targetId);
+          fs.mkdirSync(dir, { recursive: true });
+          const outPath = path.join(dir, `avatar.${ext}`);
+          fs.writeFileSync(outPath, imageBytes);
+          const nextVersion = (existing.avatarVersion ?? 0) + 1;
+          const updated = this.db.updateAgentFields(targetId, { avatarPath: outPath, avatarVersion: nextVersion });
+          if (updated) {
+            this.bus.publish(
+              'agent-upserted',
+              { activeAgentId: targetId, agent: this.db.toAgentSummary(updated, false) },
+              { ownerUserId: updated.ownerUserId, agentId: targetId },
+            );
+          }
+          return { ok: true, avatarVersion: nextVersion };
+        },
+        createGroupFn: ({ userId, name, description, memberAgentIds }) => {
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const validMembers: string[] = [];
+          for (const mid of memberAgentIds) {
+            const rec = this.db.canUserAccessAgent(userId, userRole, mid);
+            if (!rec || rec.isGroup) return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
+            validMembers.push(mid);
+          }
+          if (validMembers.length === 0 || validMembers.length > 6) {
+            return { ok: false, error: 'Group requires 1 to 6 non-group bot members' };
+          }
+          const now = Date.now();
+          const id = `grp-${uuid().slice(0, 12)}`;
+          const rec: AgentRecord = {
+            id,
+            ownerUserId: userId,
+            name: name.trim() || 'Group Chat',
+            title: 'Group Chat',
+            description: description ?? '',
+            instructions: '',
+            role: 'assistant',
+            avatarPath: null,
+            avatarVersion: 1,
+            avatarShape: KERNEL_ORGANIC_SHAPES[kernelNameHash(name) % KERNEL_ORGANIC_SHAPES.length]!,
+            avatarColor: KERNEL_ORGANIC_COLORS[(kernelNameHash(`color:${name}`) >>> 3) % KERNEL_ORGANIC_COLORS.length]!,
+            avatarStyle: 'orb',
+            isActive: false,
+            isRunning: false,
+            isComposingMessage: false,
+            hasUnread: false,
+            unreadCount: 0,
+            lastViewedAtMs: now,
+            lastActivityAtMs: now,
+            awaitingUserResponse: null,
+            activeProgress: null,
+            notificationsEnabled: true,
+            notifyOnUpdatesEnabled: true,
+            isHiddenFromSidebar: false,
+            origin: 'agent',
+            isGroup: true,
+            voice: {},
+            createdAtMs: now,
+            updatedAtMs: now,
+          };
+          this.db.insertAgent(rec, validMembers);
+          const summary = this.db.toAgentSummary(rec, false);
+          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
+          this.bus.publishAgentsSnapshot(userId);
+          return { ok: true, group: summary as unknown as Record<string, unknown> };
+        },
+        manageGroupMembersFn: ({ userId, groupId, action, memberAgentIds }) => {
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+          if (!groupRec || !groupRec.isGroup) {
+            return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
+          }
+          const current = new Set(this.db.getGroupMemberIds(groupId));
+          const validatedTargets: string[] = [];
+          for (const mid of memberAgentIds) {
+            if (action === 'remove') {
+              validatedTargets.push(mid);
+              continue;
+            }
+            const rec = this.db.canUserAccessAgent(userId, userRole, mid);
+            if (!rec || rec.isGroup) return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
+            validatedTargets.push(mid);
+          }
+          let nextIds: string[];
+          if (action === 'add') {
+            for (const mid of validatedTargets) current.add(mid);
+            nextIds = [...current];
+          } else if (action === 'remove') {
+            for (const mid of validatedTargets) current.delete(mid);
+            nextIds = [...current];
+          } else {
+            nextIds = [...new Set(validatedTargets)];
+          }
+          if (nextIds.length === 0 || nextIds.length > 6) {
+            return { ok: false, error: `Group must keep 1 to 6 members (got ${nextIds.length})` };
+          }
+          this.db.setGroupMembers(groupId, nextIds);
+          const updated = this.db.updateAgentFields(groupId, { updatedAtMs: Date.now() });
+          if (updated) {
+            this.bus.publish(
+              'agent-upserted',
+              { activeAgentId: groupId, agent: this.db.toAgentSummary(updated, false) },
+              { ownerUserId: updated.ownerUserId, agentId: groupId },
+            );
+          }
+          return { ok: true, memberIds: nextIds };
+        },
+        postToGroupFn: ({ fromAgentId, userId, groupId, message, triggerReplies }) => {
+          const userRole = this.db.getUserById(userId)?.role ?? 'member';
+          const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+          if (!groupRec || !groupRec.isGroup) {
+            return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
+          }
+          const sender = this.db.getAgentRecord(fromAgentId);
+          const entry = this.db.appendTranscriptEntry(groupId, {
+            kind: 'send-message',
+            id: `send-${uuid().slice(0, 12)}`,
+            streaming: false,
+            author: { id: fromAgentId, name: sender?.name ?? fromAgentId, kind: 'agent' },
+            message: { type: 'text', content: message },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: groupId, entry },
+            { ownerUserId: groupRec.ownerUserId, agentId: groupId },
+          );
+          if (triggerReplies) {
+            void this.runHiddenTurn(groupId, userId, `[Message from ${sender?.name ?? fromAgentId}]: ${message}`);
+          }
+          return { ok: true, entryId: entry.id };
+        },
+        onSkillsChanged: (agentId, ownerUserId) => {
+          const ag = this.db.getAgentRecord(agentId);
+          if (ag) {
+            this.bus.publish(
+              'agent-upserted',
+              { activeAgentId: agentId, agent: this.db.toAgentSummary(ag, false) },
+              { ownerUserId, agentId },
+            );
+          }
+        },
+        getModelSummaryLabel: (agentId) => {
+          const c = this.router.resolveCandidates(agentId)[0];
+          return c ? `${c.providerId}/${c.model}` : 'default';
+        },
       },
     );
     this.db.onTaskCompleted = (agentId, task) => {
@@ -536,6 +856,53 @@ export class AgentKernel {
     this.activeAborts.clear();
     await Promise.allSettled([...this.queues.values()]);
     await this.drainWebhooks();
+  }
+
+  setAutoOnboardingEnabled(enabled: boolean): void {
+    this.autoOnboardingEnabled = enabled;
+  }
+
+  suppressOnboarding(agentId: string): void {
+    this.onboardingSuppressed.add(agentId);
+    this.cancelOnboarding(agentId);
+  }
+
+  cancelOnboarding(agentId: string): boolean {
+    if (!this.onboardingInFlight.has(agentId)) return false;
+    this.onboardingInFlight.delete(agentId);
+    const ac = this.activeAborts.get(agentId);
+    if (ac) {
+      ac.abort(new DOMException('Onboarding superseded', 'AbortError'));
+    }
+    return true;
+  }
+
+  forgetOnboarding(agentId: string): void {
+    this.cancelOnboarding(agentId);
+    this.onboardingSuppressed.delete(agentId);
+    this.onboardingScheduledOnce.delete(agentId);
+  }
+
+  scheduleOnboarding(
+    agentId: string,
+    userId: string,
+    opts?: { force?: boolean; prompt?: string },
+  ): { isIntroductionInFlight: boolean } {
+    if (!opts?.force && !this.autoOnboardingEnabled) return { isIntroductionInFlight: false };
+    if (this.onboardingInFlight.has(agentId)) return { isIntroductionInFlight: true };
+    if (this.onboardingSuppressed.has(agentId)) return { isIntroductionInFlight: false };
+    if (!opts?.force && this.onboardingScheduledOnce.has(agentId)) return { isIntroductionInFlight: false };
+    const agent = this.db.getAgentRecord(agentId);
+    if (!agent || agent.isGroup) return { isIntroductionInFlight: false };
+    if (this.db.getTranscriptTail(agentId, undefined, 1).entries.length > 0) {
+      return { isIntroductionInFlight: false };
+    }
+    this.onboardingScheduledOnce.add(agentId);
+    this.onboardingInFlight.add(agentId);
+    void this.runHiddenTurn(agentId, userId, opts?.prompt ?? LOCAL_ONBOARDING_KICKSTART_PROMPT, {
+      isOnboarding: true,
+    });
+    return { isIntroductionInFlight: true };
   }
 
   /** Attempt to steer an in-flight turn for `agentId` (preempting any idle model sample). */
@@ -804,7 +1171,9 @@ export class AgentKernel {
       }
     }
 
-    if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0) {
+    if (this.onboardingInFlight.has(input.agentId)) {
+      this.cancelOnboarding(input.agentId);
+    } else if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0) {
       const steerRes = this.turnSteer.trySteer(input.agentId, {
         text: promptText,
         entryId: createdUserEntry?.id,
@@ -842,14 +1211,17 @@ export class AgentKernel {
     );
   }
 
-  /** Enqueues a hidden system-initiated turn (automation/proactive) without adding a visible user message. */
+  /** Enqueues a hidden system-initiated turn (automation/proactive/onboarding) without adding a visible user message. */
   async runHiddenTurn(
     agentId: string,
     userId: string,
     promptText: string,
-    opts: { role?: PromptRole } = {},
+    opts: { role?: PromptRole; isOnboarding?: boolean } = {},
   ): Promise<void> {
-    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) {
+      if (opts.isOnboarding) this.onboardingInFlight.delete(agentId);
+      return;
+    }
     const updated = this.db.updateAgentFields(agentId, { isRunning: true });
     if (updated) {
       this.bus.publish(
@@ -859,7 +1231,11 @@ export class AgentKernel {
       );
     }
     this.enqueueTurn(agentId, () =>
-      this.executeTurn(agentId, userId, promptText, undefined, { hiddenPrompt: promptText, role: opts.role }),
+      this.executeTurn(agentId, userId, promptText, undefined, {
+        hiddenPrompt: promptText,
+        role: opts.role,
+        isOnboarding: opts.isOnboarding,
+      }),
     );
   }
 
@@ -871,6 +1247,7 @@ export class AgentKernel {
   }
 
   interruptAgentRun(agentId: string): { accepted: true } {
+    this.onboardingInFlight.delete(agentId);
     const ac = this.activeAborts.get(agentId);
     if (ac) {
       ac.abort();
@@ -921,11 +1298,24 @@ export class AgentKernel {
     userId: string,
     promptText: string,
     regeneratedFromEntryId?: string,
-    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole; isOnboarding?: boolean },
   ): Promise<void> {
-    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+    if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) {
+      if (turnOpts?.isOnboarding) this.onboardingInFlight.delete(agentId);
+      return;
+    }
+    if (turnOpts?.isOnboarding) {
+      if (!this.onboardingInFlight.has(agentId)) return;
+      if (this.db.getTranscriptTail(agentId, undefined, 1).entries.length > 0) {
+        this.onboardingInFlight.delete(agentId);
+        return;
+      }
+    }
     const agent = this.db.getAgentRecord(agentId);
-    if (!agent) return;
+    if (!agent) {
+      if (turnOpts?.isOnboarding) this.onboardingInFlight.delete(agentId);
+      return;
+    }
 
     const ac = new AbortController();
     this.activeAborts.set(agentId, ac);
@@ -974,34 +1364,41 @@ export class AgentKernel {
         status = 'error';
         const rawErr = err instanceof Error ? err.message : String(err);
         errorMsg = rawErr.replace(/^Error:\s*/i, '').trim() || 'Request failed';
-        const errEntry = this.db.appendTranscriptEntry(agentId, {
-          kind: 'send-message',
-          id: `err-${uuid().slice(0, 12)}`,
-          streaming: false,
-          requestId,
-          message: { type: 'text', content: errorMsg.startsWith('Turn error:') ? errorMsg : `Turn error: ${errorMsg}` },
-          timestampMs: Date.now(),
-        });
-        this.bus.publish(
-          'transcript',
-          { type: 'appended', agentId, entry: errEntry },
-          { ownerUserId: agent.ownerUserId, agentId },
-        );
-        const errAct = this.db.createActivityItem({
-          userId: agent.ownerUserId,
-          agentId,
-          kind: 'run-error',
-          title: `${agent.name} encountered an error`,
-          body: errorMsg.slice(0, 500),
-          payload: { turnId, requestId },
-        });
-        this.bus.publish(
-          'activity-inbox',
-          { action: 'created', itemId: errAct.id, agentId },
-          { ownerUserId: agent.ownerUserId, agentId },
-        );
+        if (turnOpts?.isOnboarding) {
+          console.warn(`[rokbot-host] onboarding kickstart failed for ${agentId}: ${errorMsg}`);
+        } else {
+          const errEntry = this.db.appendTranscriptEntry(agentId, {
+            kind: 'send-message',
+            id: `err-${uuid().slice(0, 12)}`,
+            streaming: false,
+            requestId,
+            message: { type: 'text', content: errorMsg.startsWith('Turn error:') ? errorMsg : `Turn error: ${errorMsg}` },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId, entry: errEntry },
+            { ownerUserId: agent.ownerUserId, agentId },
+          );
+          const errAct = this.db.createActivityItem({
+            userId: agent.ownerUserId,
+            agentId,
+            kind: 'run-error',
+            title: `${agent.name} encountered an error`,
+            body: errorMsg.slice(0, 500),
+            payload: { turnId, requestId },
+          });
+          this.bus.publish(
+            'activity-inbox',
+            { action: 'created', itemId: errAct.id, agentId },
+            { ownerUserId: agent.ownerUserId, agentId },
+          );
+        }
       }
     } finally {
+      if (turnOpts?.isOnboarding) {
+        this.onboardingInFlight.delete(agentId);
+      }
       this.pendingWorkLedger.endTurn(pendingWorkKey, {
         interrupted: this.pendingWorkLedger.shuttingDown,
       });
@@ -1141,7 +1538,7 @@ export class AgentKernel {
     requestId: string,
     signal: AbortSignal,
     regeneratedFromEntryId?: string,
-    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole; isOnboarding?: boolean },
   ): Promise<Usage> {
     const initialSpeakers = this.groupOrchestrator.selectInitialSpeakers(group, promptText);
     if (initialSpeakers.length === 0) {
@@ -1718,7 +2115,7 @@ export class AgentKernel {
     signal: AbortSignal,
     isGroup: boolean,
     regeneratedFromEntryId?: string,
-    turnOpts?: { hiddenPrompt?: string; role?: PromptRole },
+    turnOpts?: { hiddenPrompt?: string; role?: PromptRole; isOnboarding?: boolean },
   ): Promise<Usage> {
     const convId = conversation.id;
     const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
@@ -1735,6 +2132,10 @@ export class AgentKernel {
     // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
     const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
 
+    const turnStartMs = Date.now();
+    let sentViaToolInTurn = 0;
+    let deliveredUserVisibleInTurn = false;
+    let midTurnAckNudged = false;
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
     const timeoutSuspension = new ToolTimeoutSuspension();
@@ -1796,6 +2197,24 @@ export class AgentKernel {
       const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
       const activeCandidate = this.router.resolveCandidates(speaker.id, scenario, routeSnapshot)[0];
+      const prevObs = this.lastObservedContext.get(convId);
+      if (prevObs) {
+        this.lastObservedContext.set(convId, { ...prevObs, inFlight: true });
+      } else if (activeCandidate) {
+        this.lastObservedContext.set(convId, {
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 0,
+          contextWindowTokens: activeCandidate.contextWindowTokens ?? 128_000,
+          model: activeCandidate.model,
+          providerId: activeCandidate.providerId,
+          providerName: activeCandidate.providerConfig?.name ?? activeCandidate.providerId,
+          apiFormat: activeCandidate.providerConfig?.apiFormat ?? activeCandidate.provider?.apiFormat ?? 'unknown',
+          observedAtMs: Date.now(),
+          inFlight: true,
+        });
+      }
       let lastCandidateInfo = {
         providerId: 'prov-demo',
         profileId: 'prof-demo',
@@ -1991,11 +2410,11 @@ export class AgentKernel {
               break;
             }
 
-            if (!streamingRepliesEnabled) {
+            if (!streamingRepliesEnabled || (turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
               if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
               if (textTs === null) textTs = Date.now();
               textAccum += event.delta;
-              if (!markedComposing) {
+              if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
                 markedComposing = true;
                 this.db.updateAgentFields(convId, { isComposingMessage: true });
                 const rec = this.db.getAgentRecord(convId);
@@ -2009,26 +2428,33 @@ export class AgentKernel {
               }
             } else if (!textEntryId) {
               if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-              textEntryId = `reply-${uuid().slice(0, 12)}`;
-              textTs = Date.now();
-              textAccum = event.delta;
-              const created = this.db.appendTranscriptEntry(convId, {
-                kind: 'send-message',
-                id: textEntryId,
-                streaming: true,
-                requestId,
-                ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-                ...(author ? { author } : {}),
-                message: { type: 'text', content: textAccum },
-                timestampMs: textTs,
-              });
-              textSeq = created.seq ?? null;
-              this.db.updateAgentFields(convId, { isComposingMessage: true });
-              this.bus.publish(
-                'transcript',
-                { type: 'appended', agentId: convId, entry: created },
-                { ownerUserId: conversation.ownerUserId, agentId: convId },
-              );
+              if (textTs === null) textTs = Date.now();
+              textAccum += event.delta;
+              if (
+                sentViaToolInTurn > 0 &&
+                (textAccum.trim().length < 32 || isSilentSentinelText(textAccum, { afterSend: true }))
+              ) {
+                // Buffer short post-send prose so silent sentinels or bare confirmations never flash in chat.
+              } else {
+                textEntryId = `reply-${uuid().slice(0, 12)}`;
+                const created = this.db.appendTranscriptEntry(convId, {
+                  kind: 'send-message',
+                  id: textEntryId,
+                  streaming: true,
+                  requestId,
+                  ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+                  ...(author ? { author } : {}),
+                  message: { type: 'text', content: textAccum },
+                  timestampMs: textTs,
+                });
+                textSeq = created.seq ?? null;
+                this.db.updateAgentFields(convId, { isComposingMessage: true });
+                this.bus.publish(
+                  'transcript',
+                  { type: 'appended', agentId: convId, entry: created },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
             } else {
               if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
               textAccum += event.delta;
@@ -2080,7 +2506,32 @@ export class AgentKernel {
             agg.cacheRead = (agg.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
             agg.cacheWrite = (agg.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
             agg.reasoning = (agg.reasoning ?? 0) + (event.usage.reasoning ?? 0);
+            this.lastObservedContext.set(convId, {
+              inputTokens: event.usage.input,
+              cacheReadTokens: event.usage.cacheRead ?? 0,
+              cacheWriteTokens: event.usage.cacheWrite ?? 0,
+              outputTokens: event.usage.output,
+              contextWindowTokens: candidate.contextWindowTokens ?? lastCandidateInfo.contextWindowTokens,
+              model: candidate.model,
+              providerId: candidate.providerId,
+              providerName: candidate.providerConfig?.name ?? candidate.providerId,
+              apiFormat: candidate.providerConfig?.apiFormat ?? candidate.provider?.apiFormat ?? 'unknown',
+              observedAtMs: Date.now(),
+              inFlight: true,
+            });
 
+            const stepCostUsd = computeUsageCostUsd(
+              {
+                inputTokens: event.usage.input,
+                outputTokens: event.usage.output,
+                cachedTokens: event.usage.cacheRead,
+                cacheWriteTokens: event.usage.cacheWrite,
+              },
+              this.router.getPricingForModel(candidate.model, {
+                providerId: candidate.providerId,
+                profileId: candidate.profileId,
+              }),
+            );
             this.db.recordUsage({
               userId,
               agentId: convId,
@@ -2095,6 +2546,7 @@ export class AgentKernel {
               latencyMs: Math.max(1, Date.now() - stepStartMs),
               ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
               generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+              ...(stepCostUsd !== null ? { costUsd: stepCostUsd } : {}),
             });
           }
         }
@@ -2192,6 +2644,13 @@ export class AgentKernel {
         const estOutput = Math.max(8, Math.ceil((textAccum.length + reasoningAccum.length) / 4));
         agg.input += estInput;
         agg.output += estOutput;
+        const estCostUsd = computeUsageCostUsd(
+          { inputTokens: estInput, outputTokens: estOutput },
+          this.router.getPricingForModel(lastCandidateInfo.model, {
+            providerId: lastCandidateInfo.providerId,
+            profileId: lastCandidateInfo.profileId,
+          }),
+        );
         this.db.recordUsage({
           userId,
           agentId: convId,
@@ -2203,6 +2662,7 @@ export class AgentKernel {
           latencyMs: Math.max(1, Date.now() - stepStartMs),
           ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
           generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+          ...(estCostUsd !== null ? { costUsd: estCostUsd } : {}),
         });
       }
 
@@ -2227,7 +2687,21 @@ export class AgentKernel {
       }
 
       // Finalize open text entry (or emit buffered non-streaming reply as a single message)
-      if (textEntryId) {
+      const suppressTrailingText =
+        (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
+        (textAccum.trim().length > 0 && isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 }));
+      if (suppressTrailingText) {
+        if (textEntryId) {
+          this.db.db.prepare('DELETE FROM transcript_entries WHERE agent_id = ? AND id = ?').run(convId, textEntryId);
+          this.bus.publish(
+            'transcript',
+            { type: 'deleted', agentId: convId, entryId: textEntryId },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+        textAccum = '';
+        textEntryId = null;
+      } else if (textEntryId) {
         const doneMsg = this.db.updateTranscriptEntry(convId, {
           kind: 'send-message',
           id: textEntryId,
@@ -2244,6 +2718,7 @@ export class AgentKernel {
           { type: 'updated', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
+        if (textAccum.trim().length > 0) deliveredUserVisibleInTurn = true;
       } else if (textAccum.trim().length > 0) {
         textEntryId = `reply-${uuid().slice(0, 12)}`;
         const doneMsg = this.db.appendTranscriptEntry(convId, {
@@ -2261,6 +2736,7 @@ export class AgentKernel {
           { type: 'appended', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
+        deliveredUserVisibleInTurn = true;
       }
 
       sentState = nextSentState;
@@ -2292,7 +2768,10 @@ export class AgentKernel {
           turnState.recordLengthContinuation();
           continue;
         }
-        if (turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)) {
+        if (
+          sentViaToolInTurn === 0 &&
+          turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
+        ) {
           messages.push({ role: 'user', content: EMPTY_RESPONSE_NUDGE_PROMPT });
           turnState.recordEmptyResponseRetry();
           continue;
@@ -2394,7 +2873,11 @@ export class AgentKernel {
             if (
               !review.required &&
               !review.blocked &&
-              (tc.name === 'box_exec' || tc.name === 'await_shell' || tc.name === 'box_write_file' || tc.name === 'box_gui_action')
+              (tc.name === 'box_exec' ||
+                tc.name === 'await_shell' ||
+                tc.name === 'box_write_file' ||
+                tc.name === 'box_edit_file' ||
+                tc.name === 'box_gui_action')
             ) {
               const llmReview = await withToolExecutionTimeoutSuspended(timeoutSuspension, () =>
                 classifyAutoReviewAction({
@@ -2619,6 +3102,17 @@ export class AgentKernel {
           );
 
           await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
+          if (
+            !execRes.isError &&
+            (tc.name === 'SendToUser' ||
+              tc.name === 'render_card' ||
+              tc.name === 'send_file' ||
+              tc.name === 'box_send_file' ||
+              Boolean(execRes.renderedCard))
+          ) {
+            sentViaToolInTurn += 1;
+            deliveredUserVisibleInTurn = true;
+          }
 
           if (execRes.imageAttachment) {
             const visionFrame = this.readImageForVisionFeedback(execRes.imageAttachment);
@@ -2954,6 +3448,24 @@ export class AgentKernel {
         }
       }
 
+      // Gentle mid-turn progress nudge for slow multi-step tool chains with nothing user-visible yet.
+      if (
+        !midTurnAckNudged &&
+        !deliveredUserVisibleInTurn &&
+        !turnOpts?.isOnboarding &&
+        !turnOpts?.hiddenPrompt &&
+        turnOpts?.role !== 'automation' &&
+        !this.isDemoLlmMode() &&
+        (Date.now() - turnStartMs >= 2500 || turnState.stepIndex >= 1)
+      ) {
+        midTurnAckNudged = true;
+        messages.push({
+          role: 'user',
+          content:
+            '<system_reminder>You have been running tools for a while without any user-visible update yet. If more steps remain, briefly share a natural one-sentence progress update while continuing; if you already have the answer, deliver it directly.</system_reminder>',
+        });
+      }
+
       // Best-effort speculative background summarization once context crosses 85% threshold.
       if (!this.isDemoLlmMode()) {
         const thresholdTokens =
@@ -2973,6 +3485,10 @@ export class AgentKernel {
       void lastCandidateInfo;
     }
     } finally {
+      const obs = this.lastObservedContext.get(convId);
+      if (obs && obs.inFlight) {
+        this.lastObservedContext.set(convId, { ...obs, inFlight: false });
+      }
       if (steerHandle) {
         const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
         if (leftover.length > 0 && !signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open) {
@@ -3896,6 +4412,17 @@ export class AgentKernel {
           } else if (event.type === 'tool-call') {
             stepCalls.push(event.call);
           } else if (event.type === 'usage') {
+            const voiceCostUsd = computeUsageCostUsd(
+              {
+                inputTokens: event.usage.input,
+                outputTokens: event.usage.output,
+                cachedTokens: event.usage.cacheRead,
+              },
+              this.router.getPricingForModel(candidate.model, {
+                providerId: candidate.providerId,
+                profileId: candidate.profileId,
+              }),
+            );
             this.db.recordUsage({
               userId,
               agentId,
@@ -3907,6 +4434,7 @@ export class AgentKernel {
               output: event.usage.output,
               cacheRead: event.usage.cacheRead,
               reasoning: event.usage.reasoning,
+              ...(voiceCostUsd !== null ? { costUsd: voiceCostUsd } : {}),
             });
           }
         }
@@ -3949,7 +4477,35 @@ export class AgentKernel {
   inspectContext(agentId: string, includeItems = false, category = 'all') {
     const candidates = this.router.resolveCandidates(agentId);
     const contextWindowTokens = candidates[0]?.contextWindowTokens ?? 128_000;
+    const summaryThresholdTokens = candidates[0]?.summaryThresholdTokens ?? Math.round(contextWindowTokens * 0.75);
     const allEntries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
+    const agent = this.db.getAgentRecord(agentId);
+
+    // 1) Measure real assembled system prompt tokens + offered tool schema tokens
+    let systemPromptTokens = 0;
+    if (agent) {
+      const resolvedBox = this.boxManager.resolveBoxForAgent(agentId, agent.ownerUserId);
+      const boxMode = resolvedBox.mode;
+      const boxCfg = this.boxManager.getConfig();
+      const boxAvailable =
+        resolvedBox.kind !== 'none' &&
+        resolvedBox.kind !== 'unavailable' &&
+        Boolean(this.boxManager.getClientForAgent(agentId, agent.ownerUserId));
+      const assembled = this.prompts.assemble({
+        role: 'parent',
+        speaker: agent,
+        conversation: agent,
+        userId: agent.ownerUserId,
+        isGroup: agent.isGroup,
+        boxAvailable,
+        boxMode,
+        boxWorkspaceRoot: boxMode === 'host' ? boxCfg.hostWorkspaceDir : undefined,
+      });
+      systemPromptTokens = estimateTextTokens(assembled.prompt);
+    }
+
+    const offeredTools = this.tools.getToolsForAgent(agentId);
+    const toolSchemaTokens = offeredTools.length > 0 ? estimateTextTokens(JSON.stringify(offeredTools)) : 0;
 
     let lastCompactionIdx = -1;
     let lastCompactionAtMs: number | null = null;
@@ -3961,17 +4517,36 @@ export class AgentKernel {
       }
     }
 
-    let systemTokens = 180;
-    let userTokens = 0;
-    let assistantTokens = 0;
-    let toolsTokens = 0;
+    let systemTokens = systemPromptTokens;
+    let conversationTokens = 0;
+    let toolResultTokens = 0;
     let reasoningTokens = 0;
+    let visibleEntryCount = 0;
     const items: { id: string; kind: string; category: string; tokens: number; preview: string }[] = [];
+
+    if (includeItems && (category === 'all' || category === 'system') && systemPromptTokens > 0) {
+      items.push({
+        id: 'system-prompt',
+        kind: 'system-prompt',
+        category: 'system',
+        tokens: systemPromptTokens,
+        preview: 'Assembled system prompt (role, policy, profile, memory, skills, environment)',
+      });
+    }
+    if (includeItems && (category === 'all' || category === 'tools') && toolSchemaTokens > 0) {
+      items.push({
+        id: 'tool-schemas',
+        kind: 'tool-schemas',
+        category: 'tools',
+        tokens: toolSchemaTokens,
+        preview: `工具定义 (${offeredTools.length}): ${offeredTools.slice(0, 12).map((t) => t.name).join(', ')}${offeredTools.length > 12 ? ', ...' : ''}`,
+      });
+    }
 
     if (lastCompactionIdx >= 0) {
       const cmp = allEntries[lastCompactionIdx]!;
       const sumText = String((cmp as { summary?: string }).summary ?? '');
-      const cmpTok = Math.max(1, Math.ceil(sumText.length / 4));
+      const cmpTok = Math.max(1, estimateTextTokens(sumText));
       systemTokens += cmpTok;
       if (includeItems && (category === 'all' || category === 'system')) {
         items.push({
@@ -3988,27 +4563,31 @@ export class AgentKernel {
 
     for (const e of activeEntries) {
       if ((e as { branched?: boolean }).branched) continue;
-      const jsonSize = JSON.stringify(e).length;
-      const tok = Math.max(1, Math.ceil(jsonSize / 4));
+      if (e.kind === 'turn-started' || e.kind === 'turn-ended') continue;
+      visibleEntryCount += 1;
+      const jsonStr = JSON.stringify(e);
+      let tok = Math.max(1, estimateTextTokens(jsonStr));
       let cat = 'other';
       if (e.kind === 'message') {
         const role = (e as { role?: string }).role;
-        if (role === 'user') {
-          userTokens += tok;
-          cat = 'user';
-        } else if (role === 'system') {
+        if (role === 'system') {
           systemTokens += tok;
           cat = 'system';
         } else {
-          assistantTokens += tok;
-          cat = 'assistant';
+          conversationTokens += tok;
+          cat = 'conversation';
         }
-      } else if (e.kind === 'send-message' || e.kind === 'agent-message') {
-        assistantTokens += tok;
-        cat = 'assistant';
+      } else if (e.kind === 'send-message' || e.kind === 'agent-message' || e.kind === 'voice-call') {
+        conversationTokens += tok;
+        cat = 'conversation';
+      } else if (e.kind === 'user-attachment') {
+        const mime = String((e as { mimeType?: string; attachment?: { mimeType?: string } }).mimeType ?? (e as { attachment?: { mimeType?: string } }).attachment?.mimeType ?? '');
+        if (mime.startsWith('image/')) tok += 1024;
+        conversationTokens += tok;
+        cat = 'conversation';
       } else if (e.kind === 'tool-call' || e.kind === 'tool-result') {
-        toolsTokens += tok;
-        cat = 'tools';
+        toolResultTokens += tok;
+        cat = 'toolResults';
       } else if (e.kind === 'reasoning') {
         reasoningTokens += tok;
         cat = 'reasoning';
@@ -4020,27 +4599,112 @@ export class AgentKernel {
           kind: e.kind,
           category: cat,
           tokens: tok,
-          preview: JSON.stringify(e).slice(0, 120),
+          preview: jsonStr.slice(0, 120),
         });
       }
     }
 
-    const usedTokens = systemTokens + userTokens + assistantTokens + toolsTokens + reasoningTokens;
+    const estTotal = systemTokens + toolSchemaTokens + conversationTokens + toolResultTokens + reasoningTokens;
+    const obs = this.lastObservedContext.get(agentId);
+    const minPlausibleLiveTokens = Math.floor((systemPromptTokens + toolSchemaTokens) * 0.5);
+    const useLive =
+      Boolean(obs && obs.inputTokens > 0 && obs.inputTokens >= minPlausibleLiveTokens) &&
+      (lastCompactionAtMs === null || (obs?.observedAtMs ?? 0) >= lastCompactionAtMs);
+
+    let outSystem = systemTokens;
+    let outTools = toolSchemaTokens;
+    let outConversation = conversationTokens;
+    let outToolResults = toolResultTokens;
+    let outReasoning = reasoningTokens;
+    let usedTokens = estTotal;
+    let source: 'live' | 'estimated' = 'estimated';
+    let observedAt: number | null = null;
+    let promptCache = { cacheReadTokens: 0, cacheWriteTokens: 0, hitRatio: 0 };
+
+    if (useLive && obs) {
+      usedTokens = obs.inputTokens;
+      source = 'live';
+      observedAt = obs.observedAtMs;
+      promptCache = {
+        cacheReadTokens: obs.cacheReadTokens,
+        cacheWriteTokens: obs.cacheWriteTokens,
+        hitRatio: obs.inputTokens > 0 ? Number((obs.cacheReadTokens / obs.inputTokens).toFixed(4)) : 0,
+      };
+      const buckets: Array<{ key: 'system' | 'tools' | 'conversation' | 'toolResults' | 'reasoning'; est: number }> = [
+        { key: 'system', est: systemTokens },
+        { key: 'tools', est: toolSchemaTokens },
+        { key: 'conversation', est: conversationTokens },
+        { key: 'toolResults', est: toolResultTokens },
+        { key: 'reasoning', est: reasoningTokens },
+      ];
+      const activeBuckets = buckets.filter((b) => b.est > 0);
+      if (estTotal > 0 && activeBuckets.length > 0) {
+        const allocated = activeBuckets.map((b) => {
+          const exact = (b.est / estTotal) * obs.inputTokens;
+          const floor = Math.floor(exact);
+          return { key: b.key, val: floor, rem: exact - floor };
+        });
+        let leftover = obs.inputTokens - allocated.reduce((s, a) => s + a.val, 0);
+        allocated.sort((a, b) => b.rem - a.rem);
+        for (let i = 0; i < allocated.length && leftover > 0; i++) {
+          allocated[i]!.val += 1;
+          leftover -= 1;
+        }
+        outSystem = 0;
+        outTools = 0;
+        outConversation = 0;
+        outToolResults = 0;
+        outReasoning = 0;
+        for (const a of allocated) {
+          if (a.key === 'system') outSystem = a.val;
+          else if (a.key === 'tools') outTools = a.val;
+          else if (a.key === 'conversation') outConversation = a.val;
+          else if (a.key === 'toolResults') outToolResults = a.val;
+          else if (a.key === 'reasoning') outReasoning = a.val;
+        }
+      } else {
+        outSystem = obs.inputTokens;
+        outTools = 0;
+        outConversation = 0;
+        outToolResults = 0;
+        outReasoning = 0;
+      }
+    }
+
+    const effectiveWindow = useLive && obs?.contextWindowTokens ? obs.contextWindowTokens : contextWindowTokens;
+    const usagePercent = effectiveWindow > 0 ? Math.min(100, Math.round((usedTokens / effectiveWindow) * 100)) : 0;
+    const health: 'ok' | 'warn' | 'critical' =
+      usagePercent >= 90 ? 'critical' : usagePercent >= 75 ? 'warn' : 'ok';
+    const primary = candidates[0];
+    const model = obs?.model || primary?.model || '';
+    const providerName = obs?.providerName || primary?.providerConfig?.name || primary?.providerId || '';
+    const apiFormat = obs?.apiFormat || primary?.providerConfig?.apiFormat || primary?.provider?.apiFormat || '';
+
     return {
       agentId,
       usedTokens,
-      contextWindowTokens,
-      remainingTokens: Math.max(0, contextWindowTokens - usedTokens),
+      contextWindowTokens: effectiveWindow,
+      remainingTokens: Math.max(0, effectiveWindow - usedTokens),
+      usagePercent,
+      health,
+      source,
+      observedAt,
+      inFlight: Boolean(obs?.inFlight),
+      model,
+      providerName,
+      apiFormat,
+      promptCache,
       breakdown: {
-        system: systemTokens,
-        user: userTokens,
-        assistant: assistantTokens,
-        tools: toolsTokens,
-        reasoning: reasoningTokens,
+        system: outSystem,
+        tools: outTools,
+        conversation: outConversation,
+        toolResults: outToolResults,
+        ...(outReasoning > 0 ? { reasoning: outReasoning } : {}),
       },
       compaction: {
         lastCompactedAtMs: lastCompactionAtMs,
-        entryCount: activeEntries.length,
+        entryCount: visibleEntryCount,
+        thresholdTokens: summaryThresholdTokens,
       },
       ...(includeItems ? { items } : {}),
     };
@@ -4088,6 +4752,7 @@ export class AgentKernel {
       forced: force,
       timestampMs: now,
     });
+    this.lastObservedContext.delete(agentId);
     this.bus.publish(
       'transcript',
       { type: 'appended', agentId, entry },

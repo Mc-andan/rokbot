@@ -17,6 +17,7 @@ interface EventSubscriber {
   id: string;
   res: ServerResponse;
   userId: string;
+  deviceId: string | null;
   role: UserRole;
   channels: Set<string> | null; // null = all
   slimAvatars: boolean;
@@ -83,6 +84,17 @@ export class EventBus {
       if (sub.userId === userId && sub.foreground) return true;
     }
     return false;
+  }
+
+  getOnlineDeviceIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const sub of this.subscribers) {
+      if (sub.deviceId) ids.add(sub.deviceId);
+    }
+    for (const sub of this.notifSubscribers) {
+      if (sub.deviceId) ids.add(sub.deviceId);
+    }
+    return ids;
   }
 
   publish(
@@ -179,12 +191,13 @@ export class EventBus {
   subscribeEvents(params: {
     res: ServerResponse;
     userId: string;
+    deviceId?: string | null;
     role: UserRole;
     channelsQuery?: string | null;
     lastEventId?: string | null;
     slimAvatars: boolean;
   }): void {
-    const { res, userId, role, channelsQuery, lastEventId, slimAvatars } = params;
+    const { res, userId, deviceId = null, role, channelsQuery, lastEventId, slimAvatars } = params;
     const channels =
       channelsQuery && channelsQuery.trim().length > 0
         ? new Set(
@@ -215,6 +228,7 @@ export class EventBus {
       id: uuid(),
       res,
       userId,
+      deviceId,
       role,
       channels,
       slimAvatars,

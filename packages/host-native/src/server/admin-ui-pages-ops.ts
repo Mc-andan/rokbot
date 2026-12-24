@@ -28,13 +28,312 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       };
     }
     if (typeof state.pushTestFeedback === 'undefined') state.pushTestFeedback = null;
+    if (typeof state.boxRegistry === 'undefined') state.boxRegistry = null;
+    if (typeof state.instaboxResult === 'undefined') state.instaboxResult = null;
+    if (!Array.isArray(state.instaboxMachines)) state.instaboxMachines = [];
+    if (typeof state.instaboxAdvOpen === 'undefined') state.instaboxAdvOpen = false;
+    if (typeof state.tenantBoxPolicy === 'undefined') state.tenantBoxPolicy = null;
+    if (!Array.isArray(state.agents)) state.agents = [];
+    if (!state.devicesFilter) state.devicesFilter = 'active';
+    if (typeof state.devicesSummary === 'undefined') state.devicesSummary = null;
+  }
+
+  function opsFmtRelativeAge(ms) {
+    var ts = Number(ms || 0);
+    if (!ts || !isFinite(ts)) return '-';
+    var diff = Math.max(0, Date.now() - ts);
+    if (diff < 60000) return t('刚刚', 'just now');
+    if (diff < 3600000) return Math.floor(diff / 60000) + t(' 分钟前', 'm ago');
+    if (diff < 86400000) return Math.floor(diff / 3600000) + t(' 小时前', 'h ago');
+    return Math.floor(diff / 86400000) + t(' 天前', 'd ago');
+  }
+
+  function opsBoxKindLabel(kind) {
+    if (kind === 'local') return t('本机 Box', 'Local Box');
+    if (kind === 'instabox') return t('Instabox 云电脑', 'Instabox Cloud');
+    if (kind === 'remote') return t('远程执行节点', 'Remote Node');
+    return String(kind || '-');
+  }
+
+  function opsBoxStatusBadgeHtml(status) {
+    var s = String(status || 'unknown').toLowerCase();
+    if (s === 'running') return '<span class="badge badge-success">' + t('运行中', 'Running') + '</span>';
+    if (s === 'starting') return '<span class="badge badge-info">' + t('启动中', 'Starting') + '</span>';
+    if (s === 'suspended' || s === 'stopped') return '<span class="badge badge-warning">' + (s === 'suspended' ? t('已休眠', 'Suspended') : t('已停止', 'Stopped')) + '</span>';
+    if (s === 'disabled') return '<span class="badge">' + t('已停用', 'Disabled') + '</span>';
+    if (s === 'unavailable' || s === 'error') return '<span class="badge badge-danger">' + t('不可用', 'Unavailable') + '</span>';
+    return '<span class="badge">' + t('待检测', 'Unknown') + '</span>';
+  }
+
+  function opsPolicyModeLabel(mode) {
+    if (mode === 'per-user') return t('每用户独立 Box', 'Per-User Box');
+    if (mode === 'advanced') return t('进阶池 / 覆盖模式', 'Advanced Pool / Overrides');
+    return t('共享默认 Box', 'Shared Default Box');
+  }
+
+  function opsBoxTargetText(box) {
+    var ep = (box && box.endpoint) || {};
+    return ep.execUrl || ep.url || (ep.host ? (ep.host + ':' + (ep.execPort || 1337)) : '-');
+  }
+
+  function opsBuildBoxSelectOptions(boxes, selectedVal, opts) {
+    var o = opts || {};
+    var cur = selectedVal || (o.includeDefault ? 'default' : '');
+    var html = '';
+    if (o.includeDefault) {
+      html += '<option value="default"' + (cur === 'default' ? ' selected' : '') + '>' + esc(o.defaultLabel || t('跟随默认 / 用户 Box', 'Follow Default / User')) + '</option>';
+    }
+    var list = boxes || [];
+    for (var i = 0; i < list.length; i++) {
+      var bx = list[i];
+      var lbl = bx.name + ' · ' + opsBoxKindLabel(bx.kind) + (bx.enabled === false ? (' (' + t('已停用', 'disabled') + ')') : '');
+      html += '<option value="' + esc(bx.id) + '"' + (cur === bx.id ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+    }
+    if (o.includeHost !== false) {
+      html += '<option value="host"' + (cur === 'host' ? ' selected' : '') + '>' + esc(t('宿主机直跑 (host)', 'Host Direct (host)')) + '</option>';
+    }
+    if (o.includeNone !== false) {
+      html += '<option value="none"' + (cur === 'none' ? ' selected' : '') + '>' + esc(t('不使用 Box (none)', 'No Box (none)')) + '</option>';
+    }
+    return html;
+  }
+
+  function opsChevSvg(up) {
+    return '<svg class="ui-chev-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;flex-shrink:0" aria-hidden="true">' +
+      (up ? '<polyline points="18 15 12 9 6 15"/>' : '<polyline points="6 9 12 15 18 9"/>') +
+      '</svg>';
+  }
+
+  function opsOpenBoxModal(existing, onDone) {
+    var isEdit = Boolean(existing && existing.id);
+    var bx = existing || { kind: 'remote', name: '', enabled: true, hasDesktop: true, endpoint: { privateNetwork: false } };
+    var ep = bx.endpoint || {};
+    var body =
+      '<form id="regBoxModalForm">' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('显示名称', 'Display Name') + '</label><input class="input" id="rbName" value="' + esc(bx.name || '') + '" placeholder="' + t('例如：东京节点 / 本机备用', 'e.g. Tokyo Node') + '" required /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('节点类型', 'Box Kind') + '</label><select class="select" id="rbKind"' + (bx.builtin ? ' disabled' : '') + '>' +
+      '<option value="local"' + (bx.kind === 'local' ? ' selected' : '') + '>' + t('本机 Box (local)', 'Local Box (local)') + '</option>' +
+      '<option value="remote"' + (bx.kind === 'remote' ? ' selected' : '') + '>' + t('远程执行节点 (remote)', 'Remote Node (remote)') + '</option>' +
+      '<option value="instabox"' + (bx.kind === 'instabox' ? ' selected' : '') + '>' + t('Instabox 云电脑 (instabox)', 'Instabox Cloud (instabox)') + '</option>' +
+      '</select></div>' +
+      '</div>' +
+      '<div class="field-group"><label class="field-label">' + t('节点地址 / Exec URL', 'Endpoint / Exec URL') + '</label><input class="input mono" id="rbExecUrl" value="' + esc(ep.execUrl || ep.url || '') + '" placeholder="https://18443-xxx.instabox.tech  or  http://127.0.0.1:1337" required /></div>' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('Window URL (可选)', 'Window URL (optional)') + '</label><input class="input mono" id="rbWindowUrl" value="' + esc(ep.windowUrl || '') + '" placeholder="http://127.0.0.1:1339" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('Desktop VNC URL (可选)', 'Desktop VNC URL (optional)') + '</label><input class="input mono" id="rbDesktopVncUrl" value="' + esc(ep.desktopVncUrl || '') + '" placeholder="http://127.0.0.1:6080" /></div>' +
+      '</div>' +
+      '<div class="field-group"><label class="field-label">' + t('Fork VNC URL (可选)', 'Fork VNC URL (optional)') + '</label><input class="input mono" id="rbVncUrl" value="' + esc(ep.vncUrl || '') + '" placeholder="http://127.0.0.1:6081" /></div>' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('节点密钥 Token（留空保留）', 'Node Token (blank to keep)') + '</label><input class="input mono" type="password" id="rbToken" placeholder="' + (bx.hasToken ? '••••••••' : 'Bearer token') + '" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('边缘 Cookie（Instabox 可选）', 'Edge Cookie (optional)') + '</label><input class="input mono" type="password" id="rbEdgeCookie" placeholder="' + (bx.hasEdgeCookie ? '••••••••' : '__Host-instabox_port_auth=...') + '" /></div>' +
+      '</div>' +
+      '<div class="row" style="gap:18px;margin:8px 0 14px;flex-wrap:wrap">' +
+      '<label class="row" style="gap:8px;font-size:13px">' + switchHtml('rbEnabled', bx.enabled !== false) + '<span>' + t('启用节点', 'Enabled') + '</span></label>' +
+      '<label class="row" style="gap:8px;font-size:13px">' + switchHtml('rbHasDesktop', bx.hasDesktop !== false) + '<span>' + t('支持桌面画面', 'Has Desktop') + '</span></label>' +
+      '<label class="row" style="gap:8px;font-size:13px">' + switchHtml('rbPrivateNet', Boolean(ep.privateNetwork || bx.kind === 'local')) + '<span>' + t('内网 / Private HTTP', 'Private Network') + '</span></label>' +
+      (!isEdit ? '<label class="row" style="gap:8px;font-size:13px">' + switchHtml('rbSetDefault', false) + '<span>' + t('设为全局默认', 'Set as Default') + '</span></label>' : '') +
+      '</div>' +
+      '<div class="row" style="justify-content:flex-end;gap:8px"><button type="submit" class="btn btn-sm">' + (isEdit ? t('保存修改', 'Save Changes') : t('注册 Box', 'Register Box')) + '</button></div>' +
+      '</form>';
+
+    openModal(isEdit ? t('编辑 Box 节点', 'Edit Box Node') : t('注册 Box 执行节点', 'Register Box Node'), body, function (close) {
+      document.getElementById('regBoxModalForm').onsubmit = async function (ev) {
+        ev.preventDefault();
+        var rawKind = document.getElementById('rbKind').value;
+        var rawExec = document.getElementById('rbExecUrl').value.trim();
+        var payload = {
+          name: document.getElementById('rbName').value.trim(),
+          kind: rawKind,
+          enabled: Boolean(document.getElementById('rbEnabled').checked),
+          hasDesktop: Boolean(document.getElementById('rbHasDesktop').checked),
+          endpoint: {
+            url: (rawKind === 'instabox' || (rawKind === 'remote' && rawExec.indexOf(':1337') < 0)) ? rawExec : '',
+            execUrl: rawExec,
+            windowUrl: document.getElementById('rbWindowUrl').value.trim(),
+            desktopVncUrl: document.getElementById('rbDesktopVncUrl').value.trim(),
+            vncUrl: document.getElementById('rbVncUrl').value.trim(),
+            privateNetwork: Boolean(document.getElementById('rbPrivateNet').checked)
+          }
+        };
+        var tok = document.getElementById('rbToken').value.trim();
+        if (tok) payload.endpoint.token = tok;
+        var ck = document.getElementById('rbEdgeCookie').value.trim();
+        if (ck) payload.endpoint.edgeCookie = ck;
+        if (!isEdit && document.getElementById('rbSetDefault') && document.getElementById('rbSetDefault').checked) {
+          payload.isDefault = true;
+        }
+        try {
+          if (isEdit) {
+            await api('/boxes/' + encodeURIComponent(bx.id), { method: 'PUT', body: JSON.stringify(payload) });
+            toast(t('Box 节点已更新', 'Box updated'), 'success');
+          } else {
+            await api('/boxes', { method: 'POST', body: JSON.stringify(payload) });
+            toast(t('Box 节点已注册', 'Box registered'), 'success');
+          }
+          close();
+          if (onDone) await onDone();
+        } catch (err) {
+          toast(err.message, 'danger');
+        }
+      };
+    });
+  }
+
+  function opsOpenUserBoxModal(user, boxes, onDone) {
+    var cfg = (user && user.boxConfig) || {};
+    var curBoxId = cfg.executionBoxId || 'default';
+    var preset = cfg.preset || 'standard';
+    var idleMin = cfg.idleStopMinutes || 30;
+    var enabled = cfg.enabled !== false;
+    var dedicatedHost = cfg.dedicatedHost || '';
+    var body =
+      '<form id="userBoxModalForm">' +
+      '<div class="field-group"><label class="field-label">' + t('分配给该用户的 Box', 'Assigned Box') + '</label>' +
+      '<select class="select" id="ubBoxId">' + opsBuildBoxSelectOptions(boxes, curBoxId, { includeDefault: true, defaultLabel: t('跟随全局默认 Box', 'Follow Global Default') }) + '</select></div>' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('资源规格配额', 'Quota Preset') + '</label>' +
+      '<select class="select" id="ubPreset">' +
+      '<option value="standard"' + (preset === 'standard' ? ' selected' : '') + '>' + t('2核 4G (standard)', '2 vCPU / 4G (standard)') + '</option>' +
+      '<option value="high"' + (preset === 'high' ? ' selected' : '') + '>' + t('4核 8G (high)', '4 vCPU / 8G (high)') + '</option>' +
+      '</select></div>' +
+      '<div class="field-group"><label class="field-label">' + t('空闲自动停止（分钟）', 'Idle Stop (min)') + '</label>' +
+      '<input class="input" id="ubIdle" type="number" min="5" max="1440" value="' + esc(String(idleMin)) + '" required /></div>' +
+      '</div>' +
+      '<div class="field-group"><label class="field-label">' + t('独立主机地址覆盖（可选）', 'Dedicated Host URL Override (optional)') + '</label>' +
+      '<input class="input mono" id="ubDedicatedHost" value="' + esc(dedicatedHost) + '" placeholder="https://box-alice.internal:18443" /></div>' +
+      '<div class="row" style="justify-content:space-between;margin:10px 0 16px">' +
+      '<div><div style="font-size:13px;font-weight:600">' + t('允许该用户使用 Box', 'Allow Box for User') + '</div><div style="font-size:11.5px;color:var(--text-muted)">' + t('关闭后该用户的 Bot 将以无 Box 模式运行', 'When disabled, this user bots run in no-box mode') + '</div></div>' +
+      switchHtml('ubEnabled', enabled) +
+      '</div>' +
+      '<div class="row" style="justify-content:space-between">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="ubResetBtn">' + t('重置为全局默认', 'Reset to Default') + '</button>' +
+      '<button type="submit" class="btn btn-sm">' + t('保存用户 Box 配置', 'Save User Box') + '</button>' +
+      '</div>' +
+      '</form>';
+
+    openModal(t('配置用户 Box：', 'User Box Config: ') + (user.displayName || user.username), body, function (close) {
+      document.getElementById('ubResetBtn').onclick = async function () {
+        try {
+          await api('/users/' + encodeURIComponent(user.id) + '/box', { method: 'DELETE' });
+          close();
+          toast(t('已恢复为全局默认 Box', 'Reset to global default'), 'success');
+          if (onDone) await onDone();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+      document.getElementById('userBoxModalForm').onsubmit = async function (ev) {
+        ev.preventDefault();
+        var payload = {
+          executionBoxId: document.getElementById('ubBoxId').value,
+          preset: document.getElementById('ubPreset').value,
+          idleStopMinutes: Number(document.getElementById('ubIdle').value || 30),
+          enabled: Boolean(document.getElementById('ubEnabled').checked),
+          dedicatedHost: document.getElementById('ubDedicatedHost').value.trim()
+        };
+        try {
+          await api('/users/' + encodeURIComponent(user.id) + '/box', { method: 'PUT', body: JSON.stringify(payload) });
+          close();
+          toast(t('用户 Box 配置已保存', 'User Box config saved'), 'success');
+          if (onDone) await onDone();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    });
+  }
+
+  function opsOpenTenantBoxPolicyModal(policy, onDone) {
+    var p = policy || {
+      mode: 'shared',
+      shared: { image: 'rokbot/box-native:local', cpuLimit: 4, memoryMb: 8192, idleStopMinutes: 60 },
+      perUser: { defaultPreset: 'standard', maxRunning: 8 },
+      advanced: { provider: 'local-docker', externalUrl: '', pool: { maxContainers: 8, defaultPreset: 'standard' }, perUserOverrides: {} }
+    };
+    var body =
+      '<form id="tenantBoxPolicyForm">' +
+      '<div class="field-group"><label class="field-label">' + t('多用户 Box 分配模式', 'Multi-User Box Mode') + '</label>' +
+      '<select class="select" id="tbpMode">' +
+      '<option value="shared"' + (p.mode === 'shared' ? ' selected' : '') + '>' + t('共享模式（多用户共用默认 Box）', 'Shared Default Box') + '</option>' +
+      '<option value="per-user"' + (p.mode === 'per-user' ? ' selected' : '') + '>' + t('每用户独立模式（支持按用户专属绑定与配额）', 'Per-User Dedicated Box') + '</option>' +
+      '<option value="advanced"' + (p.mode === 'advanced' ? ' selected' : '') + '>' + t('进阶模式（容器池 / 外部管理 / 用户覆盖）', 'Advanced Pool / External Manager') + '</option>' +
+      '</select></div>' +
+      '<div id="tbpPanelShared" style="' + (p.mode === 'shared' ? '' : 'display:none') + '">' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('共享 Box 镜像', 'Shared Image') + '</label><input class="input mono" id="tbpSharedImage" value="' + esc((p.shared && p.shared.image) || '') + '" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('CPU 核心上限', 'CPU Limit') + '</label><input class="input" id="tbpSharedCpu" type="number" step="0.5" min="0.5" max="64" value="' + esc(String((p.shared && p.shared.cpuLimit) || 4)) + '" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('内存上限 (MiB)', 'Memory (MiB)') + '</label><input class="input" id="tbpSharedMem" type="number" step="256" min="512" max="131072" value="' + esc(String((p.shared && p.shared.memoryMb) || 8192)) + '" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('空闲停止 (分钟)', 'Idle Stop (min)') + '</label><input class="input" id="tbpSharedIdle" type="number" min="5" max="1440" value="' + esc(String((p.shared && p.shared.idleStopMinutes) || 60)) + '" /></div>' +
+      '</div></div>' +
+      '<div id="tbpPanelPerUser" style="' + (p.mode === 'per-user' ? '' : 'display:none') + '">' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('默认规格预设', 'Default Preset') + '</label><select class="select" id="tbpPerUserPreset">' +
+      '<option value="standard"' + ((p.perUser && p.perUser.defaultPreset) === 'standard' ? ' selected' : '') + '>2核 4G (standard)</option>' +
+      '<option value="high"' + ((p.perUser && p.perUser.defaultPreset) === 'high' ? ' selected' : '') + '>4核 8G (high)</option>' +
+      '</select></div>' +
+      '<div class="field-group"><label class="field-label">' + t('同时运行上限', 'Max Running') + '</label><input class="input" id="tbpPerUserMax" type="number" min="1" max="256" value="' + esc(String((p.perUser && p.perUser.maxRunning) || 8)) + '" /></div>' +
+      '</div></div>' +
+      '<div id="tbpPanelAdvanced" style="' + (p.mode === 'advanced' ? '' : 'display:none') + '">' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('池提供方', 'Provider') + '</label><select class="select" id="tbpAdvProvider">' +
+      '<option value="local-docker"' + ((p.advanced && p.advanced.provider) !== 'external' ? ' selected' : '') + '>local-docker</option>' +
+      '<option value="external"' + ((p.advanced && p.advanced.provider) === 'external' ? ' selected' : '') + '>external</option>' +
+      '</select></div>' +
+      '<div class="field-group"><label class="field-label">' + t('池上限 (maxContainers)', 'Pool Max') + '</label><input class="input" id="tbpAdvMax" type="number" min="1" max="256" value="' + esc(String((p.advanced && p.advanced.pool && p.advanced.pool.maxContainers) || 8)) + '" /></div>' +
+      '</div>' +
+      '<div class="field-group"><label class="field-label">' + t('外部管理服务 URL (externalUrl)', 'External URL') + '</label><input class="input mono" id="tbpAdvUrl" value="' + esc((p.advanced && p.advanced.externalUrl) || '') + '" placeholder="https://box-manager.internal:9100" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('默认池规格预设', 'Pool Default Preset') + '</label><select class="select" id="tbpAdvPreset">' +
+      '<option value="standard"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'standard' ? ' selected' : '') + '>2核 4G (standard)</option>' +
+      '<option value="high"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'high' ? ' selected' : '') + '>4核 8G (high)</option>' +
+      '</select></div>' +
+      '</div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn btn-sm">' + t('保存分配策略', 'Save Policy') + '</button></div>' +
+      '</form>';
+
+    openModal(t('多用户 Box 分配策略', 'Multi-User Box Policy'), body, function (close) {
+      var modeSel = document.getElementById('tbpMode');
+      function syncPanels() {
+        var m = modeSel.value;
+        document.getElementById('tbpPanelShared').style.display = m === 'shared' ? '' : 'none';
+        document.getElementById('tbpPanelPerUser').style.display = m === 'per-user' ? '' : 'none';
+        document.getElementById('tbpPanelAdvanced').style.display = m === 'advanced' ? '' : 'none';
+      }
+      modeSel.onchange = syncPanels;
+      document.getElementById('tenantBoxPolicyForm').onsubmit = async function (ev) {
+        ev.preventDefault();
+        var payload = {
+          mode: modeSel.value,
+          shared: {
+            image: document.getElementById('tbpSharedImage').value.trim(),
+            cpuLimit: Number(document.getElementById('tbpSharedCpu').value || 4),
+            memoryMb: Number(document.getElementById('tbpSharedMem').value || 8192),
+            idleStopMinutes: Number(document.getElementById('tbpSharedIdle').value || 60)
+          },
+          perUser: {
+            defaultPreset: document.getElementById('tbpPerUserPreset').value,
+            maxRunning: Number(document.getElementById('tbpPerUserMax').value || 8)
+          },
+          advanced: {
+            provider: document.getElementById('tbpAdvProvider').value,
+            externalUrl: document.getElementById('tbpAdvUrl').value.trim() || null,
+            pool: {
+              maxContainers: Number(document.getElementById('tbpAdvMax').value || 8),
+              defaultPreset: document.getElementById('tbpAdvPreset').value
+            }
+          }
+        };
+        try {
+          await api('/tenant-box-policy', { method: 'PUT', body: JSON.stringify(payload) });
+          close();
+          toast(t('多用户 Box 分配策略已更新', 'Tenant box policy updated'), 'success');
+          if (onDone) await onDone();
+        } catch (err) { toast(err.message, 'danger'); }
+      };
+    });
   }
 
   function opsBuildBoxDraft(boxConfig, diag) {
     var bc = (boxConfig && boxConfig.config) || {};
     var d = diag || {};
-    var mode = (boxConfig && boxConfig.mode) || bc.mode || d.boxMode || 'host';
-    if (mode !== 'none' && mode !== 'host' && mode !== 'remote') mode = 'host';
+    var mode = (boxConfig && boxConfig.mode) || bc.mode || d.boxMode || 'local';
+    if (mode !== 'none' && mode !== 'host' && mode !== 'local' && mode !== 'remote') mode = 'local';
     return {
       mode: mode,
       hostWorkspaceDir: bc.hostWorkspaceDir || '',
@@ -217,10 +516,10 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       return items;
     }
 
-    if (mode === 'remote') {
+    if (mode === 'local' || mode === 'remote') {
       items.push({
         level: doc.ok ? 'ok' : 'error',
-        label: t('远程 boxd 连通性', 'Remote boxd Health'),
+        label: mode === 'local' ? t('本机 Box 连通性', 'Local Box Health') : t('执行节点 boxd 连通性', 'Box Node Health'),
         detail: doc.ok ? t('健康检查通过', 'Health check passed') : (doc.error || t('无法连接 boxd 服务', 'Cannot reach boxd')),
         hint: doc.health && typeof doc.health === 'object'
           ? (doc.health.version ? ('boxd v' + doc.health.version) : (doc.health.status ? ('status: ' + doc.health.status) : ''))
@@ -279,14 +578,23 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     opsEnsureState();
     var res = await Promise.all([
       api('/box/config').catch(function () { return null; }),
+      api('/boxes').catch(function () { return null; }),
+      api('/agents').catch(function () { return { agents: [] }; }),
+      api('/users').catch(function () { return { users: [] }; }),
       api('/diagnostics').catch(function () { return null; }),
       api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); }),
       api('/vnc/viewer').catch(function () { return { viewers: [] }; })
     ]);
     state.boxConfig = res[0] || null;
-    if (res[1]) state.diagnostics = res[1];
-    state.computers = (res[2] && res[2].computers) || [];
-    state.vncViewers = (res[3] && (res[3].viewers || res[3].sessions)) || [];
+    if (res[1]) {
+      state.boxRegistry = res[1];
+      state.tenantBoxPolicy = res[1].tenantBoxPolicy || null;
+    }
+    state.agents = (res[2] && res[2].agents) || [];
+    state.users = (res[3] && res[3].users) || [];
+    if (res[4]) state.diagnostics = res[4];
+    state.computers = (res[5] && res[5].computers) || [];
+    state.vncViewers = (res[6] && (res[6].viewers || res[6].sessions)) || [];
     if (!state.execBoxDraft) {
       state.execBoxDraft = opsBuildBoxDraft(state.boxConfig, state.diagnostics);
     }
@@ -349,40 +657,54 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     opsEnsureState();
     var bc = (state.boxConfig && state.boxConfig.config) || {};
     var bRt = (state.boxConfig && state.boxConfig.runtime) || {};
-    var savedMode = (state.boxConfig && state.boxConfig.mode) || bc.mode || (state.diagnostics && state.diagnostics.boxMode) || 'host';
+    var reg = state.boxRegistry || { boxes: [], bindings: {}, userBoxes: {}, defaultBoxId: null };
+    var regBoxes = reg.boxes || [];
+    var botBindings = reg.bindings || {};
+    var defaultBoxId = reg.defaultBoxId || (regBoxes[0] && regBoxes[0].id) || null;
+    var defaultBoxObj = regBoxes.find(function (b) { return b.id === defaultBoxId; }) || null;
+    var policy = state.tenantBoxPolicy || reg.tenantBoxPolicy || { mode: 'shared' };
+    var savedMode = (state.boxConfig && state.boxConfig.mode) || bc.mode || (state.diagnostics && state.diagnostics.boxMode) || 'local';
     if (!state.execBoxDraft) {
       state.execBoxDraft = opsBuildBoxDraft(state.boxConfig, state.diagnostics);
     }
     var draft = state.execBoxDraft;
-    var activeMode = draft.mode || 'host';
+    var activeMode = draft.mode || 'local';
+    var isBoxModeCard = activeMode === 'local' || activeMode === 'remote';
+    var isSavedBoxMode = savedMode === 'local' || savedMode === 'remote';
 
     var modes = [
       {
-        id: 'none',
-        icon: 'box-none',
-        title: t('无 Box 模式 (none)', 'No-Box Mode (none)'),
-        badge: '',
-        desc: t('纯对话与 MCP 连接器，零额外容器与权限，最轻量', 'Pure chat & MCP connectors with zero containers or extra permissions')
+        id: 'local',
+        icon: 'box-remote',
+        title: t('本机 / 容器 Box (local)', 'Local / Container Box'),
+        badge: t('默认', 'Default'),
+        selected: isBoxModeCard,
+        isSaved: isSavedBoxMode,
+        desc: t('使用本机内置 Docker Box（rokbot-box-native），并支持同时注册远程节点与 Instabox 云电脑', 'Uses the co-deployed local Docker Box and supports multiple remote nodes & Instabox cloud desktops')
       },
       {
         id: 'host',
         icon: 'box-host',
         title: t('宿主模式 (host)', 'Host Mode (host)'),
-        badge: t('推荐', 'Recommended'),
+        badge: '',
+        selected: activeMode === 'host',
+        isSaved: savedMode === 'host',
         desc: t('部署机直接作为工作环境，支持终端、文件与可选 VNC 桌面', 'Run directly on deployment host with terminal, files & optional VNC') + (bRt.hostname ? (' · ' + bRt.hostname) : '')
       },
       {
-        id: 'remote',
-        icon: 'box-remote',
-        title: t('独立远程 Box (remote)', 'Remote Box (remote)'),
+        id: 'none',
+        icon: 'box-none',
+        title: t('无 Box 模式 (none)', 'No-Box Mode (none)'),
         badge: '',
-        desc: t('连接隔离容器 boxd 云电脑，适合多租户强隔离场景', 'Connect isolated boxd cloud container for strict multi-tenant isolation')
+        selected: activeMode === 'none',
+        isSaved: savedMode === 'none',
+        desc: t('纯对话与 MCP 连接器，零额外容器与权限，最轻量', 'Pure chat & MCP connectors with zero containers or extra permissions')
       }
     ];
 
     var modeCardsHtml = modes.map(function (m) {
-      var selected = activeMode === m.id;
-      var isSaved = savedMode === m.id;
+      var selected = m.selected;
+      var isSaved = m.isSaved;
       return (
         '<button type="button" class="mode-card' + (selected ? ' selected active' : '') + '" data-select-box-mode="' + m.id + '" ' +
         'style="text-align:left;cursor:pointer;padding:16px;border-radius:16px;border:' + (selected ? '2px solid var(--accent)' : '1px solid var(--border)') + ';background:' + (selected ? 'var(--bg-card)' : 'var(--bg-surface-2)') + ';display:flex;flex-direction:column;gap:8px;transition:border-color 140ms ease,background-color 140ms ease;box-shadow:' + (selected ? '0 6px 20px var(--shadow-ambient)' : 'none') + '">' +
@@ -420,16 +742,16 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<span>' + t('高危权限提示：开启后 Bot 可读写整台部署机文件，仅建议个人可信环境使用。', 'High-risk permission notice: when enabled, bots can read and write the entire host filesystem. Use only in trusted personal environments.') + '</span>' +
         '</div>' +
         '</div>';
-    } else if (activeMode === 'remote') {
+    } else if (isBoxModeCard) {
       configFormHtml =
         '<div class="card" id="boxRemoteFields">' +
-        '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + t('独立远程 Box 配置', 'Remote boxd Configuration') + '</div>' +
-        '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:14px">' + t('连接到独立部署的 boxd 守护进程与 noVNC 画面网关', 'Connect to an isolated boxd daemon and noVNC streaming endpoints') + '</div>' +
-        '<div class="field-group"><label class="field-label">' + t('boxd Exec URL', 'boxd Exec URL') + '</label><input class="input mono" id="boxRemoteExecUrl" value="' + esc(draft.remoteExecUrl || '') + '" placeholder="http://127.0.0.1:1337" /></div>' +
-        '<div class="field-group"><label class="field-label">' + t('boxd Window URL', 'boxd Window URL') + '</label><input class="input mono" id="boxRemoteWindowUrl" value="' + esc(draft.remoteWindowUrl || '') + '" placeholder="http://127.0.0.1:1339" /></div>' +
+        '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + t('本机 Box 连接参数', 'Local Box Connection') + '</div>' +
+        '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:14px">' + t('配置默认本机 boxd 容器与 noVNC 画面网关；额外云电脑与远程节点请在下方「已注册 Box」管理', 'Default co-deployed boxd & noVNC endpoints. Register extra Instabox or remote nodes below.') + '</div>' +
+        '<div class="field-group"><label class="field-label">' + t('boxd Exec URL', 'boxd Exec URL') + '</label><input class="input mono" id="boxRemoteExecUrl" value="' + esc(draft.remoteExecUrl || '') + '" placeholder="http://box-native:1337" /></div>' +
+        '<div class="field-group"><label class="field-label">' + t('boxd Window URL', 'boxd Window URL') + '</label><input class="input mono" id="boxRemoteWindowUrl" value="' + esc(draft.remoteWindowUrl || '') + '" placeholder="http://box-native:1339" /></div>' +
         '<div class="grid-2">' +
-        '<div class="field-group"><label class="field-label">' + t('noVNC Fork URL', 'noVNC Fork URL') + '</label><input class="input mono" id="boxRemoteVncUrl" value="' + esc(draft.remoteVncUrl || '') + '" placeholder="http://127.0.0.1:6081" /></div>' +
-        '<div class="field-group"><label class="field-label">' + t('noVNC Desktop URL', 'noVNC Desktop URL') + '</label><input class="input mono" id="boxRemoteDesktopVncUrl" value="' + esc(draft.remoteDesktopVncUrl || '') + '" placeholder="http://127.0.0.1:6080" /></div>' +
+        '<div class="field-group"><label class="field-label">' + t('noVNC Fork URL', 'noVNC Fork URL') + '</label><input class="input mono" id="boxRemoteVncUrl" value="' + esc(draft.remoteVncUrl || '') + '" placeholder="http://box-native:6081" /></div>' +
+        '<div class="field-group"><label class="field-label">' + t('noVNC Desktop URL', 'noVNC Desktop URL') + '</label><input class="input mono" id="boxRemoteDesktopVncUrl" value="' + esc(draft.remoteDesktopVncUrl || '') + '" placeholder="http://box-native:6080" /></div>' +
         '</div>' +
         '<div class="field-group" style="margin-bottom:0"><label class="field-label">' + t('boxd Token（留空保持不变）', 'boxd Token (leave blank to keep)') + '</label><input class="input mono" type="password" id="boxRemoteToken" value="' + esc(draft.remoteToken || '') + '" placeholder="' + (draft.hasRemoteToken ? '••••••••' : 'BOXD_TOKEN') + '" /></div>' +
         '</div>';
@@ -444,6 +766,106 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<div><button type="button" class="btn btn-secondary btn-sm" id="execGoConnectorsBtn">' + t('前往 MCP 连接器', 'Open MCP Connectors') + '</button></div>' +
         '</div>';
     }
+
+    /* ----- Registered Boxes List ----- */
+    var regRowsHtml = regBoxes.map(function (bx) {
+      return (
+        '<div class="box-reg-item">' +
+        '<div class="box-reg-main">' +
+        '<span class="icon-tile" style="width:34px;height:34px;background:var(--bg-surface-2);color:var(--text-primary);flex-shrink:0">' + opsSvgIcon(bx.kind === 'local' ? 'box-host' : 'box-remote', '', 17) + '</span>' +
+        '<div style="min-width:0;flex:1">' +
+        '<div class="box-reg-title">' +
+        '<span>' + esc(bx.name) + '</span>' +
+        '<span class="badge">' + esc(opsBoxKindLabel(bx.kind)) + '</span>' +
+        (bx.builtin ? '<span class="badge">' + t('本机内置', 'Built-in') + '</span>' : '') +
+        (bx.isDefault ? '<span class="badge badge-info">' + t('全局默认', 'Default') + '</span>' : '') +
+        opsBoxStatusBadgeHtml(bx.status) +
+        '</div>' +
+        '<div class="box-reg-meta mono" data-private>' + esc(bx.id) + ' · ' + esc(opsBoxTargetText(bx)) + (bx.hasEdgeCookie ? ' · Edge Cookie' : '') + '</div>' +
+        (bx.lastError ? '<div class="box-reg-err">' + esc(bx.lastError) + '</div>' : '') +
+        '</div>' +
+        '</div>' +
+        '<div class="box-reg-actions">' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-test-box-id="' + esc(bx.id) + '">' + t('测试连接', 'Test') + '</button>' +
+        (!bx.isDefault && bx.enabled !== false ? '<button type="button" class="btn btn-secondary btn-xs" data-default-box-id="' + esc(bx.id) + '">' + t('设为默认', 'Set Default') + '</button>' : '') +
+        '<button type="button" class="btn btn-secondary btn-xs" data-edit-box-id="' + esc(bx.id) + '">' + t('编辑', 'Edit') + '</button>' +
+        (!bx.builtin ? '<button type="button" class="btn btn-danger btn-xs" data-del-box-id="' + esc(bx.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    var defaultBoxOptionsHtml = regBoxes.filter(function (b) { return b.enabled !== false; }).map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (b.id === defaultBoxId ? ' selected' : '') + '>' + esc(b.name + ' · ' + opsBoxKindLabel(b.kind)) + '</option>';
+    }).join('');
+
+    /* ----- Instabox One-Click Onboarding ----- */
+    var ibResult = state.instaboxResult;
+    var ibMachines = state.instaboxMachines || [];
+    var ibBotOpts = '<option value="">' + t('不自动绑定', 'Do not bind') + '</option>' +
+      (state.agents || []).map(function (a) { return '<option value="' + esc(a.id) + '">' + esc(a.name || a.id) + '</option>'; }).join('');
+    var ibUserOpts = '<option value="">' + t('不自动分配', 'Do not assign') + '</option>' +
+      (state.users || []).map(function (u) { return '<option value="' + esc(u.id) + '">' + esc(u.displayName || u.username) + ' (@' + esc(u.username) + ')</option>'; }).join('');
+    var ibMachineListHtml = ibMachines.length > 0
+      ? '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' + ibMachines.map(function (m) {
+          return '<button type="button" class="btn btn-secondary btn-xs" data-pick-ib-machine="' + esc(m.id) + '">' + esc((m.name || m.id) + ' (' + (m.state || 'unknown') + ')') + '</button>';
+        }).join('') + '</div>'
+      : '';
+    var ibResultHtml = ibResult
+      ? '<div style="margin-top:12px;padding:12px;border-radius:12px;background:var(--bg-surface-2);border:1px solid var(--border-subtle);font-size:12.5px">' +
+        '<div class="row" style="gap:8px;margin-bottom:4px">' + opsSvgIcon(ibResult.ok ? 'check' : 'warn', ibResult.ok ? 'var(--success)' : 'var(--warning)', 16) +
+        '<strong>' + esc((ibResult.machine && ibResult.machine.name) || 'Instabox') + ' (' + esc((ibResult.machine && ibResult.machine.id) || '-') + ')</strong>' +
+        '<span class="badge ' + (ibResult.ok ? 'badge-success' : 'badge-warning') + '">' + (ibResult.ok ? t('已接入并就绪', 'Connected & Ready') : t('已注册等待就绪', 'Registered (pending)')) + '</span></div>' +
+        '<div class="mono" style="color:var(--text-secondary)" data-private>' + esc(ibResult.endpoint || '-') + ' · ' + (ibResult.desktopReady ? t('桌面画面可用', 'Desktop Ready') : t('无桌面流', 'No Desktop Stream')) + '</div>' +
+        '</div>'
+      : '';
+
+    /* ----- Per-Bot Box Assignment ----- */
+    var botRowsHtml = (state.agents || []).map(function (ag) {
+      var boundVal = botBindings[ag.id] || 'default';
+      var effHint = boundVal === 'none'
+        ? t('不使用 Box（禁止执行命令/文件/桌面）', 'No Box (tools disabled)')
+        : (boundVal === 'host'
+          ? t('单独指定：宿主机直跑', 'Dedicated: Host Direct')
+          : (boundVal === 'default'
+            ? t('跟随用户 / 全局默认：', 'Follow user / default: ') + ((defaultBoxObj && defaultBoxObj.name) || t('未设置', 'unset'))
+            : t('单独指定：', 'Dedicated: ') + ((regBoxes.find(function (x) { return x.id === boundVal; }) || {}).name || (boundVal + ' (' + t('已删除/不可用', 'missing') + ')'))));
+      return (
+        '<div class="box-bind-row">' +
+        '<div class="row" style="gap:10px;min-width:0;flex:1">' +
+        RokBotSvg.botAvatar(ag.avatarStyle || 'orb', ag.avatarColor || 'blue', 30) +
+        '<div style="min-width:0">' +
+        '<div style="font-size:13.5px;font-weight:600;color:var(--text-primary)">' + esc(ag.name || ag.id) + (ag.isGroup ? ' <span class="badge badge-info">' + t('群聊', 'Group') + '</span>' : '') + '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-secondary)">' + esc(effHint) + '</div>' +
+        '</div>' +
+        '</div>' +
+        '<select class="select" style="width:240px;max-width:100%" data-bot-box-select="' + esc(ag.id) + '">' +
+        opsBuildBoxSelectOptions(regBoxes, boundVal, { includeDefault: true }) +
+        '</select>' +
+        '</div>'
+      );
+    }).join('');
+
+    /* ----- Per-User Box Assignment ----- */
+    var userBoxRowsHtml = (state.users || []).map(function (u) {
+      var uCfg = (u.boxConfig) || (reg.userBoxes && reg.userBoxes[u.id]) || null;
+      var curBoxVal = (uCfg && uCfg.enabled === false) ? 'none' : ((uCfg && uCfg.executionBoxId) || 'default');
+      var presetLabel = (uCfg && uCfg.preset === 'high') ? '4核 8G' : '2核 4G';
+      return (
+        '<div class="box-bind-row">' +
+        '<div style="min-width:0;flex:1">' +
+        '<div class="row" style="gap:7px"><strong style="font-size:13.5px">' + esc(u.displayName || u.username) + '</strong><span class="mono" style="font-size:11.5px;color:var(--text-muted)">@' + esc(u.username) + '</span><span class="badge ' + (u.role === 'admin' ? 'badge-info' : '') + '">' + esc(u.role) + '</span><span class="badge">' + esc(presetLabel) + '</span></div>' +
+        '<div style="font-size:11.5px;color:var(--text-secondary)">' + (uCfg && uCfg.dedicatedHost ? (t('独立主机覆盖: ', 'Dedicated host: ') + esc(uCfg.dedicatedHost)) : (curBoxVal === 'default' ? t('跟随全局默认 Box', 'Follow global default') : (curBoxVal === 'none' ? t('已关闭 Box', 'Box disabled') : (curBoxVal === 'host' ? t('宿主机直跑', 'Host direct') : (t('专属 Box: ', 'Assigned: ') + esc(curBoxVal)))))) + '</div>' +
+        '</div>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<select class="select" style="width:210px;max-width:100%" data-user-box-select="' + esc(u.id) + '">' +
+        opsBuildBoxSelectOptions(regBoxes, curBoxVal, { includeDefault: true, defaultLabel: t('跟随全局默认', 'Follow Global Default') }) +
+        '</select>' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-exec-edit-user-box="' + esc(u.id) + '">' + t('详细配额', 'Quota') + '</button>' +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
 
     var cuaRows = (state.computers || []).map(function (c) {
       var dispCount = Array.isArray(c.displays) ? c.displays.length : 0;
@@ -480,7 +902,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     return (
       '<section data-page="execution">' +
       '<div class="page-header">' +
-      '<div><h1 class="page-title">' + t('执行环境', 'Execution Environment') + '</h1><p class="page-sub">' + t('统一配置云电脑 Box 运行模式、宿主权限、健康自检与桌面 CUA 节点', 'Configure Box runtime mode, host permissions, health diagnostics & Desktop CUA nodes') + '</p></div>' +
+      '<div><h1 class="page-title">' + t('执行环境', 'Execution Environment') + '</h1><p class="page-sub">' + t('统一管理本机 Box、Instabox 云电脑、多节点注册、指定 Bot 单独 Box 与多用户 Box 分配', 'Manage local Box, Instabox cloud desktops, multi-box registry, per-Bot & per-User Box bindings') + '</p></div>' +
       '<div class="row" style="gap:8px">' +
       '<button type="button" class="btn btn-secondary btn-sm" id="runBoxDoctorBtn">' + t('运行自检', 'Run Doctor') + '</button>' +
       '<button type="button" class="btn btn-sm" id="saveBoxConfigBtn">' + t('保存并生效', 'Save & Apply') + '</button>' +
@@ -492,6 +914,73 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div class="grid-2" style="margin-bottom:18px;align-items:stretch">' +
       configFormHtml +
       renderExecutionDoctorCard() +
+      '</div>' +
+
+      '<div class="card-flush" id="boxesRegistryCard" style="margin-bottom:18px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;padding:16px;border-bottom:1px solid var(--border-subtle);flex-wrap:wrap;gap:10px">' +
+      '<div><div style="font-size:15px;font-weight:600">' + t('已注册 Box', 'Registered Boxes') + ' <span class="badge" style="margin-left:6px">' + regBoxes.length + '</span></div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('本机 Box 由当前部署自带；可在此注册多台远程执行节点与 Instabox 云电脑', 'Built-in local Box is co-deployed; register additional remote nodes or Instabox cloud desktops here') + '</div></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+      (regBoxes.length > 0 ? '<select class="select" id="execDefaultBoxSelect" style="width:210px" title="' + t('全局默认 Box', 'Global Default Box') + '">' + defaultBoxOptionsHtml + '</select>' : '') +
+      '<button type="button" class="btn btn-sm" id="addRegisteredBoxBtn">+ ' + t('注册执行节点', 'Add Box') + '</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="box-reg-list">' + (regRowsHtml || '<div style="padding:18px;color:var(--text-muted);font-size:13px">' + t('尚未注册任何 Box，请先在上方配置本机 Box 地址或点击「注册执行节点」', 'No Boxes registered yet') + '</div>') + '</div>' +
+      '</div>' +
+
+      '<div class="card" id="instaboxCard" style="margin-bottom:18px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">' +
+      '<div><div style="font-size:15px;font-weight:600">' + t('一键接入 Instabox 云电脑', 'Connect Instabox Cloud Desktop') + '</div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('自动完成云电脑准备、安全网关部署、私有 18443 端口发布与边缘 Cookie 写入', 'One-click provisioning, loopback gateway install, private port publishing & edge cookie setup') + '</div></div>' +
+      '<span class="badge badge-info">' + t('API Key 仅内存使用', 'API Key Memory-Only') + '</span>' +
+      '</div>' +
+      '<form id="instaboxOnboardForm">' +
+      '<div class="grid-3">' +
+      '<div class="field-group"><label class="field-label">' + t('Instabox API Key', 'Instabox API Key') + '</label><input class="input mono" type="password" id="instaboxApiKey" autocomplete="off" spellcheck="false" data-private placeholder="ibk_..." required /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('已有机器 ID（留空自动创建）', 'Existing Machine ID (optional)') + '</label><input class="input mono" id="instaboxMachineId" spellcheck="false" placeholder="m_..." /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('显示名称（可选）', 'Display Name (optional)') + '</label><input class="input" id="instaboxName" placeholder="Instabox 云电脑" /></div>' +
+      '</div>' +
+      ibMachineListHtml +
+      '<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:10px">' +
+      '<button type="button" class="instabox-adv-toggle" id="instaboxAdvToggle">' + opsChevSvg(Boolean(state.instaboxAdvOpen)) + '<span>' + t('高级选项（规格 / 端口 / 绑定）', 'Advanced Options (spec / port / binding)') + '</span></button>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="instaboxFetchMachinesBtn">' + t('查询已有机器', 'List Machines') + '</button>' +
+      '<button type="submit" class="btn btn-sm" id="instaboxConnectBtn">' + t('一键接入', 'Connect Instabox') + '</button>' +
+      '</div>' +
+      '</div>' +
+      (state.instaboxAdvOpen
+        ? '<div class="instabox-adv-panel">' +
+          '<div class="grid-3">' +
+          '<div class="field-group"><label class="field-label">vCPU</label><input class="input" id="instaboxVcpus" type="number" min="1" max="16" value="4" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('内存 (MiB)', 'Memory (MiB)') + '</label><input class="input" id="instaboxMem" type="number" min="1024" max="65536" value="8192" /></div>' +
+          '<div class="field-group"><label class="field-label">' + t('网关端口', 'Gateway Port') + '</label><input class="input" id="instaboxPort" type="number" min="1024" max="65535" value="18443" /></div>' +
+          '</div>' +
+          '<div class="grid-2">' +
+          '<div class="field-group"><label class="field-label">' + t('接入后绑定到指定 Bot', 'Assign to Bot') + '</label><select class="select" id="instaboxAssignBot">' + ibBotOpts + '</select></div>' +
+          '<div class="field-group"><label class="field-label">' + t('接入后分配给指定用户', 'Assign to User') + '</label><select class="select" id="instaboxAssignUser">' + ibUserOpts + '</select></div>' +
+          '</div>' +
+          '<label class="row" style="gap:8px;font-size:13px">' + switchHtml('instaboxSetDefault', false) + '<span>' + t('接入完成后设为全局默认 Box', 'Set as global default Box after onboarding') + '</span></label>' +
+          '</div>'
+        : '') +
+      '</form>' +
+      ibResultHtml +
+      '</div>' +
+
+      '<div class="card-flush" id="botBoxesCard" style="margin-bottom:18px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;padding:16px;border-bottom:1px solid var(--border-subtle)">' +
+      '<div><div style="font-size:15px;font-weight:600">' + t('指定 Bot 单独 Box', 'Per-Bot Dedicated Box') + ' <span class="badge" style="margin-left:6px">' + (state.agents || []).length + ' ' + t('个 Bot', 'Bot(s)') + '</span></div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('优先级：Bot 单独指定 → 所属用户专属 Box → 全局默认 Box；单独指定的 Box 不可用时不会静默回退', 'Precedence: Bot binding → Owner User Box → Global Default (explicit bindings fail closed)') + '</div></div>' +
+      '</div>' +
+      (botRowsHtml || '<div style="padding:18px;color:var(--text-muted);font-size:13px">' + t('暂无 Bot', 'No Bots found') + '</div>') +
+      '</div>' +
+
+      '<div class="card-flush" id="userBoxesCard" style="margin-bottom:18px">' +
+      '<div class="row" style="justify-content:space-between;align-items:center;padding:16px;border-bottom:1px solid var(--border-subtle);flex-wrap:wrap;gap:10px">' +
+      '<div><div style="font-size:15px;font-weight:600">' + t('多用户 Box 策略与用户专属 Box 分配', 'Multi-User Box Policy & Assignments') + ' <span class="badge badge-info" style="margin-left:6px">' + esc(opsPolicyModeLabel(policy.mode)) + '</span></div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('可为其他成员指定专属本机/远程/Instabox 云电脑或独立配额，也可在「成员与权限」页面统一配置', 'Assign dedicated Boxes & quotas for other users here or in Users & Roles') + '</div></div>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="execConfigTenantPolicyBtn">' + t('配置分配策略', 'Configure Policy') + '</button>' +
+      '</div>' +
+      (userBoxRowsHtml || '<div style="padding:18px;color:var(--text-muted);font-size:13px">' + t('暂无成员账号', 'No users found') + '</div>') +
       '</div>' +
 
       '<div class="card">' +
@@ -667,6 +1156,210 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         opsOpenVncViewer(this.getAttribute('data-open-vnc-agent'), this.getAttribute('data-open-vnc-slot'));
       };
     }
+
+    var addBoxBtn = document.getElementById('addRegisteredBoxBtn');
+    if (addBoxBtn) addBoxBtn.onclick = function () {
+      opsOpenBoxModal(null, async function () { await loadExecution(); renderPartial(); });
+    };
+
+    var defSel = document.getElementById('execDefaultBoxSelect');
+    if (defSel) defSel.onchange = async function () {
+      var bid = this.value;
+      defSel.disabled = true;
+      try {
+        await api('/boxes/' + encodeURIComponent(bid) + '/default', { method: 'POST' });
+        toast(t('已更新全局默认 Box', 'Default Box updated'), 'success');
+        await loadExecution();
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); }
+      finally { defSel.disabled = false; }
+    };
+
+    var testBtns = document.querySelectorAll('[data-test-box-id]');
+    for (var tb = 0; tb < testBtns.length; tb++) {
+      testBtns[tb].onclick = async function () {
+        var btn = this;
+        var bid = btn.getAttribute('data-test-box-id');
+        btn.disabled = true;
+        try {
+          var r = await api('/boxes/' + encodeURIComponent(bid) + '/test', { method: 'POST' });
+          toast(r.ok ? t('Box 连接正常', 'Box healthy') : (t('Box 连接失败：', 'Box failed: ') + (r.error || r.status)), r.ok ? 'success' : 'danger');
+          await loadExecution();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+        finally { btn.disabled = false; }
+      };
+    }
+
+    var setDefBtns = document.querySelectorAll('[data-default-box-id]');
+    for (var sd = 0; sd < setDefBtns.length; sd++) {
+      setDefBtns[sd].onclick = async function () {
+        var bid = this.getAttribute('data-default-box-id');
+        try {
+          await api('/boxes/' + encodeURIComponent(bid) + '/default', { method: 'POST' });
+          toast(t('已设为全局默认 Box', 'Set as global default Box'), 'success');
+          await loadExecution();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var editBoxBtns = document.querySelectorAll('[data-edit-box-id]');
+    for (var eb = 0; eb < editBoxBtns.length; eb++) {
+      editBoxBtns[eb].onclick = function () {
+        var bid = this.getAttribute('data-edit-box-id');
+        var list = (state.boxRegistry && state.boxRegistry.boxes) || [];
+        var found = list.find(function (x) { return x.id === bid; });
+        if (found) opsOpenBoxModal(found, async function () { await loadExecution(); renderPartial(); });
+      };
+    }
+
+    var delBoxBtns = document.querySelectorAll('[data-del-box-id]');
+    for (var db = 0; db < delBoxBtns.length; db++) {
+      delBoxBtns[db].onclick = function () {
+        var bid = this.getAttribute('data-del-box-id');
+        confirmModal(
+          t('删除 Box 节点', 'Delete Box Node'),
+          t('确认删除 Box「', 'Delete Box "') + esc(bid) + t('」？已显式绑定该 Box 的 Bot 将无法执行工具（不会静默回退）。', '"? Bots explicitly bound to it will fail closed without silent fallback.'),
+          async function () {
+            try {
+              await api('/boxes/' + encodeURIComponent(bid), { method: 'DELETE' });
+              toast(t('Box 节点已删除', 'Box deleted'), 'success');
+              await loadExecution();
+              renderPartial();
+            } catch (e) { toast(e.message, 'danger'); }
+          },
+          { danger: true, confirmLabel: t('确认删除', 'Delete') }
+        );
+      };
+    }
+
+    var ibAdvBtn = document.getElementById('instaboxAdvToggle');
+    if (ibAdvBtn) ibAdvBtn.onclick = function () {
+      state.instaboxAdvOpen = !state.instaboxAdvOpen;
+      renderPartial();
+    };
+
+    var ibFetchBtn = document.getElementById('instaboxFetchMachinesBtn');
+    if (ibFetchBtn) ibFetchBtn.onclick = async function () {
+      var keyEl = document.getElementById('instaboxApiKey');
+      var apiKey = keyEl ? keyEl.value.trim() : '';
+      if (!apiKey) return toast(t('请先填写 Instabox API Key', 'Enter Instabox API Key first'), 'danger');
+      ibFetchBtn.disabled = true;
+      try {
+        var r = await api('/boxes/instabox/machines', { method: 'POST', body: JSON.stringify({ apiKey: apiKey }) });
+        state.instaboxMachines = r.machines || [];
+        toast(t('已查询到 ', 'Found ') + state.instaboxMachines.length + t(' 台机器', ' machine(s)'), 'success');
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); }
+      finally { ibFetchBtn.disabled = false; }
+    };
+
+    var ibPickBtns = document.querySelectorAll('[data-pick-ib-machine]');
+    for (var pm = 0; pm < ibPickBtns.length; pm++) {
+      ibPickBtns[pm].onclick = function () {
+        var idEl = document.getElementById('instaboxMachineId');
+        if (idEl) idEl.value = this.getAttribute('data-pick-ib-machine') || '';
+      };
+    }
+
+    var ibForm = document.getElementById('instaboxOnboardForm');
+    if (ibForm) ibForm.onsubmit = async function (ev) {
+      ev.preventDefault();
+      var keyEl = document.getElementById('instaboxApiKey');
+      var apiKey = keyEl ? keyEl.value.trim() : '';
+      if (!apiKey) return toast(t('请输入 Instabox API Key', 'Enter Instabox API Key'), 'danger');
+      var payload = {
+        apiKey: apiKey,
+        machineId: (document.getElementById('instaboxMachineId') && document.getElementById('instaboxMachineId').value.trim()) || undefined,
+        name: (document.getElementById('instaboxName') && document.getElementById('instaboxName').value.trim()) || undefined
+      };
+      if (state.instaboxAdvOpen) {
+        var vc = Number((document.getElementById('instaboxVcpus') && document.getElementById('instaboxVcpus').value) || 4);
+        var mm = Number((document.getElementById('instaboxMem') && document.getElementById('instaboxMem').value) || 8192);
+        var gp = Number((document.getElementById('instaboxPort') && document.getElementById('instaboxPort').value) || 18443);
+        payload.spec = { vcpus: vc, memMiB: mm };
+        payload.gatewayPort = gp;
+        payload.setAsDefault = Boolean(document.getElementById('instaboxSetDefault') && document.getElementById('instaboxSetDefault').checked);
+        var ab = document.getElementById('instaboxAssignBot') && document.getElementById('instaboxAssignBot').value;
+        if (ab) payload.assignBotId = ab;
+        var au = document.getElementById('instaboxAssignUser') && document.getElementById('instaboxAssignUser').value;
+        if (au) payload.assignUserId = au;
+      }
+      var cBtn = document.getElementById('instaboxConnectBtn');
+      if (cBtn) cBtn.disabled = true;
+      try {
+        var res = await api('/boxes/instabox', { method: 'POST', body: JSON.stringify(payload) });
+        state.instaboxResult = res;
+        toast(res.ok ? t('Instabox 云电脑已接入并就绪', 'Instabox connected & ready') : t('已注册 Instabox，等待节点就绪', 'Instabox registered, awaiting readiness'), res.ok ? 'success' : 'warning');
+        await loadExecution();
+        renderPartial();
+      } catch (e) {
+        toast(e.message, 'danger');
+      } finally {
+        if (keyEl) keyEl.value = '';
+        if (cBtn) cBtn.disabled = false;
+      }
+    };
+
+    var botBoxSels = document.querySelectorAll('[data-bot-box-select]');
+    for (var bb = 0; bb < botBoxSels.length; bb++) {
+      botBoxSels[bb].onchange = async function () {
+        var sel = this;
+        var botId = sel.getAttribute('data-bot-box-select');
+        var val = sel.value;
+        sel.disabled = true;
+        try {
+          if (val === 'default') {
+            await api('/bots/' + encodeURIComponent(botId) + '/box', { method: 'DELETE' });
+          } else {
+            await api('/bots/' + encodeURIComponent(botId) + '/box', { method: 'PUT', body: JSON.stringify({ executionBoxId: val }) });
+          }
+          toast(t('Bot Box 绑定已保存', 'Bot Box binding saved'), 'success');
+          await loadExecution();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+        finally { sel.disabled = false; }
+      };
+    }
+
+    var userBoxSels = document.querySelectorAll('[data-user-box-select]');
+    for (var ub = 0; ub < userBoxSels.length; ub++) {
+      userBoxSels[ub].onchange = async function () {
+        var sel = this;
+        var uid = sel.getAttribute('data-user-box-select');
+        var val = sel.value;
+        sel.disabled = true;
+        try {
+          if (val === 'default') {
+            await api('/users/' + encodeURIComponent(uid) + '/box', { method: 'PUT', body: JSON.stringify({ executionBoxId: 'default', enabled: true }) });
+          } else if (val === 'none') {
+            await api('/users/' + encodeURIComponent(uid) + '/box', { method: 'PUT', body: JSON.stringify({ executionBoxId: 'none', enabled: false }) });
+          } else {
+            await api('/users/' + encodeURIComponent(uid) + '/box', { method: 'PUT', body: JSON.stringify({ executionBoxId: val, enabled: true }) });
+          }
+          toast(t('用户 Box 分配已更新', 'User Box assignment updated'), 'success');
+          await loadExecution();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+        finally { sel.disabled = false; }
+      };
+    }
+
+    var editUserBoxBtns = document.querySelectorAll('[data-exec-edit-user-box]');
+    for (var eu = 0; eu < editUserBoxBtns.length; eu++) {
+      editUserBoxBtns[eu].onclick = function () {
+        var uid = this.getAttribute('data-exec-edit-user-box');
+        var user = (state.users || []).find(function (u) { return u.id === uid; });
+        var boxes = (state.boxRegistry && state.boxRegistry.boxes) || [];
+        if (user) opsOpenUserBoxModal(user, boxes, async function () { await loadExecution(); renderPartial(); });
+      };
+    }
+
+    var policyBtn = document.getElementById('execConfigTenantPolicyBtn');
+    if (policyBtn) policyBtn.onclick = function () {
+      opsOpenTenantBoxPolicyModal(state.tenantBoxPolicy, async function () { await loadExecution(); renderPartial(); });
+    };
   }
 
   /* ========================== 2. DEVICES & SESSIONS PAGE ========================== */
@@ -678,6 +1371,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); })
     ]);
     state.devices = res[0].devices || [];
+    state.devicesSummary = res[0].summary || null;
     state.users = res[1].users || [];
     state.computers = res[2].computers || [];
   }
@@ -689,23 +1383,96 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     var userById = {};
     (state.users || []).forEach(function (u) { userById[u.id] = u; });
 
-    var devRows = (state.devices || []).map(function (d) {
-      var active = !d.revokedAtMs;
+    var allDevices = state.devices || [];
+    var nowMs = Date.now();
+    var recentWindowMs = 24 * 60 * 60 * 1000;
+    function getSessionState(d) {
+      if (d.sessionState) return d.sessionState;
+      if (d.revokedAtMs) return 'revoked';
+      if (d.online) return 'online';
+      return (nowMs - Number(d.lastSeenAtMs || 0) < recentWindowMs) ? 'recent' : 'idle';
+    }
+
+    var sum = state.devicesSummary;
+    if (!sum) {
+      var cOn = 0, cRec = 0, cIdle = 0, cRev = 0;
+      allDevices.forEach(function (d) {
+        var st = getSessionState(d);
+        if (st === 'online') cOn += 1;
+        else if (st === 'recent') cRec += 1;
+        else if (st === 'idle') cIdle += 1;
+        else cRev += 1;
+      });
+      sum = { online: cOn, recent: cRec, idle: cIdle, revoked: cRev, active: cOn + cRec + cIdle, duplicates: 0, total: allDevices.length };
+    }
+
+    var activeTabCount = Number(sum.online || 0) + Number(sum.recent || 0);
+    var filter = state.devicesFilter || 'active';
+    var filteredDevices = allDevices.filter(function (d) {
+      var st = getSessionState(d);
+      if (filter === 'active') return st === 'online' || st === 'recent';
+      if (filter === 'idle') return st === 'idle';
+      if (filter === 'revoked') return st === 'revoked';
+      return true;
+    });
+
+    var devRows = filteredDevices.map(function (d) {
+      var st = getSessionState(d);
       var owner = userById[d.userId];
       var ownerLabel = d.ownerUsername || d.username || (owner && owner.username) || d.userId || '-';
       var ownerDisplay = d.ownerDisplayName || d.displayName || (owner && owner.displayName) || '';
+      var badgeHtml = '';
+      if (st === 'online') {
+        badgeHtml = '<span class="badge badge-success"><span style="display:inline-block;width:6px;height:6px;border-radius:999px;background:currentColor;margin-right:5px;vertical-align:middle"></span>' + t('在线', 'Online') + '</span>';
+      } else if (st === 'recent') {
+        badgeHtml = '<span class="badge badge-info">' + t('近期活跃', 'Recent') + '</span>';
+      } else if (st === 'idle') {
+        badgeHtml = '<span class="badge badge-warning">' + t('已离线', 'Idle') + '</span>';
+      } else {
+        badgeHtml = '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>';
+      }
+      var actionHtml = st === 'revoked'
+        ? '<button type="button" class="btn btn-secondary btn-xs" data-del-dev="' + esc(d.id) + '">' + t('删除记录', 'Delete') + '</button>'
+        : '<button type="button" class="btn btn-danger btn-xs" data-revoke-dev="' + esc(d.id) + '">' + t('撤销', 'Revoke') + '</button>';
       return (
         '<tr>' +
         '<td data-private><strong>' + esc(d.deviceName) + '</strong></td>' +
         '<td data-private><span class="mono">@' + esc(ownerLabel) + '</span>' + (ownerDisplay && ownerDisplay !== ownerLabel ? ' <span style="font-size:11.5px;color:var(--text-muted)">(' + esc(ownerDisplay) + ')</span>' : '') + '</td>' +
         '<td><span class="badge">' + esc(d.platform) + '</span></td>' +
         '<td>' + esc(d.clientKind) + '</td>' +
-        '<td>' + esc(fmtTime(d.lastSeenAtMs)) + '</td>' +
-        '<td>' + (active ? '<span class="badge badge-success">' + t('活跃', 'Active') + '</span>' : '<span class="badge badge-danger">' + t('已吊销', 'Revoked') + '</span>') + '</td>' +
-        '<td>' + (active ? '<button type="button" class="btn btn-danger btn-xs" data-revoke-dev="' + esc(d.id) + '">' + t('撤销', 'Revoke') + '</button>' : '') + '</td>' +
+        '<td>' + esc(fmtTime(d.lastSeenAtMs)) + ' <span style="font-size:11.5px;color:var(--text-muted)">· ' + esc(opsFmtRelativeAge(d.lastSeenAtMs)) + '</span></td>' +
+        '<td>' + badgeHtml + '</td>' +
+        '<td>' + actionHtml + '</td>' +
         '</tr>'
       );
     }).join('');
+
+    var emptyMsgHtml = '';
+    if (!devRows) {
+      if (filter === 'active' && Number(sum.idle || 0) > 0) {
+        emptyMsgHtml = '<tr><td colspan="7" style="color:var(--text-muted);padding:18px 16px">' +
+          t('当前暂无 24 小时内活跃的客户端，另有 ', 'No active devices in the last 24h; ') + esc(String(sum.idle)) + t(' 条历史离线会话。', ' historical idle session(s) exist.') +
+          ' <button type="button" class="btn btn-secondary btn-xs" style="margin-left:8px" data-dev-filter="idle">' + t('查看长期离线', 'View Idle') + '</button>' +
+          '</td></tr>';
+      } else {
+        emptyMsgHtml = '<tr><td colspan="7" style="color:var(--text-muted);padding:18px 16px">' + t('当前分类下暂无设备记录', 'No devices in this view') + '</td></tr>';
+      }
+    }
+
+    var filterBtnsHtml =
+      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      '<button type="button" class="pill-btn' + (filter === 'active' ? ' active' : '') + '" data-dev-filter="active">' + t('当前在线 / 近期活跃', 'Online / Recent') + ' (' + activeTabCount + ')</button>' +
+      '<button type="button" class="pill-btn' + (filter === 'idle' ? ' active' : '') + '" data-dev-filter="idle">' + t('长期离线', 'Idle 24h+') + ' (' + Number(sum.idle || 0) + ')</button>' +
+      '<button type="button" class="pill-btn' + (filter === 'revoked' ? ' active' : '') + '" data-dev-filter="revoked">' + t('已吊销', 'Revoked') + ' (' + Number(sum.revoked || 0) + ')</button>' +
+      '<button type="button" class="pill-btn' + (filter === 'all' ? ' active' : '') + '" data-dev-filter="all">' + t('全部', 'All') + ' (' + Number(sum.total || 0) + ')</button>' +
+      '</div>';
+
+    var cleanupBtnsHtml =
+      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      (Number(sum.duplicates || 0) > 0 ? '<button type="button" class="btn btn-secondary btn-xs" id="dedupDevicesBtn">' + t('清理重复', 'Deduplicate') + ' (' + sum.duplicates + ')</button>' : '') +
+      (Number(sum.idle || 0) > 0 ? '<button type="button" class="btn btn-danger btn-xs" id="cleanStaleDevicesBtn">' + t('清理 24h+ 离线会话', 'Clean 24h+ Idle') + ' (' + sum.idle + ')</button>' : '') +
+      (Number(sum.revoked || 0) > 0 ? '<button type="button" class="btn btn-secondary btn-xs" id="cleanRevokedDevicesBtn">' + t('清空已吊销', 'Purge Revoked') + '</button>' : '') +
+      '</div>';
 
     var pushFb = state.pushTestFeedback;
     var pushFbHtml = '';
@@ -755,8 +1522,12 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '</div>' +
       '</div>' +
 
-      '<div class="section-head"><span class="section-title">' + t('已登录设备与会话', 'Logged-in Devices & Sessions') + '</span></div>' +
-      '<div class="card-flush table-wrap" style="margin-bottom:18px"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('所属用户', 'Owner') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || '<tr><td colspan="7" style="color:var(--text-muted)">' + t('暂无已登录设备', 'No logged-in devices') + '</td></tr>') + '</tbody></table></div>' +
+      '<div class="section-head" style="flex-wrap:wrap;gap:10px;align-items:center">' +
+      '<span class="section-title">' + t('已登录设备与会话', 'Logged-in Devices & Sessions') + '</span>' +
+      cleanupBtnsHtml +
+      '</div>' +
+      '<div style="margin-bottom:10px">' + filterBtnsHtml + '</div>' +
+      '<div class="card-flush table-wrap" style="margin-bottom:18px"><table><thead><tr><th>' + t('设备名', 'Device') + '</th><th>' + t('所属用户', 'Owner') + '</th><th>' + t('平台', 'Platform') + '</th><th>' + t('客户端', 'Client') + '</th><th>' + t('最近活跃', 'Last Seen') + '</th><th>' + t('状态', 'Status') + '</th><th></th></tr></thead><tbody>' + (devRows || emptyMsgHtml) + '</tbody></table></div>' +
 
       '<div class="card" id="pushTestCard">' +
       '<div class="row" style="justify-content:space-between;align-items:center">' +
@@ -787,6 +1558,68 @@ export const ADMIN_UI_PAGES_OPS_JS = `
 
     var goExec = document.getElementById('devGoExecBtn');
     if (goExec) goExec.onclick = function () { navigate('execution'); };
+
+    var filterBtns = document.querySelectorAll('[data-dev-filter]');
+    for (var fi = 0; fi < filterBtns.length; fi++) {
+      filterBtns[fi].onclick = function () {
+        state.devicesFilter = this.getAttribute('data-dev-filter') || 'active';
+        renderPartial();
+      };
+    }
+
+    var dedupBtn = document.getElementById('dedupDevicesBtn');
+    if (dedupBtn) dedupBtn.onclick = async function () {
+      dedupBtn.disabled = true;
+      try {
+        var r = await api('/devices/deduplicate', { method: 'POST', body: '{}' });
+        toast(t('已清理 ', 'Removed ') + (r.removed || 0) + t(' 条重复设备记录', ' duplicate device(s)'), 'success');
+        await loadDevices();
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); }
+      finally { dedupBtn.disabled = false; }
+    };
+
+    var cleanStaleBtn = document.getElementById('cleanStaleDevicesBtn');
+    if (cleanStaleBtn) cleanStaleBtn.onclick = function () {
+      confirmModal(
+        t('清理长期离线会话', 'Clean Stale Offline Sessions'),
+        t('确认撤销并清理所有超过 24 小时未活跃且当前不在线的历史会话？当前在线与 24 小时内活跃的设备不会受影响。', 'Revoke and remove all offline sessions inactive for over 24 hours? Online and recent devices stay active.'),
+        async function () {
+          try {
+            var r = await api('/devices/cleanup', { method: 'POST', body: JSON.stringify({ mode: 'stale', olderThanHours: 24 }) });
+            toast(t('已清理 ', 'Cleaned ') + (r.removed || 0) + t(' 条历史离线会话', ' stale session(s)'), 'success');
+            await loadDevices();
+            renderPartial();
+          } catch (e) { toast(e.message, 'danger'); }
+        },
+        { danger: true, confirmLabel: t('确认清理', 'Clean Up') }
+      );
+    };
+
+    var cleanRevBtn = document.getElementById('cleanRevokedDevicesBtn');
+    if (cleanRevBtn) cleanRevBtn.onclick = async function () {
+      cleanRevBtn.disabled = true;
+      try {
+        var r = await api('/devices/cleanup', { method: 'POST', body: JSON.stringify({ mode: 'revoked' }) });
+        toast(t('已清空 ', 'Purged ') + (r.removed || 0) + t(' 条已吊销记录', ' revoked record(s)'), 'success');
+        await loadDevices();
+        renderPartial();
+      } catch (e) { toast(e.message, 'danger'); }
+      finally { cleanRevBtn.disabled = false; }
+    };
+
+    var delDevs = document.querySelectorAll('[data-del-dev]');
+    for (var dj = 0; dj < delDevs.length; dj++) {
+      delDevs[dj].onclick = async function () {
+        var did = this.getAttribute('data-del-dev');
+        try {
+          await api('/devices/' + encodeURIComponent(did), { method: 'DELETE' });
+          toast(t('记录已删除', 'Record deleted'), 'success');
+          await loadDevices();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
 
     var revDevs = document.querySelectorAll('[data-revoke-dev]');
     for (var j = 0; j < revDevs.length; j++) {
@@ -1049,27 +1882,47 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     opsEnsureState();
     var res = await Promise.all([
       api('/users'),
-      api('/invites').catch(function () { return { invites: [] }; })
+      api('/invites').catch(function () { return { invites: [] }; }),
+      api('/boxes').catch(function () { return null; }),
+      api('/tenant-box-policy').catch(function () { return null; })
     ]);
     state.users = res[0].users || [];
     state.invites = res[1].invites || [];
+    if (res[2]) state.boxRegistry = res[2];
+    if (res[3] && res[3].policy) state.tenantBoxPolicy = res[3].policy;
+    else if (res[2] && res[2].tenantBoxPolicy) state.tenantBoxPolicy = res[2].tenantBoxPolicy;
   }
 
   function renderUsersPage() {
     opsEnsureState();
     var me = state.user || {};
     var meId = me.id;
+    var regBoxes = (state.boxRegistry && state.boxRegistry.boxes) || [];
+    var policy = state.tenantBoxPolicy || { mode: 'shared' };
     var rows = (state.users || []).map(function (u) {
       var roleBadge = u.role === 'admin'
         ? '<span class="badge badge-info">admin</span>'
         : '<span class="badge">member</span>';
+      var uCfg = u.boxConfig || (state.boxRegistry && state.boxRegistry.userBoxes && state.boxRegistry.userBoxes[u.id]) || null;
+      var boxSummary = t('跟随全局默认', 'Default');
+      if (uCfg && (uCfg.enabled === false || uCfg.executionBoxId === 'none')) {
+        boxSummary = t('无 Box', 'No Box');
+      } else if (uCfg && uCfg.executionBoxId === 'host') {
+        boxSummary = t('宿主机直跑', 'Host Direct');
+      } else if (uCfg && uCfg.executionBoxId) {
+        var foundBox = regBoxes.find(function (b) { return b.id === uCfg.executionBoxId; });
+        boxSummary = (foundBox && foundBox.name) || uCfg.executionBoxId;
+      }
+      var presetLabel = (uCfg && uCfg.preset === 'high') ? '4核8G' : '2核4G';
       return (
         '<tr>' +
         '<td data-private><strong>' + esc(u.username) + '</strong></td>' +
         '<td>' + esc(u.displayName || u.username) + '</td>' +
         '<td>' + roleBadge + '</td>' +
+        '<td><span class="badge">' + esc(boxSummary) + '</span> <span style="font-size:11.5px;color:var(--text-muted)">' + esc(presetLabel) + '</span></td>' +
         '<td>' + esc(fmtTime(u.createdAtMs)) + '</td>' +
         '<td><div class="row" style="gap:6px">' +
+        '<button type="button" class="btn btn-secondary btn-xs" data-config-user-box="' + esc(u.id) + '">' + t('配置 Box', 'Box') + '</button>' +
         '<button type="button" class="btn btn-secondary btn-xs" data-edit-user="' + esc(u.id) + '">' + t('编辑', 'Edit') + '</button>' +
         '<button type="button" class="btn btn-secondary btn-xs" data-reset-pw="' + esc(u.id) + '">' + t('改密', 'Reset') + '</button>' +
         (u.id !== meId ? '<button type="button" class="btn btn-danger btn-xs" data-del-user="' + esc(u.id) + '">' + t('删除', 'Delete') + '</button>' : '') +
@@ -1112,18 +1965,27 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div><h1 class="page-title">' + t('成员与权限', 'Users & Roles') + '</h1><p class="page-sub">' + t('创建主机管理员或普通成员账号、管理邀请链接与当前管理员个人资料', 'Manage accounts, invite links & your personal profile') + '</p></div>' +
       '</div>' +
 
+      '<div class="card" id="tenantBoxPolicyBanner" style="margin-bottom:16px">' +
+      '<div class="box-policy-banner">' +
+      '<div><div class="row" style="gap:8px"><strong style="font-size:15px">' + t('多用户 Box 分配策略', 'Multi-User Box Policy') + '</strong><span class="badge badge-info">' + esc(opsPolicyModeLabel(policy.mode)) + '</span></div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:3px">' + t('支持共享默认 Box、按用户独立专属 Box（本机 / 远程 / Instabox）与进阶池模式', 'Configure shared, per-user dedicated Box (local / remote / Instabox) or advanced pool mode') + '</div></div>' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="usersConfigPolicyBtn">' + t('配置 Box 策略', 'Configure Box Policy') + '</button>' +
+      '</div></div>' +
+
       '<div class="card" style="margin-bottom:16px">' +
       '<div style="font-weight:600;margin-bottom:10px">' + t('创建新成员', 'Create User') + '</div>' +
       '<form id="newUserForm" class="row">' +
-      '<input class="input" id="newUserUsername" style="width:150px" placeholder="' + t('用户名', 'Username') + '" required />' +
-      '<input class="input" id="newUserDisplay" style="width:160px" placeholder="' + t('显示名称', 'Display name') + '" />' +
-      '<input class="input" id="newUserPassword" type="password" style="width:180px" placeholder="' + t('初始密码', 'Password') + '" required />' +
-      '<select class="select" id="newUserRole" style="width:120px"><option value="member">member</option><option value="admin">admin</option></select>' +
+      '<input class="input" id="newUserUsername" style="width:140px" placeholder="' + t('用户名', 'Username') + '" required />' +
+      '<input class="input" id="newUserDisplay" style="width:140px" placeholder="' + t('显示名称', 'Display name') + '" />' +
+      '<input class="input" id="newUserPassword" type="password" style="width:160px" placeholder="' + t('初始密码', 'Password') + '" required />' +
+      '<select class="select" id="newUserRole" style="width:110px"><option value="member">member</option><option value="admin">admin</option></select>' +
+      '<select class="select" id="newUserBoxId" style="width:170px">' + opsBuildBoxSelectOptions(regBoxes, 'default', { includeDefault: true, defaultLabel: t('默认 Box', 'Default Box') }) + '</select>' +
+      '<select class="select" id="newUserBoxPreset" style="width:110px"><option value="standard">2核 4G</option><option value="high">4核 8G</option></select>' +
       '<button type="submit" class="btn btn-sm">' + t('创建', 'Create') + '</button>' +
       '</form>' +
       '</div>' +
 
-      '<div class="card-flush table-wrap" style="margin-bottom:18px"><table><thead><tr><th>' + t('用户名', 'Username') + '</th><th>' + t('显示名称', 'Display Name') + '</th><th>' + t('角色', 'Role') + '</th><th>' + t('创建时间', 'Created') + '</th><th></th></tr></thead><tbody>' + (rows || '') + '</tbody></table></div>' +
+      '<div class="card-flush table-wrap" style="margin-bottom:18px"><table><thead><tr><th>' + t('用户名', 'Username') + '</th><th>' + t('显示名称', 'Display Name') + '</th><th>' + t('角色', 'Role') + '</th><th>' + t('专属 Box / 配额', 'Box / Quota') + '</th><th>' + t('创建时间', 'Created') + '</th><th></th></tr></thead><tbody>' + (rows || '') + '</tbody></table></div>' +
 
       '<div class="card" style="margin-bottom:18px" id="invitesCard">' +
       '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + t('邀请链接管理', 'Invite Links') + '</div>' +
@@ -1156,9 +2018,26 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   }
 
   function bindUsersEvents() {
+    var polBtn = document.getElementById('usersConfigPolicyBtn');
+    if (polBtn) polBtn.onclick = function () {
+      opsOpenTenantBoxPolicyModal(state.tenantBoxPolicy, async function () { await loadUsers(); renderPartial(); });
+    };
+
+    var cfgBoxBtns = document.querySelectorAll('[data-config-user-box]');
+    for (var cb = 0; cb < cfgBoxBtns.length; cb++) {
+      cfgBoxBtns[cb].onclick = function () {
+        var uid = this.getAttribute('data-config-user-box');
+        var u = (state.users || []).find(function (x) { return x.id === uid; });
+        var boxes = (state.boxRegistry && state.boxRegistry.boxes) || [];
+        if (u) opsOpenUserBoxModal(u, boxes, async function () { await loadUsers(); renderPartial(); });
+      };
+    }
+
     var form = document.getElementById('newUserForm');
     if (form) form.onsubmit = async function (e) {
       e.preventDefault();
+      var chosenBoxId = document.getElementById('newUserBoxId') ? document.getElementById('newUserBoxId').value : 'default';
+      var chosenPreset = document.getElementById('newUserBoxPreset') ? document.getElementById('newUserBoxPreset').value : 'standard';
       try {
         await api('/users', {
           method: 'POST',
@@ -1166,7 +2045,12 @@ export const ADMIN_UI_PAGES_OPS_JS = `
             username: document.getElementById('newUserUsername').value.trim(),
             displayName: document.getElementById('newUserDisplay').value.trim() || undefined,
             password: document.getElementById('newUserPassword').value,
-            role: document.getElementById('newUserRole').value
+            role: document.getElementById('newUserRole').value,
+            box: {
+              executionBoxId: chosenBoxId,
+              preset: chosenPreset,
+              enabled: chosenBoxId !== 'none'
+            }
           })
         });
         toast(t('成员创建成功', 'User created'), 'success');

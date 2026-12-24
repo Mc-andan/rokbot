@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isBlockedIpv4, isBlockedIpv6, isForbiddenHostname } from './link-preview.js';
 import { hashPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import os from 'node:os';
@@ -21,6 +24,11 @@ import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
+import {
+  getModelsDevCatalogMeta,
+  resolveModelReference,
+  syncModelsDevCatalog,
+} from '../kernel/model-pricing.js';
 import type { MagpiePluginHost } from '../kernel/magpie-plugin-host.js';
 import { COMMON_PROVIDER_CATALOG } from '../kernel/provider-catalog.js';
 import { ProviderPluginManager } from '../kernel/provider-plugins.js';
@@ -50,7 +58,17 @@ import { RateLimiter } from '../util/rate-limit.js';
 const adminRateLimiter = new RateLimiter();
 import { newToken, uuid } from '../util/ids.js';
 import type { HotReloadResult, HotReloadScope } from './app.js';
-import { clearExternalServiceConfigCache } from './external-services.js';
+import {
+  clearExternalServiceConfigCache,
+  generateMediaImageDirect,
+  generateMediaVideoDirect,
+  readVoiceConfig,
+  readWebServicesConfig,
+  runWebSearchDirect,
+  synthesizeSpeechDirect,
+  transcribeAudioDirect,
+} from './external-services.js';
+import { resolveActiveProviderCredentials } from '../kernel/router.js';
 import type { AttachmentService } from './attachments.js';
 import {
   buildLegacyMigrationPreview,
@@ -329,7 +347,7 @@ function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<
   return readProactiveBotRow(db, agentId);
 }
 
-const MEDIA_SECTION_KEYS = ['realtimeVoice', 'stt', 'tts', 'imageGen', 'webSearch'] as const;
+const MEDIA_SECTION_KEYS = ['realtimeVoice', 'stt', 'tts', 'imageGen', 'videoGen', 'webSearch'] as const;
 type MediaSectionKey = (typeof MEDIA_SECTION_KEYS)[number];
 
 const DEFAULT_MEDIA_CONFIG: Record<MediaSectionKey, Record<string, unknown>> = {
@@ -371,6 +389,18 @@ const DEFAULT_MEDIA_CONFIG: Record<MediaSectionKey, Record<string, unknown>> = {
     model: 'gpt-image-1',
     size: '1024x1024',
   },
+  videoGen: {
+    enabled: false,
+    provider: 'openrouter',
+    baseUrl: '',
+    endpoint: '',
+    apiKey: '',
+    model: 'bytedance/seedance-2.6-flash',
+    resolution: '720p',
+    aspectRatio: '16:9',
+    duration: 5,
+    generateAudio: true,
+  },
   webSearch: {
     enabled: true,
     provider: 'duckduckgo',
@@ -390,6 +420,7 @@ function detectMediaProviderKind(
   const oid = (oauthProviderId || '').toLowerCase();
   const pid = (providerId || '').toLowerCase();
   if (oid === 'openai-codex' || base.includes('chatgpt.com/backend-api/codex')) return 'openai-codex';
+  if (base.includes('openrouter.ai') || pid.includes('openrouter')) return 'openrouter';
   if (base.includes('fish.audio') || pid.includes('fish-audio') || pid.includes('fishaudio')) return 'fish';
   if (base.includes('elevenlabs.io') || pid.includes('elevenlabs')) return 'elevenlabs';
   if (base.includes('deepgram.com') || pid.includes('deepgram')) return 'deepgram';
@@ -414,11 +445,17 @@ function deriveMediaEndpointForProvider(
 ): { baseUrl: string; endpoint: string; url?: string } {
   const origin = getOriginOrCleanBase(cleanBase);
   if (kind === 'tts') {
+    if (/\/(tts|audio\/speech|text-to-speech)$/i.test(cleanBase)) {
+      return { baseUrl: cleanBase, endpoint: cleanBase };
+    }
     if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: `${origin}/v1/tts` };
     if (providerKind === 'elevenlabs') return { baseUrl: cleanBase, endpoint: `${cleanBase}/text-to-speech` };
     return { baseUrl: cleanBase, endpoint: `${cleanBase}/audio/speech` };
   }
   if (kind === 'stt') {
+    if (/\/(transcriptions|asr|listen|transcribe)$/i.test(cleanBase)) {
+      return { baseUrl: cleanBase, endpoint: cleanBase };
+    }
     if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: `${origin}/v1/asr` };
     if (providerKind === 'openai-codex') {
       return { baseUrl: cleanBase, endpoint: 'https://chatgpt.com/backend-api/transcribe' };
@@ -427,9 +464,19 @@ function deriveMediaEndpointForProvider(
     return { baseUrl: cleanBase, endpoint: `${cleanBase}/audio/transcriptions` };
   }
   if (kind === 'imageGen') {
+    if (/\/(images\/generations|responses|chat\/completions)$/i.test(cleanBase)) {
+      return { baseUrl: cleanBase, endpoint: cleanBase };
+    }
+    if (providerKind === 'openrouter') return { baseUrl: cleanBase, endpoint: `${cleanBase}/chat/completions` };
     if (providerKind === 'openai-codex') return { baseUrl: cleanBase, endpoint: `${cleanBase}/responses` };
     if (providerKind === 'fal') return { baseUrl: cleanBase, endpoint: cleanBase };
     return { baseUrl: cleanBase, endpoint: `${cleanBase}/images/generations` };
+  }
+  if (kind === 'videoGen') {
+    if (/\/videos$/i.test(cleanBase)) {
+      return { baseUrl: cleanBase, endpoint: cleanBase };
+    }
+    return { baseUrl: cleanBase, endpoint: `${cleanBase}/videos` };
   }
   if (kind === 'realtimeVoice') {
     const wsBase = cleanBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
@@ -487,8 +534,9 @@ function resolveMediaSectionFromModelProvider(
     delete merged.apiKey;
   } else {
     merged.oauthAccountId = '';
-    if (prov.apiKey && !incomingSec.apiKey) {
-      merged.apiKey = prov.apiKey;
+    const activeKey = resolveActiveProviderCredentials(prov).apiKey;
+    if (activeKey && !incomingSec.apiKey) {
+      merged.apiKey = activeKey;
     }
   }
   if (kind === 'tts' && providerKind === 'fish' && typeof merged.voice === 'string' && merged.voice.trim()) {
@@ -563,6 +611,14 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
         } else if (ttsCfg.provider === 'fish' && typeof ttsCfg.voice === 'string' && ttsCfg.voice.trim()) {
           ttsObj.referenceId = ttsCfg.voice.trim();
         }
+        if (
+          ttsCfg.provider === 'fish' &&
+          typeof ttsObj.referenceId === 'string' &&
+          ttsObj.referenceId.trim() &&
+          (ttsObj.voice === 'alloy' || ttsObj.voice === ttsObj.referenceId)
+        ) {
+          ttsObj.voice = '';
+        }
         if (typeof ttsCfg.speed === 'number') ttsObj.speed = ttsCfg.speed;
         const ttsEp =
           (typeof ttsCfg.endpoint === 'string' && ttsCfg.endpoint.trim()) ||
@@ -609,6 +665,8 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
       (typeof imgCfg.baseUrl === 'string' && imgCfg.baseUrl.trim()) ||
       (typeof imgCfg.endpoint === 'string' && imgCfg.endpoint.trim().replace(/\/(images\/generations|responses)\/?$/i, '')) ||
       '';
+    const isOpenRouterImg =
+      imgCfg.provider === 'openrouter' || imgBase.toLowerCase().includes('openrouter.ai');
     const isCodexImg =
       imgCfg.provider === 'openai-codex' || imgBase.toLowerCase().includes('chatgpt.com/backend-api/codex');
     const oauthAcctId = typeof imgCfg.oauthAccountId === 'string' ? imgCfg.oauthAccountId.trim() : '';
@@ -616,7 +674,7 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
     if (imgBase || oauthAcctId) {
       const mediaProvId =
         (typeof imgCfg.providerId === 'string' && imgCfg.providerId.trim()) ||
-        (isCodexImg ? 'prov-oauth-openai-codex' : 'admin-image-default');
+        (isCodexImg ? 'prov-oauth-openai-codex' : isOpenRouterImg ? 'prov-openrouter-free' : 'admin-image-default');
       const mediaModelId = `admin-img:${mediaProvId}:${imgCfg.model.trim()}`;
       syncJsonFile('media.json', (obj) => {
         obj.version = 1;
@@ -624,8 +682,8 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
         const provEntry: Record<string, unknown> = {
           id: mediaProvId,
           name: typeof imgCfg.providerName === 'string' ? imgCfg.providerName : String(imgCfg.provider || 'OpenAI'),
-          adapter: isCodexImg ? 'chatgpt-codex-images' : 'openai-images',
-          baseUrl: (imgBase || 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, ''),
+          adapter: isOpenRouterImg ? 'openrouter-images' : isCodexImg ? 'chatgpt-codex-images' : 'openai-images',
+          baseUrl: (imgBase.replace(/\/chat\/completions\/?$/i, '') || 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, ''),
           enabled: imgCfg.enabled !== false,
           ...(oauthAcctId ? { oauthAccountId: oauthAcctId } : {}),
           ...(apiKey && !oauthAcctId ? { apiKey } : {}),
@@ -645,6 +703,113 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
 
         const prevDefaults = obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
         obj.defaults = { ...prevDefaults, image: mediaModelId };
+      });
+    }
+  }
+
+  const vidCfg =
+    next.videoGen && typeof next.videoGen === 'object' ? (next.videoGen as Record<string, unknown>) : null;
+  if (vidCfg && typeof vidCfg.model === 'string' && vidCfg.model.trim()) {
+    const vidBase =
+      (typeof vidCfg.baseUrl === 'string' && vidCfg.baseUrl.trim()) ||
+      (typeof vidCfg.endpoint === 'string' && vidCfg.endpoint.trim().replace(/\/videos\/?$/i, '')) ||
+      '';
+    const isOpenRouterVid =
+      vidCfg.provider === 'openrouter' || vidBase.toLowerCase().includes('openrouter.ai');
+    const apiKey = typeof vidCfg.apiKey === 'string' ? vidCfg.apiKey.trim() : '';
+    if (vidBase) {
+      const vidProvId =
+        (typeof vidCfg.providerId === 'string' && vidCfg.providerId.trim()) ||
+        (isOpenRouterVid ? 'prov-openrouter-free' : 'admin-video-default');
+      const vidProvKey = `${vidProvId}:video`;
+      const mediaModelId = `admin-vid:${vidProvId}:${vidCfg.model.trim()}`;
+      syncJsonFile('media.json', (obj) => {
+        obj.version = 1;
+        const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
+        const provEntry: Record<string, unknown> = {
+          id: vidProvKey,
+          name: typeof vidCfg.providerName === 'string' ? vidCfg.providerName : String(vidCfg.provider || 'OpenRouter'),
+          adapter: isOpenRouterVid ? 'openrouter-videos' : 'openai-videos',
+          baseUrl: vidBase.replace(/\/videos\/?$/i, '').replace(/\/+$/, ''),
+          enabled: vidCfg.enabled !== false,
+          ...(apiKey ? { apiKey } : {}),
+        };
+        obj.providers = [...prevProvs.filter((p) => p?.id !== vidProvKey), provEntry];
+
+        const prevModels = Array.isArray(obj.models) ? (obj.models as Array<Record<string, unknown>>) : [];
+        const modelEntry: Record<string, unknown> = {
+          id: mediaModelId,
+          providerId: vidProvKey,
+          model: vidCfg.model!.toString().trim(),
+          kind: 'video',
+          enabled: vidCfg.enabled !== false,
+          name: vidCfg.model!.toString().trim(),
+        };
+        obj.models = [...prevModels.filter((m) => m?.id !== mediaModelId), modelEntry];
+
+        const prevDefaults = obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
+        obj.defaults = { ...prevDefaults, video: mediaModelId };
+      });
+    }
+  }
+
+  const wsCfg =
+    next.webSearch && typeof next.webSearch === 'object' ? (next.webSearch as Record<string, unknown>) : null;
+  const wsProvider = wsCfg && typeof wsCfg.provider === 'string' ? wsCfg.provider.trim().toLowerCase() : '';
+  if (wsCfg && (wsProvider === 'deepseek-tools' || wsProvider === 'responses-search')) {
+    const rawWsBase =
+      (typeof wsCfg.baseUrl === 'string' && wsCfg.baseUrl.trim()) ||
+      (typeof wsCfg.endpoint === 'string' && wsCfg.endpoint.trim()) ||
+      (wsProvider === 'deepseek-tools' ? 'https://api.deepseek.com' : '');
+    const wsBase = rawWsBase
+      .replace(/\/(v1\/tools\/search|tools\/search|responses|search)\/?$/i, '')
+      .replace(/\/+$/, '');
+    if (wsBase) {
+      const wsKey = typeof wsCfg.apiKey === 'string' ? wsCfg.apiKey.trim() : '';
+      const wsModel = typeof wsCfg.model === 'string' ? wsCfg.model.trim() : '';
+      syncJsonFile('web-services.json', (obj) => {
+        obj.version = 1;
+        const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
+        const isDefaultDeepSeek =
+          wsProvider === 'deepseek-tools' && wsBase.toLowerCase().includes('api.deepseek.com');
+        const matchIdx = prevProvs.findIndex(
+          (p) =>
+            p &&
+            ((isDefaultDeepSeek && (p.id === 'service-ef90c5d5' || String(p.baseUrl || '').toLowerCase().includes('api.deepseek.com'))) ||
+              (p.adapter === wsProvider &&
+                String(p.baseUrl || '').replace(/\/+$/, '').toLowerCase() === wsBase.toLowerCase() &&
+                String(p.model || '') === wsModel)),
+        );
+        const existingProv = matchIdx >= 0 ? prevProvs[matchIdx]! : null;
+        const targetId =
+          (existingProv && typeof existingProv.id === 'string' && existingProv.id.trim()) ||
+          (isDefaultDeepSeek ? 'service-ef90c5d5' : `admin-web-${wsProvider}`);
+        const entry: Record<string, unknown> = {
+          ...(existingProv ?? {}),
+          id: targetId,
+          name:
+            (existingProv && typeof existingProv.name === 'string' && existingProv.name.trim()) ||
+            (wsProvider === 'deepseek-tools' ? 'DeepSeek' : wsModel ? `Responses Search (${wsModel})` : 'Responses Search'),
+          adapter: wsProvider,
+          baseUrl: wsBase,
+          enabled: wsCfg.enabled !== false,
+          model: wsModel,
+          ...(wsKey ? { apiKey: wsKey } : {}),
+        };
+        if (matchIdx >= 0) {
+          prevProvs[matchIdx] = entry;
+          obj.providers = prevProvs;
+        } else {
+          obj.providers = [...prevProvs, entry];
+        }
+        const prevDefaults =
+          obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
+        obj.defaults = {
+          ...prevDefaults,
+          search: targetId,
+          ...(wsProvider === 'deepseek-tools' ? { fetch: targetId } : {}),
+        };
+        if (!Array.isArray(obj.models)) obj.models = [];
       });
     }
   }
@@ -803,10 +968,23 @@ async function testMediaSection(
     try {
       const isFishProbe = provider === 'fish' || /fish\.audio/i.test(rawUrl);
       const isElevenProbe = provider === 'elevenlabs' || /elevenlabs\.io/i.test(rawUrl);
+      const isDeepSeekProbe = provider === 'deepseek-tools' || /api\.deepseek\.com/i.test(rawUrl);
+      const isOpenRouterProbe = provider === 'openrouter' || /openrouter\.ai/i.test(rawUrl);
+      const isSttTranscriptionsRelay = kind === 'stt' && /\/transcriptions$/i.test(parsed.pathname);
       const headers: Record<string, string> = {};
       let probeUrl = parsed.toString();
       let probeMethod: 'HEAD' | 'GET' = 'HEAD';
-      if (isFishProbe) {
+      if (isOpenRouterProbe) {
+        probeUrl = kind === 'videoGen'
+          ? `${parsed.origin}/api/v1/videos/models`
+          : kind === 'tts'
+            ? `${parsed.origin}/api/v1/audio/speech/models`
+            : kind === 'stt'
+              ? `${parsed.origin}/api/v1/audio/transcriptions/models`
+              : `${parsed.origin}/api/v1/models`;
+        probeMethod = 'GET';
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      } else if (isFishProbe) {
         probeUrl = `${parsed.origin}/model?page_size=1`;
         probeMethod = 'GET';
         if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -814,6 +992,10 @@ async function testMediaSection(
         probeUrl = `${parsed.origin}/v1/voices`;
         probeMethod = 'GET';
         if (apiKey) headers['xi-api-key'] = apiKey;
+      } else if (isDeepSeekProbe) {
+        probeUrl = `${parsed.origin}/models`;
+        probeMethod = 'GET';
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       } else if (apiKey) {
         headers.Authorization = `Bearer ${apiKey}`;
       }
@@ -821,9 +1003,22 @@ async function testMediaSection(
       if (probeMethod === 'HEAD' && resp.status === 405) {
         resp = await fetchFn(probeUrl, { method: 'GET', headers, signal: ac.signal });
       }
-      const reachable = (isFishProbe || isElevenProbe)
+      let postRelayProbe = false;
+      if (isSttTranscriptionsRelay && (resp.status === 404 || resp.status === 405)) {
+        const postHeaders: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+        resp = await fetchFn(parsed.toString(), {
+          method: 'POST',
+          headers: postHeaders,
+          body: new FormData() as unknown as RequestInit['body'],
+          signal: ac.signal,
+        });
+        postRelayProbe = true;
+      }
+      const reachable = (isFishProbe || isElevenProbe || isDeepSeekProbe || isOpenRouterProbe)
         ? (resp.status >= 200 && resp.status < 300)
-        : (resp.status > 0 && resp.status < 500);
+        : postRelayProbe
+          ? ((resp.status >= 200 && resp.status < 300) || resp.status === 400 || resp.status === 415 || resp.status === 422)
+          : (resp.status > 0 && resp.status < 500 && resp.status !== 401 && resp.status !== 403);
       return {
         ok: reachable,
         kind,
@@ -1234,9 +1429,37 @@ export async function handleAdminApi(
   }
 
   if (sub === '/devices' && method === 'GET') {
+    const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const onlineIds = deps.bus.getOnlineDeviceIds();
     const userById = new Map(deps.db.listUsers().map((u) => [u.id, u]));
+    const dupGroups = new Map<string, number>();
+    let onlineCount = 0;
+    let recentCount = 0;
+    let idleCount = 0;
+    let revokedCount = 0;
+
     const devices = deps.db.listDevices().map((d) => {
       const owner = userById.get(d.userId);
+      const isRevoked = Boolean(d.revokedAtMs);
+      const isOnline = !isRevoked && onlineIds.has(d.id);
+      const sessionState: 'online' | 'recent' | 'idle' | 'revoked' = isRevoked
+        ? 'revoked'
+        : isOnline
+          ? 'online'
+          : now - d.lastSeenAtMs < RECENT_WINDOW_MS
+            ? 'recent'
+            : 'idle';
+      if (sessionState === 'online') onlineCount += 1;
+      else if (sessionState === 'recent') recentCount += 1;
+      else if (sessionState === 'idle') idleCount += 1;
+      else revokedCount += 1;
+
+      if (!isRevoked) {
+        const gKey = `${d.userId}|${d.platform}|${d.clientKind}|${d.deviceName.trim().toLowerCase()}`;
+        dupGroups.set(gKey, (dupGroups.get(gKey) ?? 0) + 1);
+      }
+
       return {
         id: d.id,
         userId: d.userId,
@@ -1247,11 +1470,144 @@ export async function handleAdminApi(
         deviceName: d.deviceName,
         platform: d.platform,
         clientKind: d.clientKind,
+        clientDeviceId: d.clientDeviceId,
+        createdAtMs: d.createdAtMs,
         revokedAtMs: d.revokedAtMs,
         lastSeenAtMs: d.lastSeenAtMs,
+        online: isOnline,
+        sessionState,
       };
     });
-    sendJson(res, 200, { ok: true, devices });
+
+    devices.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      const aRev = Boolean(a.revokedAtMs);
+      const bRev = Boolean(b.revokedAtMs);
+      if (aRev !== bRev) return aRev ? 1 : -1;
+      return b.lastSeenAtMs - a.lastSeenAtMs;
+    });
+
+    let duplicateCount = 0;
+    for (const c of dupGroups.values()) {
+      if (c > 1) duplicateCount += c - 1;
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      devices,
+      summary: {
+        online: onlineCount,
+        recent: recentCount,
+        idle: idleCount,
+        revoked: revokedCount,
+        active: onlineCount + recentCount + idleCount,
+        duplicates: duplicateCount,
+        total: devices.length,
+      },
+    });
+    return true;
+  }
+
+  if (sub === '/devices/deduplicate' && method === 'POST') {
+    const onlineIds = deps.bus.getOnlineDeviceIds();
+    const groups = new Map<string, ReturnType<typeof deps.db.listDevices>>();
+    for (const d of deps.db.listDevices()) {
+      if (d.revokedAtMs) continue;
+      const gKey = `${d.userId}|${d.platform}|${d.clientKind}|${d.deviceName.trim().toLowerCase()}`;
+      const list = groups.get(gKey) ?? [];
+      list.push(d);
+      groups.set(gKey, list);
+    }
+    let removed = 0;
+    for (const list of groups.values()) {
+      if (list.length <= 1) continue;
+      list.sort((a, b) => {
+        const ao = onlineIds.has(a.id) ? 1 : 0;
+        const bo = onlineIds.has(b.id) ? 1 : 0;
+        if (ao !== bo) return bo - ao;
+        if (b.lastSeenAtMs !== a.lastSeenAtMs) return b.lastSeenAtMs - a.lastSeenAtMs;
+        return b.createdAtMs - a.createdAtMs;
+      });
+      // Keep the primary (most recent / online) plus any other currently online devices.
+      for (let i = 1; i < list.length; i++) {
+        const d = list[i]!;
+        if (onlineIds.has(d.id)) continue;
+        deps.db.revokeDevice(d.id);
+        deps.boxManager.revokeTicketsForDevice(d.id);
+        deps.db.deleteDevice(d.id);
+        removed += 1;
+      }
+    }
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_devices_deduplicated',
+      actorUserId: auth.user.id,
+      targetId: 'devices',
+      outcome: 'allowed',
+      detail: { removed },
+    });
+    sendJson(res, 200, { ok: true, removed, remaining: deps.db.listDevices().length });
+    return true;
+  }
+
+  if (sub === '/devices/cleanup' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const mode =
+      body.mode === 'revoked' || body.mode === 'offline' || body.mode === 'stale' ? body.mode : 'stale';
+    const olderThanHoursRaw = Number(body.olderThanHours ?? 24);
+    const olderThanHours = Number.isFinite(olderThanHoursRaw) && olderThanHoursRaw > 0 ? olderThanHoursRaw : 24;
+    const includeRecent = body.includeRecent === true;
+    const cutoffMs = Date.now() - (mode === 'offline' ? (includeRecent ? 0 : 5 * 60 * 1000) : olderThanHours * 3600_000);
+    const onlineIds = deps.bus.getOnlineDeviceIds();
+    let removed = 0;
+
+    if (mode === 'revoked') {
+      removed = deps.db.deleteRevokedDevices();
+    } else {
+      for (const d of deps.db.listDevices()) {
+        if (d.revokedAtMs) {
+          deps.boxManager.revokeTicketsForDevice(d.id);
+          if (deps.db.deleteDevice(d.id)) removed += 1;
+          continue;
+        }
+        if (onlineIds.has(d.id)) continue;
+        if (d.lastSeenAtMs < cutoffMs) {
+          deps.db.revokeDevice(d.id);
+          deps.boxManager.revokeTicketsForDevice(d.id);
+          if (deps.db.deleteDevice(d.id)) removed += 1;
+        }
+      }
+    }
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_devices_cleaned',
+      actorUserId: auth.user.id,
+      targetId: mode,
+      outcome: 'allowed',
+      detail: { mode, olderThanHours, removed },
+    });
+    sendJson(res, 200, { ok: true, mode, removed, remaining: deps.db.listDevices().length });
+    return true;
+  }
+
+  if (sub === '/devices/revoke-batch' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids) ? body.ids.map((x) => String(x).trim()).filter(Boolean) : [];
+    const remove = body.remove === true;
+    let revoked = 0;
+    for (const id of ids) {
+      if (!deps.db.getDeviceById(id)) continue;
+      deps.db.revokeDevice(id);
+      deps.boxManager.revokeTicketsForDevice(id);
+      if (remove) deps.db.deleteDevice(id);
+      revoked += 1;
+    }
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_devices_revoked_batch',
+      actorUserId: auth.user.id,
+      targetId: 'devices',
+      outcome: 'allowed',
+      detail: { revoked, remove },
+    });
+    sendJson(res, 200, { ok: true, revoked, remaining: deps.db.listDevices().length });
     return true;
   }
 
@@ -1270,10 +1626,33 @@ export async function handleAdminApi(
     return true;
   }
 
+  const devItemMatch = /^\/devices\/([^/]+)$/.exec(sub);
+  if (devItemMatch && method === 'DELETE') {
+    const devId = decodeURIComponent(devItemMatch[1]!);
+    deps.boxManager.revokeTicketsForDevice(devId);
+    const deleted = deps.db.deleteDevice(devId);
+    if (!deleted) throw notFound(`device not found: ${devId}`);
+    deps.db.recordSecurityAudit({
+      eventType: 'admin_device_deleted',
+      actorUserId: auth.user.id,
+      targetId: devId,
+      outcome: 'allowed',
+    });
+    sendJson(res, 200, { ok: true, id: devId });
+    return true;
+  }
+
   if (sub === '/overview' && method === 'GET') {
     const tz = url.searchParams.get('timeZone') || 'UTC';
     const agents = deps.db.listAgentRecordsForUser(auth.user.id, 'admin').map((r) => deps.db.toAgentSummary(r, true));
-    const usage = buildUsageOverview(deps.db, auth.user.id, 'admin', tz, '7d');
+    const usage = buildUsageOverview(
+      deps.db,
+      auth.user.id,
+      'admin',
+      tz,
+      '7d',
+      (model, providerId, profileId) => deps.router.getPricingForModel(model, { providerId, profileId }),
+    );
     const todayPeriod = usage.periods.find((p) => p.id === 'today');
     const d7Period = usage.periods.find((p) => p.id === '7d');
     const d30Period = usage.periods.find((p) => p.id === '30d');
@@ -1332,6 +1711,12 @@ export async function handleAdminApi(
     });
     const webClientAvailable = Boolean(deps.webDistDir && fs.existsSync(path.join(deps.webDistDir, 'index.html')));
     const publicUrl = deps.origin ?? `${url.protocol}//${url.host}`;
+    const ovOnlineIds = deps.bus.getOnlineDeviceIds();
+    const ovActiveDevices = deps.db.listDevices().filter((d) => !d.revokedAtMs);
+    const ovOnlineCount = ovActiveDevices.filter((d) => ovOnlineIds.has(d.id)).length;
+    const ovRecentCount = ovActiveDevices.filter(
+      (d) => ovOnlineIds.has(d.id) || nowMs - d.lastSeenAtMs < 24 * 60 * 60 * 1000,
+    ).length;
     sendJson(res, 200, {
       ok: true,
       initialized: deps.auth.isInitialized(),
@@ -1357,6 +1742,8 @@ export async function handleAdminApi(
         cuaEnabled: deps.cuaRelay.isCuaPluginEnabled(),
       },
       devicesCount: deps.db.countActiveDevices(),
+      onlineDevicesCount: ovOnlineCount,
+      recentDevicesCount: ovRecentCount,
       usersCount: deps.db.countUsers(),
       moduleSummaries: {
         boxMode: boxCfg.mode,
@@ -1439,6 +1826,7 @@ export async function handleAdminApi(
       filters,
       offset,
       limit,
+      resolvePrice: (model, providerId, profileId) => deps.router.getPricingForModel(model, { providerId, profileId }),
     });
     sendJson(res, 200, {
       ...report,
@@ -1887,6 +2275,100 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/model/pricing/status' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      meta: getModelsDevCatalogMeta(deps.db.dataDir),
+    });
+    return true;
+  }
+
+  if (sub === '/model/pricing/sync' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const result = await syncModelsDevCatalog(deps.db.dataDir, {
+      fetchImpl: fetchFn as typeof fetch,
+      force: body.force !== false,
+    });
+    if (result.ok) {
+      deps.router.refreshExportedUsagePrices();
+    }
+    const resp = deps.router.getPublicResponse(true);
+    sendJson(res, 200, {
+      ok: result.ok,
+      ...(result.error ? { error: result.error } : {}),
+      meta: result.meta,
+      config: resp.config,
+      pricingCatalogMeta: resp.pricingCatalogMeta,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+    });
+    return true;
+  }
+
+  if (sub === '/model/pricing/lookup' && method === 'GET') {
+    const modelId = (url.searchParams.get('model') ?? '').trim();
+    const providerId = (url.searchParams.get('providerId') ?? '').trim() || undefined;
+    if (!modelId) throw badRequest('model is required');
+    const { config } = deps.router.getPublicResponse(true);
+    const provider = providerId ? config.providers.find((p) => p.id === providerId) : undefined;
+    const syncedCatalogs = deps.router.getSyncedCatalogV2();
+    const ref = resolveModelReference(modelId, {
+      dataDir: deps.db.dataDir,
+      providerId,
+      provider,
+      syncedCatalogs,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      model: modelId,
+      pricing: ref.pricing ?? null,
+      contextWindowTokens: ref.contextWindowTokens ?? null,
+      maxOutputTokens: ref.maxOutputTokens ?? null,
+      source: ref.source ?? null,
+    });
+    return true;
+  }
+
+  const patchProfileMatch = /^\/model\/profiles\/([^/]+)$/.exec(sub);
+  if (patchProfileMatch && method === 'PATCH') {
+    const profileId = decodeURIComponent(patchProfileMatch[1]!);
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const patch: Parameters<typeof deps.router.updateProfileQuick>[1] = {};
+    if (typeof body.name === 'string') patch.name = body.name;
+    if (body.contextWindowTokens === null || typeof body.contextWindowTokens === 'number') {
+      patch.contextWindowTokens = body.contextWindowTokens;
+    }
+    if (body.summaryThresholdTokens === null || typeof body.summaryThresholdTokens === 'number') {
+      patch.summaryThresholdTokens = body.summaryThresholdTokens;
+    }
+    if (body.contextMode === 'auto' || body.contextMode === 'manual') {
+      patch.contextMode = body.contextMode;
+    }
+    if (body.resetPricing === true || body.pricing === null) {
+      patch.resetPricing = true;
+    } else if (body.pricing && typeof body.pricing === 'object' && !Array.isArray(body.pricing)) {
+      const po = body.pricing as Record<string, unknown>;
+      patch.pricing = {
+        input: Number(po.input),
+        output: Number(po.output),
+        ...(typeof po.cacheRead === 'number' ? { cacheRead: po.cacheRead } : {}),
+        ...(typeof po.cacheWrite === 'number' ? { cacheWrite: po.cacheWrite } : {}),
+        currency: po.currency === 'CNY' ? 'CNY' : 'USD',
+        source: 'custom',
+      };
+    }
+    const { profile, response } = deps.router.updateProfileQuick(profileId, patch);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...response,
+      profile,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
   if (sub === '/model/catalog' && method === 'POST') {
     await readJson(req, 32 * 1024);
     sendJson(res, 200, deps.router.listCatalog());
@@ -1917,15 +2399,373 @@ export async function handleAdminApi(
     return true;
   }
 
+  if (sub === '/model/providers/detect-protocol' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const rawBaseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    if (!rawBaseUrl) throw badRequest('baseUrl is required');
+    const cleanBase = rawBaseUrl.replace(/\/+$/, '');
+    const baseNoV1 = cleanBase.replace(/\/v1$/i, '');
+    const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    const storedProv = providerId
+      ? deps.db.getModelConfigRow().config.providers.find((p) => p.id === providerId)
+      : undefined;
+    const apiKey =
+      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '') ||
+      storedProv?.apiKey ||
+      '';
+    const extraHeaders: Record<string, string> = {};
+    if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
+      for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
+        const k = hk.trim();
+        const v = String(hv ?? '').trim();
+        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) extraHeaders[k] = v;
+      }
+    }
+
+    // 1. Discover models from /models if available
+    let discoveredModels: string[] = [];
+    try {
+      const mHeaders: Record<string, string> = { Accept: 'application/json', ...extraHeaders };
+      if (apiKey) mHeaders.Authorization = `Bearer ${apiKey}`;
+      const mr = await fetchFn(`${cleanBase}/models`, {
+        method: 'GET',
+        headers: mHeaders,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (mr.ok) {
+        const mj = (await mr.json()) as { data?: Array<{ id?: unknown }>; models?: Array<{ id?: unknown } | string> };
+        const arr = Array.isArray(mj.data) ? mj.data : Array.isArray(mj.models) ? mj.models : [];
+        discoveredModels = arr
+          .map((x) => (typeof x === 'string' ? x : String(x?.id ?? '')))
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 200);
+      }
+    } catch {
+      // non-fatal
+    }
+
+    const probeModel =
+      (typeof body.model === 'string' && body.model.trim()) ||
+      discoveredModels[0] ||
+      'gpt-4o-mini';
+
+    const probeOne = async (
+      format: 'openai' | 'openai-responses' | 'anthropic',
+      url: string,
+      headers: Record<string, string>,
+      payload: unknown,
+    ) => {
+      const t0 = Date.now();
+      try {
+        const r = await fetchFn(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...extraHeaders, ...headers },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(6000),
+        });
+        const latencyMs = Date.now() - t0;
+        const snippet = r.ok ? '' : (await r.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 140);
+        const modelErrHint = r.status === 400 && /model|not found|does not exist|unsupported/i.test(snippet);
+        return { format, ok: r.ok, status: r.status, latencyMs, modelErrHint, ...(snippet ? { error: snippet } : {}) };
+      } catch (err) {
+        return {
+          format,
+          ok: false,
+          status: 0,
+          latencyMs: Date.now() - t0,
+          modelErrHint: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    };
+
+    const results = await Promise.all([
+      probeOne(
+        'openai',
+        `${cleanBase}/chat/completions`,
+        apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        { model: probeModel, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false },
+      ),
+      probeOne(
+        'openai-responses',
+        `${cleanBase}/responses`,
+        apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        { model: probeModel, input: 'hi', max_output_tokens: 16, stream: false },
+      ),
+      probeOne(
+        'anthropic',
+        `${baseNoV1}/v1/messages`,
+        {
+          'anthropic-version': '2023-06-01',
+          ...(apiKey ? { 'x-api-key': apiKey } : {}),
+        },
+        { model: probeModel, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] },
+      ),
+    ]);
+
+    const exactHit = results.find((r) => r.ok);
+    const hintHit = !exactHit ? results.find((r) => r.modelErrHint) : undefined;
+    const detectedFormat = exactHit?.format ?? hintHit?.format ?? null;
+
+    sendJson(res, 200, {
+      ok: Boolean(detectedFormat),
+      detectedFormat,
+      probeModel,
+      results,
+      discoveredModels,
+    });
+    return true;
+  }
+
+  if (sub === '/model/providers/test-models' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const rawBaseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    if (!rawBaseUrl) throw badRequest('baseUrl is required');
+    const cleanBase = rawBaseUrl.replace(/\/+$/, '');
+    const baseNoV1 = cleanBase.replace(/\/v1$/i, '');
+    const rawFmt = String(body.apiFormat ?? 'openai').trim();
+    const apiFormat: 'openai' | 'openai-responses' | 'anthropic' =
+      rawFmt === 'openai-responses' || rawFmt === 'anthropic' ? rawFmt : 'openai';
+    const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    const storedProv = providerId
+      ? deps.db.getModelConfigRow().config.providers.find((p) => p.id === providerId)
+      : undefined;
+    const apiKey =
+      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '') ||
+      storedProv?.apiKey ||
+      '';
+    const extraHeaders: Record<string, string> = {};
+    if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
+      for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
+        const k = hk.trim();
+        const v = String(hv ?? '').trim();
+        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) extraHeaders[k] = v;
+      }
+    }
+    const rawModels = Array.isArray(body.models) ? body.models.map((m) => String(m ?? '').trim()).filter(Boolean) : [];
+    const models = Array.from(new Set(rawModels)).slice(0, 20);
+    if (models.length === 0) throw badRequest('models must contain at least 1 model id');
+
+    const testOne = async (model: string) => {
+      const t0 = Date.now();
+      let targetUrl = `${cleanBase}/chat/completions`;
+      let headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
+      let payload: unknown = { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false };
+      if (apiFormat === 'openai-responses') {
+        targetUrl = `${cleanBase}/responses`;
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+        payload = { model, input: 'hi', max_output_tokens: 16, stream: false };
+      } else if (apiFormat === 'anthropic') {
+        targetUrl = `${baseNoV1}/v1/messages`;
+        headers['anthropic-version'] = '2023-06-01';
+        if (apiKey) headers['x-api-key'] = apiKey;
+        payload = { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] };
+      } else if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+      try {
+        const r = await fetchFn(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const latencyMs = Date.now() - t0;
+        if (r.ok) return { model, ok: true, status: r.status, latencyMs };
+        const snippet = (await r.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 140);
+        return { model, ok: false, status: r.status, latencyMs, error: snippet || `HTTP ${r.status}` };
+      } catch (err) {
+        return {
+          model,
+          ok: false,
+          status: 0,
+          latencyMs: Date.now() - t0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    };
+
+    const results: Array<{ model: string; ok: boolean; status: number; latencyMs: number; error?: string }> = [];
+    for (let i = 0; i < models.length; i += 3) {
+      const batch = await Promise.all(models.slice(i, i + 3).map(testOne));
+      results.push(...batch);
+    }
+    sendJson(res, 200, { ok: true, results });
+    return true;
+  }
+
+  if (sub === '/model/providers/fetch-icon' && method === 'POST') {
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const rawBaseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawBaseUrl);
+    } catch {
+      sendJson(res, 200, { ok: false, error: 'Invalid baseUrl' });
+      return true;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      sendJson(res, 200, { ok: false, error: 'Only http/https URLs are supported' });
+      return true;
+    }
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const isUnsafeHost = async (host: string): Promise<boolean> => {
+      if (!host || isForbiddenHostname(host)) return true;
+      const ipVer = net.isIP(host);
+      if (ipVer === 4) return isBlockedIpv4(host);
+      if (ipVer === 6) return isBlockedIpv6(host);
+      if (deps.fetchImpl) return false;
+      try {
+        const addrs = await dns.promises.lookup(host, { all: true });
+        return addrs.some((a) => (a.family === 4 ? isBlockedIpv4(a.address) : isBlockedIpv6(a.address)));
+      } catch {
+        return true;
+      }
+    };
+    if (await isUnsafeHost(hostname)) {
+      sendJson(res, 200, { ok: false, error: 'Private or local hostnames are blocked' });
+      return true;
+    }
+
+    const MAX_ICON_BYTES = 48 * 1024;
+    const tryIconUrl = async (iconUrl: string): Promise<{ dataUrl: string; sourceUrl: string } | null> => {
+      try {
+        const iu = new URL(iconUrl);
+        if (iu.protocol !== 'http:' && iu.protocol !== 'https:') return null;
+        const ih = iu.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        if (ih !== hostname && (await isUnsafeHost(ih))) return null;
+        const r = await fetchFn(iu.toString(), { method: 'GET', signal: AbortSignal.timeout(5000) });
+        if (!r.ok) return null;
+        const ct = (r.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase();
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length === 0 || buf.length > MAX_ICON_BYTES) return null;
+        const isImgCt = ct.startsWith('image/') || ct === 'image/x-icon';
+        const looksPng = buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+        const looksIco = buf.length >= 4 && buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && buf[3] === 0;
+        const looksSvg = buf.subarray(0, 128).toString('utf8').toLowerCase().includes('<svg');
+        const looksJpg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        if (!isImgCt && !looksPng && !looksIco && !looksSvg && !looksJpg) return null;
+        const mime = isImgCt
+          ? ct
+          : looksSvg
+            ? 'image/svg+xml'
+            : looksPng
+              ? 'image/png'
+              : looksJpg
+                ? 'image/jpeg'
+                : 'image/x-icon';
+        return { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, sourceUrl: iu.toString() };
+      } catch {
+        return null;
+      }
+    };
+
+    const candidates = [
+      `${parsed.origin}/favicon.svg`,
+      `${parsed.origin}/apple-touch-icon.png`,
+      `${parsed.origin}/favicon.ico`,
+    ];
+    for (const c of candidates) {
+      const hit = await tryIconUrl(c);
+      if (hit) {
+        sendJson(res, 200, { ok: true, ...hit });
+        return true;
+      }
+    }
+    try {
+      const htmlResp = await fetchFn(parsed.origin, { method: 'GET', signal: AbortSignal.timeout(5000) });
+      if (htmlResp.ok) {
+        const html = (await htmlResp.text()).slice(0, 64 * 1024);
+        const m = /<link[^>]*rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i.exec(html) ||
+          /<link[^>]*href=["']([^"']+)["'][^>]*rel=["'][^"']*icon[^"']*["']/i.exec(html);
+        if (m?.[1]) {
+          const hit = await tryIconUrl(new URL(m[1], parsed.origin).toString());
+          if (hit) {
+            sendJson(res, 200, { ok: true, ...hit });
+            return true;
+          }
+        }
+      }
+    } catch {
+      // ignore fallback HTML fetch error
+    }
+    sendJson(res, 200, { ok: false, error: 'No favicon found at origin' });
+    return true;
+  }
+
+  const provCreditsMatch = /^\/model\/providers\/([^/]+)\/credits$/.exec(sub);
+  if (provCreditsMatch && method === 'POST') {
+    const providerId = decodeURIComponent(provCreditsMatch[1]!);
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const fetchFn = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
+    const { config: rawCfg } = deps.db.getModelConfigRow();
+    const provider = rawCfg.providers.find((p) => p.id === providerId);
+    if (!provider) throw notFound(`provider not found: ${providerId}`);
+
+    const keyId = typeof body.keyId === 'string' && body.keyId.trim() ? body.keyId.trim() : undefined;
+    const matchedKeyEntry = keyId
+      ? (provider.apiKeys ?? []).find((k) => k.id === keyId)
+      : undefined;
+    const apiKey =
+      matchedKeyEntry?.apiKey?.trim() ||
+      resolveActiveProviderCredentials(provider).apiKey ||
+      '';
+    if (!apiKey) {
+      sendJson(res, 200, { ok: false, error: '未配置 API Key，无法查询余额' });
+      return true;
+    }
+    const cleanBase = provider.baseUrl.replace(/\/+$/, '');
+    const creditsUrl = cleanBase.includes('openrouter.ai')
+      ? `${getOriginOrCleanBase(cleanBase)}/api/v1/credits`
+      : `${cleanBase}/credits`;
+    try {
+      const r = await fetchFn(creditsUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+          ...(cleanBase.includes('openrouter.ai') ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' } : {}),
+        },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!r.ok) {
+        const txt = (await r.text().catch(() => '')).slice(0, 160);
+        sendJson(res, 200, { ok: false, status: r.status, error: txt || `HTTP ${r.status}` });
+        return true;
+      }
+      const j = (await r.json()) as {
+        data?: { total_credits?: unknown; total_usage?: unknown };
+        total_credits?: unknown;
+        total_usage?: unknown;
+      };
+      const totalCredits = Number(j?.data?.total_credits ?? j?.total_credits ?? 0);
+      const totalUsage = Number(j?.data?.total_usage ?? j?.total_usage ?? 0);
+      const remainingCredits = Math.max(0, totalCredits - totalUsage);
+      sendJson(res, 200, {
+        ok: true,
+        totalCredits: Number.isFinite(totalCredits) ? totalCredits : 0,
+        totalUsage: Number.isFinite(totalUsage) ? totalUsage : 0,
+        remainingCredits: Number.isFinite(remainingCredits) ? remainingCredits : 0,
+      });
+    } catch (err) {
+      sendJson(res, 200, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
   const provApplyDefaultMatch = /^\/model\/providers\/([^/]+)\/apply-default$/.exec(sub);
   if (provApplyDefaultMatch && method === 'POST') {
     const providerId = decodeURIComponent(provApplyDefaultMatch[1]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-    const target = String(body.target ?? '').trim() as 'chat' | 'image' | 'stt' | 'tts' | 'realtime';
+    const target = String(body.target ?? '').trim() as 'chat' | 'image' | 'video' | 'stt' | 'tts' | 'realtime';
     const model = String(body.model ?? '').trim();
     const displayName = typeof body.displayName === 'string' && body.displayName.trim() ? body.displayName.trim() : model;
     const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : undefined;
-    if (!['chat', 'image', 'stt', 'tts', 'realtime'].includes(target)) {
+    if (!['chat', 'image', 'video', 'stt', 'tts', 'realtime'].includes(target)) {
       throw badRequest(`invalid target: ${target}`);
     }
     if (!model) throw badRequest('model is required');
@@ -1982,12 +2822,25 @@ export async function handleAdminApi(
     const next: Record<string, unknown> = { ...cur, updatedAtMs: Date.now() };
     const cleanBase = provider.baseUrl.replace(/\/+$/, '');
     const providerKind = detectMediaProviderKind(cleanBase, provider.oauthProviderId, provider.id);
-    const provKey = provider.authType === 'oauth' ? '' : (provider.apiKey ?? '');
+    const provKey = provider.authType === 'oauth' ? '' : (resolveActiveProviderCredentials(provider).apiKey ?? '');
     const oauthAcctId = provider.authType === 'oauth' ? (provider.oauthAccountId ?? '') : '';
 
     if (target === 'image') {
       const derived = deriveMediaEndpointForProvider('imageGen', providerKind, cleanBase);
       next.imageGen = mergeMediaSection(cur.imageGen as Record<string, unknown>, {
+        enabled: true,
+        provider: providerKind,
+        providerId: provider.id,
+        providerName: provider.name,
+        oauthAccountId: oauthAcctId,
+        baseUrl: derived.baseUrl,
+        endpoint: derived.endpoint,
+        model,
+        ...(provKey ? { apiKey: provKey } : { clearApiKey: !provKey }),
+      });
+    } else if (target === 'video') {
+      const derived = deriveMediaEndpointForProvider('videoGen', providerKind, cleanBase);
+      next.videoGen = mergeMediaSection(cur.videoGen as Record<string, unknown>, {
         enabled: true,
         provider: providerKind,
         providerId: provider.id,
@@ -3083,6 +3936,39 @@ export async function handleAdminApi(
 
   if (sub === '/media-config/voices' && method === 'GET') {
     const cache = deps.db.getJsonScope<Record<string, unknown>>('media_fetched_voices', {});
+    const hydrateFromVoiceJson = () => {
+      const voiceCfg = readVoiceConfig(deps.db.dataDir);
+      const cands = Array.isArray(voiceCfg?.selection?.candidates) ? voiceCfg!.selection!.candidates! : [];
+      if (cands.length === 0) return [];
+      return cands
+        .filter((c) => c && (c.referenceId || c.id))
+        .map((c) => {
+          const refId = String(c.referenceId || c.id).trim();
+          return {
+            id: refId,
+            referenceId: refId,
+            voice: String(c.voice || refId).trim(),
+            name: String(c.name || refId).trim(),
+            ...(Array.isArray(c.languages) && c.languages.length > 0 ? { languages: c.languages } : {}),
+            ...(Array.isArray(c.keywords) && c.keywords.length > 0 ? { tags: c.keywords } : {}),
+            provider: String(c.provider || voiceCfg?.tts?.provider || 'fish'),
+            isSelf: true,
+          };
+        });
+    };
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const ttsStored = (stored.tts ?? {}) as Record<string, unknown>;
+    const activeKey = String(ttsStored.providerId || ttsStored.provider || 'fish');
+    const existingActive = cache[activeKey] as { voices?: unknown[] } | undefined;
+    const existingFish = cache.fish as { voices?: unknown[] } | undefined;
+    if ((!existingActive || !Array.isArray(existingActive.voices) || existingActive.voices.length === 0) && (!existingFish || !Array.isArray(existingFish.voices) || existingFish.voices.length === 0)) {
+      const fallbackVoices = hydrateFromVoiceJson();
+      if (fallbackVoices.length > 0) {
+        const entry = { cacheKey: activeKey, provider: String(ttsStored.provider || 'fish'), voices: fallbackVoices, fetchedAtMs: Date.now() };
+        cache[activeKey] = entry;
+        if (String(ttsStored.provider || '').toLowerCase() === 'fish') cache.fish = { ...entry, cacheKey: 'fish' };
+      }
+    }
     const providerIdFilter = (url.searchParams.get('providerId') || '').trim();
     if (providerIdFilter) {
       const entry = cache[providerIdFilter] ?? null;
@@ -3118,7 +4004,9 @@ export async function handleAdminApi(
     const scope = body.scope === 'self' || body.scope === 'popular' ? body.scope : 'all';
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     const language = typeof body.language === 'string' ? body.language.trim() : '';
+    const sortBy = body.sortBy === 'score' ? 'score' : 'task_count';
     const pageSize = Math.max(1, Math.min(50, Number(body.pageSize) || 24));
+    const commit = body.commit === true;
 
     type FetchedVoice = {
       id: string;
@@ -3173,6 +4061,7 @@ export async function handleAdminApi(
         u.searchParams.set('page_number', '1');
         u.searchParams.set('page_size', String(pageSize));
         if (selfOnly) u.searchParams.set('self', 'true');
+        else u.searchParams.set('sort_by', sortBy);
         if (query) u.searchParams.set('title', query);
         if (language) u.searchParams.set('language', language);
         const resp = await fetchFn(u.toString(), {
@@ -3264,6 +4153,49 @@ export async function handleAdminApi(
         ['FunAudioLLM/CosyVoice2-0.5B:claire', 'Claire (温柔女声)'],
         ['FunAudioLLM/CosyVoice2-0.5B:diana', 'Diana (知性女声)'],
       ].map(([id, name]) => ({ id: id!, voice: id!, name: name!, languages: ['zh', 'en'], provider: 'siliconflow' }));
+    } else if (providerHint === 'openrouter' || lowBase.includes('openrouter.ai')) {
+      const targetModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : String(ttsStored.model || '');
+      const syncedModels = reqProviderId ? (deps.router.getSyncedCatalogV2()[reqProviderId]?.models ?? []) : [];
+      let rawVoiceIds: string[] = [];
+      const fromSynced = syncedModels.find((m) => m.id === targetModel && Array.isArray(m.supportedVoices) && m.supportedVoices.length > 0);
+      if (fromSynced?.supportedVoices) {
+        rawVoiceIds = fromSynced.supportedVoices;
+      } else {
+        try {
+          const r = await fetchFn('https://openrouter.ai/api/v1/audio/speech/models', {
+            method: 'GET',
+            headers: { Accept: 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (r.ok) {
+            const j = (await r.json()) as { data?: Array<Record<string, unknown>> };
+            const arr = Array.isArray(j.data) ? j.data : [];
+            const match = arr.find((m) => String(m.id || '') === targetModel) ?? arr[0];
+            const om = Array.isArray(match?.output_modalities) ? (match!.output_modalities as Array<Record<string, unknown>>) : [];
+            const speechOm = om.find((x) => x?.type === 'speech');
+            const sp = speechOm?.supported_parameters as { voice?: { values?: unknown } } | undefined;
+            if (Array.isArray(sp?.voice?.values)) {
+              rawVoiceIds = sp!.voice!.values.map(String).filter(Boolean);
+            }
+          }
+        } catch {
+          // fallback below
+        }
+      }
+      if (rawVoiceIds.length === 0) {
+        rawVoiceIds = ['default', 'alloy', 'ash', 'coral', 'echo', 'nova', 'sage', 'shimmer'];
+      }
+      const qLow = query.toLowerCase();
+      voices = rawVoiceIds
+        .filter((vid) => !qLow || vid.toLowerCase().includes(qLow))
+        .slice(0, pageSize)
+        .map((vid) => ({
+          id: vid,
+          voice: vid,
+          name: vid.charAt(0).toUpperCase() + vid.slice(1).replace(/_/g, ' '),
+          languages: language ? [language] : ['en', 'zh'],
+          provider: 'openrouter',
+        }));
     } else {
       voices = [
         'alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse',
@@ -3278,21 +4210,522 @@ export async function handleAdminApi(
 
     const cacheKey = reqProviderId || providerHint || 'default';
     const fetchedAtMs = Date.now();
-    const cache = deps.db.getJsonScope<Record<string, unknown>>('media_fetched_voices', {});
-    cache[cacheKey] = {
-      cacheKey,
-      provider: providerHint || 'openai',
-      voices,
-      fetchedAtMs,
-    };
-    deps.db.setJsonScope('media_fetched_voices', cache);
+    if (commit) {
+      const cache = deps.db.getJsonScope<Record<string, unknown>>('media_fetched_voices', {});
+      cache[cacheKey] = {
+        cacheKey,
+        provider: providerHint || 'openai',
+        voices,
+        fetchedAtMs,
+      };
+      deps.db.setJsonScope('media_fetched_voices', cache);
+    }
 
     sendJson(res, 200, {
       ok: true,
       cacheKey,
       provider: providerHint || 'openai',
+      language: language || null,
+      committed: commit,
       voices,
       fetchedAtMs,
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/voices/save' && method === 'POST') {
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const ttsStored = (stored.tts ?? {}) as Record<string, unknown>;
+    const reqProviderId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
+    const providerHint =
+      (typeof body.provider === 'string' && body.provider.trim().toLowerCase()) ||
+      String(ttsStored.provider || 'fish').trim().toLowerCase();
+    const cacheKey =
+      (typeof body.cacheKey === 'string' && body.cacheKey.trim()) ||
+      reqProviderId ||
+      String(ttsStored.providerId || '') ||
+      providerHint ||
+      'default';
+    const mode = body.mode === 'remove' || body.mode === 'replace' ? body.mode : 'merge';
+
+    const cache = deps.db.getJsonScope<Record<string, { cacheKey?: string; provider?: string; voices?: Array<Record<string, unknown>>; fetchedAtMs?: number }>>('media_fetched_voices', {});
+    const prevEntry = cache[cacheKey] ?? (providerHint === 'fish' ? cache.fish : undefined);
+    const existingList = Array.isArray(prevEntry?.voices) ? [...prevEntry!.voices!] : [];
+    const keyOf = (v: Record<string, unknown>) => String(v.referenceId || v.id || v.voice || '').trim();
+
+    let nextList: Array<Record<string, unknown>> = existingList;
+    let addedCount = 0;
+    let removedCount = 0;
+
+    if (mode === 'remove') {
+      const targetId = String(body.voiceId || '').trim();
+      if (!targetId) throw badRequest('voiceId is required for remove mode');
+      nextList = existingList.filter((v) => {
+        const match = String(v.id || '').trim() === targetId || String(v.referenceId || '').trim() === targetId;
+        if (match) removedCount++;
+        return !match;
+      });
+    } else {
+      const incoming = Array.isArray(body.voices)
+        ? body.voices.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        : [];
+      const normalizeVoice = (v: Record<string, unknown>) => {
+        const refId = keyOf(v);
+        if (!refId) return null;
+        return {
+          id: refId,
+          referenceId: typeof v.referenceId === 'string' && v.referenceId.trim() ? v.referenceId.trim() : refId,
+          voice: typeof v.voice === 'string' && v.voice.trim() ? v.voice.trim() : refId,
+          name: String(v.name || refId).trim(),
+          ...(typeof v.description === 'string' && v.description.trim() ? { description: v.description.trim().slice(0, 120) } : {}),
+          ...(Array.isArray(v.languages) && v.languages.length > 0 ? { languages: v.languages.map(String).filter(Boolean) } : {}),
+          ...(Array.isArray(v.tags) && v.tags.length > 0 ? { tags: v.tags.map(String).filter(Boolean).slice(0, 6) } : {}),
+          ...(typeof v.author === 'string' && v.author.trim() ? { author: v.author.trim() } : {}),
+          ...(typeof v.previewUrl === 'string' && v.previewUrl.trim() ? { previewUrl: v.previewUrl.trim() } : {}),
+          ...(v.isSelf ? { isSelf: true } : {}),
+          provider: String(v.provider || providerHint || 'fish'),
+        };
+      };
+
+      if (mode === 'replace') {
+        const seen = new Set<string>();
+        nextList = [];
+        for (const raw of incoming) {
+          const norm = normalizeVoice(raw);
+          if (norm && !seen.has(norm.id)) {
+            seen.add(norm.id);
+            nextList.push(norm);
+          }
+        }
+        addedCount = nextList.length;
+      } else {
+        const seen = new Set(existingList.map(keyOf).filter(Boolean));
+        nextList = [...existingList];
+        for (const raw of incoming) {
+          const norm = normalizeVoice(raw);
+          if (norm && !seen.has(norm.id)) {
+            seen.add(norm.id);
+            nextList.push(norm);
+            addedCount++;
+          }
+        }
+      }
+    }
+
+    const now = Date.now();
+    const savedEntry = {
+      cacheKey,
+      provider: providerHint,
+      voices: nextList,
+      fetchedAtMs: now,
+    };
+    cache[cacheKey] = savedEntry;
+    if (providerHint === 'fish' || cacheKey === 'prov-fish-audio') {
+      cache.fish = { ...savedEntry, cacheKey: 'fish' };
+    }
+    deps.db.setJsonScope('media_fetched_voices', cache);
+
+    // Sync selection.candidates in /data/voice.json
+    try {
+      const vp = path.join(deps.db.dataDir, 'voice.json');
+      const existingVoice = fs.existsSync(vp) ? (JSON.parse(fs.readFileSync(vp, 'utf8')) as Record<string, unknown>) : { version: 1, enabled: true };
+      const candidates = nextList.map((v) => {
+        const refId = keyOf(v);
+        const isFish = String(v.provider || providerHint) === 'fish';
+        return {
+          id: isFish ? `fish-${refId.slice(0, 8)}` : refId,
+          name: String(v.name || refId),
+          provider: String(v.provider || providerHint),
+          ...(isFish ? { referenceId: refId, voice: '' } : { voice: refId }),
+          ...(Array.isArray(v.languages) && v.languages.length > 0 ? { languages: v.languages } : {}),
+          ...(Array.isArray(v.tags) && v.tags.length > 0 ? { keywords: v.tags } : {}),
+          ...(isFish ? { endpoint: 'https://api.fish.audio/v1/tts' } : {}),
+        };
+      });
+      existingVoice.selection = { enabled: true, candidates };
+      fs.writeFileSync(vp, JSON.stringify(existingVoice, null, 2), 'utf8');
+      const reloaded = deps.hotReloadConfig?.('media');
+      if (!reloaded) clearExternalServiceConfigCache();
+    } catch {
+      // non-fatal
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      cacheKey,
+      mode,
+      addedCount,
+      removedCount,
+      totalCount: nextList.length,
+      voices: nextList,
+      fetchedAtMs: now,
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/test-tts' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingSec = (stored.tts ?? {}) as Record<string, unknown>;
+    const overrideSec =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const merged = resolveMediaSectionFromModelProvider(deps.db, 'tts', existingSec, overrideSec);
+    const text =
+      (typeof body.text === 'string' && body.text.trim()) ||
+      '你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。';
+    const reqVoice =
+      (typeof body.voice === 'string' && body.voice.trim()) ||
+      (typeof body.referenceId === 'string' && body.referenceId.trim()) ||
+      (typeof merged.referenceId === 'string' && merged.referenceId.trim()) ||
+      (typeof merged.voice === 'string' && merged.voice.trim()) ||
+      '';
+    const reqSpeed =
+      typeof body.speed === 'number' && Number.isFinite(body.speed)
+        ? body.speed
+        : typeof merged.speed === 'number' && Number.isFinite(merged.speed)
+          ? merged.speed
+          : 1.0;
+    const providerKind = String(merged.provider || 'openai').trim().toLowerCase();
+    const endpoint = String(merged.endpoint || merged.baseUrl || '').trim();
+    const start = Date.now();
+    const ttsRes = await synthesizeSpeechDirect(
+      {
+        version: 1,
+        enabled: true,
+        tts: {
+          provider: providerKind,
+          endpoint,
+          model: String(merged.model || (providerKind === 'fish' ? 's3-pro-free' : 'tts-1')),
+          referenceId: providerKind === 'fish' ? reqVoice : String(merged.referenceId || ''),
+          voice: reqVoice,
+          apiKey: typeof merged.apiKey === 'string' ? merged.apiKey : '',
+          oauthAccountId: typeof merged.oauthAccountId === 'string' ? merged.oauthAccountId : undefined,
+          speed: reqSpeed,
+          latency: typeof merged.latency === 'string' ? merged.latency : 'balanced',
+          timeoutMs: 30_000,
+        },
+      },
+      {
+        text,
+        voice: reqVoice || undefined,
+        speed: reqSpeed,
+        fetchImpl: deps.fetchImpl,
+        resolveOAuthToken: deps.modelOAuth
+          ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)
+          : undefined,
+        dataDir: deps.db.dataDir,
+      },
+    );
+    const latencyMs = Date.now() - start;
+    if (!ttsRes.ok) {
+      sendJson(res, 200, { ok: false, latencyMs, error: ttsRes.error });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      audioBase64: ttsRes.buffer.toString('base64'),
+      contentType: ttsRes.contentType,
+      bytes: ttsRes.buffer.length,
+      latencyMs,
+      voice: ttsRes.voice,
+      model: ttsRes.model,
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/test-stt' && method === 'POST') {
+    const body = (await readJson(req, 12 * 1024 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingStt = (stored.stt ?? {}) as Record<string, unknown>;
+    const overrideStt =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const mergedStt = resolveMediaSectionFromModelProvider(deps.db, 'stt', existingStt, overrideStt);
+    const start = Date.now();
+
+    let audioBuf: Buffer | null = null;
+    let mimeType = (typeof body.mimeType === 'string' && body.mimeType.trim()) || 'audio/wav';
+    let filename = (typeof body.filename === 'string' && body.filename.trim()) || 'recording.wav';
+    let usedAutoSample = false;
+    let expectedText: string | undefined;
+
+    if (typeof body.audioBase64 === 'string' && body.audioBase64.trim()) {
+      const cleanedB64 = body.audioBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      audioBuf = Buffer.from(cleanedB64, 'base64');
+    } else if (typeof body.autoSampleText === 'string' && body.autoSampleText.trim()) {
+      usedAutoSample = true;
+      expectedText = body.autoSampleText.trim();
+      const ttsStored = (stored.tts ?? {}) as Record<string, unknown>;
+      const ttsProvider = String(ttsStored.provider || 'openai').trim().toLowerCase();
+      const ttsEp = String(ttsStored.endpoint || ttsStored.baseUrl || '').trim();
+      const ttsSample = await synthesizeSpeechDirect(
+        {
+          version: 1,
+          enabled: true,
+          tts: {
+            provider: ttsProvider,
+            endpoint: ttsEp,
+            model: String(ttsStored.model || (ttsProvider === 'fish' ? 's3-pro-free' : 'tts-1')),
+            referenceId: String(ttsStored.referenceId || ''),
+            voice: String(ttsStored.voice || ''),
+            apiKey: typeof ttsStored.apiKey === 'string' ? ttsStored.apiKey : '',
+            oauthAccountId: typeof ttsStored.oauthAccountId === 'string' ? ttsStored.oauthAccountId : undefined,
+            speed: typeof ttsStored.speed === 'number' ? ttsStored.speed : 1.0,
+            latency: typeof ttsStored.latency === 'string' ? ttsStored.latency : 'balanced',
+            timeoutMs: 30_000,
+          },
+        },
+        {
+          text: expectedText,
+          fetchImpl: deps.fetchImpl,
+          resolveOAuthToken: deps.modelOAuth
+            ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)
+            : undefined,
+          dataDir: deps.db.dataDir,
+        },
+      );
+      if (!ttsSample.ok) {
+        sendJson(res, 200, {
+          ok: false,
+          latencyMs: Date.now() - start,
+          usedAutoSample: true,
+          error: `TTS sample generation failed: ${ttsSample.error}`,
+        });
+        return true;
+      }
+      audioBuf = ttsSample.buffer;
+      mimeType = ttsSample.contentType;
+      filename = mimeType.includes('wav') ? 'sample.wav' : 'sample.mp3';
+    }
+
+    if (!audioBuf || audioBuf.length === 0) {
+      throw badRequest('audioBase64 or autoSampleText is required');
+    }
+
+    const sttRes = await transcribeAudioDirect(
+      {
+        version: 1,
+        enabled: true,
+        provider: String(mergedStt.provider || 'openai'),
+        endpoint: String(mergedStt.endpoint || mergedStt.baseUrl || ''),
+        apiKey: typeof mergedStt.apiKey === 'string' ? mergedStt.apiKey : '',
+        oauthAccountId: typeof mergedStt.oauthAccountId === 'string' ? mergedStt.oauthAccountId : undefined,
+        model: String(mergedStt.model || 'whisper-1'),
+        language: String(mergedStt.language || 'auto'),
+        timeoutMs: 45_000,
+      },
+      {
+        audio: audioBuf,
+        mimeType,
+        filename,
+        language: typeof body.language === 'string' && body.language.trim() ? body.language.trim() : undefined,
+        fetchImpl: deps.fetchImpl,
+        resolveOAuthToken: deps.modelOAuth
+          ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)
+          : undefined,
+        dataDir: deps.db.dataDir,
+      },
+    );
+    const latencyMs = Date.now() - start;
+    if (!sttRes.ok) {
+      sendJson(res, 200, { ok: false, latencyMs, usedAutoSample, ...(expectedText ? { expectedText } : {}), error: sttRes.error });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      text: sttRes.text,
+      language: sttRes.language,
+      provider: sttRes.provider,
+      latencyMs,
+      usedAutoSample,
+      ...(expectedText ? { expectedText } : {}),
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/test-image' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingImg = (stored.imageGen ?? {}) as Record<string, unknown>;
+    const overrideImg =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const mergedImg = resolveMediaSectionFromModelProvider(deps.db, 'imageGen', existingImg, overrideImg);
+    const prompt =
+      (typeof body.prompt === 'string' && body.prompt.trim()) ||
+      '一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节';
+    const size = (typeof body.size === 'string' && body.size.trim()) || String(mergedImg.size || '1024x1024');
+    const rawBase = String(mergedImg.baseUrl || mergedImg.endpoint || '')
+      .trim()
+      .replace(/\/(images\/generations|responses)\/?$/i, '')
+      .replace(/\/+$/, '');
+    const isOpenRouter =
+      mergedImg.provider === 'openrouter' || rawBase.toLowerCase().includes('openrouter.ai');
+    const isCodex =
+      mergedImg.provider === 'openai-codex' || rawBase.toLowerCase().includes('chatgpt.com/backend-api/codex');
+    const modelName = String(mergedImg.model || (isOpenRouter ? 'google/gemini-2.5-flash-image' : 'gpt-image-1')).trim();
+    const start = Date.now();
+    const imgRes = await generateMediaImageDirect({
+      provider: {
+        id: String(mergedImg.providerId || (isCodex ? 'prov-oauth-openai-codex' : isOpenRouter ? 'prov-openrouter-free' : 'admin-image-test')),
+        name: String(mergedImg.providerName || mergedImg.provider || 'OpenAI'),
+        adapter: isOpenRouter ? 'openrouter-images' : isCodex ? 'chatgpt-codex-images' : 'openai-images',
+        baseUrl: rawBase.replace(/\/chat\/completions\/?$/i, '') || (isCodex ? 'https://chatgpt.com/backend-api/codex' : isOpenRouter ? 'https://openrouter.ai/api/v1' : ''),
+        enabled: true,
+        ...(typeof mergedImg.apiKey === 'string' && mergedImg.apiKey.trim() ? { apiKey: mergedImg.apiKey.trim() } : {}),
+        ...(typeof mergedImg.oauthAccountId === 'string' && mergedImg.oauthAccountId.trim()
+          ? { oauthAccountId: mergedImg.oauthAccountId.trim() }
+          : {}),
+      },
+      model: modelName,
+      prompt,
+      size,
+      timeoutMs: 60_000,
+      fetchImpl: deps.fetchImpl,
+      resolveOAuthToken: deps.modelOAuth
+        ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)
+        : undefined,
+      dataDir: deps.db.dataDir,
+    });
+    const latencyMs = Date.now() - start;
+    if (!imgRes.ok) {
+      sendJson(res, 200, { ok: false, latencyMs, model: modelName, error: imgRes.error });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      imageBase64: imgRes.buffer.toString('base64'),
+      mimeType: imgRes.mimeType,
+      bytes: imgRes.buffer.length,
+      model: imgRes.model,
+      providerId: imgRes.providerId,
+      latencyMs,
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/test-video' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingVid = (stored.videoGen ?? {}) as Record<string, unknown>;
+    const overrideVid =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const mergedVid = resolveMediaSectionFromModelProvider(deps.db, 'videoGen', existingVid, overrideVid);
+    const prompt =
+      (typeof body.prompt === 'string' && body.prompt.trim()) ||
+      '阳光洒在海面上的缓慢航拍镜头，海浪轻拍金色沙滩，电影感画质';
+    const rawBase = String(mergedVid.baseUrl || mergedVid.endpoint || '')
+      .trim()
+      .replace(/\/videos\/?$/i, '')
+      .replace(/\/+$/, '');
+    const isOpenRouter =
+      mergedVid.provider === 'openrouter' || rawBase.toLowerCase().includes('openrouter.ai');
+    const modelName = String(mergedVid.model || 'bytedance/seedance-2.6-flash').trim();
+    const duration = Number(body.duration || mergedVid.duration || 5) || 5;
+    const resolution = String(body.resolution || mergedVid.resolution || '720p').trim();
+    const aspectRatio = String(body.aspectRatio || mergedVid.aspectRatio || '16:9').trim();
+    const generateAudio = typeof body.generateAudio === 'boolean'
+      ? body.generateAudio
+      : mergedVid.generateAudio !== false;
+    const start = Date.now();
+    const vidRes = await generateMediaVideoDirect({
+      provider: {
+        id: String(mergedVid.providerId || (isOpenRouter ? 'prov-openrouter-free' : 'admin-video-test')),
+        name: String(mergedVid.providerName || mergedVid.provider || 'OpenRouter'),
+        adapter: isOpenRouter ? 'openrouter-videos' : 'openai-videos',
+        baseUrl: rawBase || (isOpenRouter ? 'https://openrouter.ai/api/v1' : ''),
+        enabled: true,
+        ...(typeof mergedVid.apiKey === 'string' && mergedVid.apiKey.trim() ? { apiKey: mergedVid.apiKey.trim() } : {}),
+      },
+      model: modelName,
+      prompt,
+      duration,
+      resolution,
+      aspectRatio,
+      generateAudio,
+      waitForCompletion: body.waitForCompletion !== false,
+      timeoutMs: 90_000,
+      fetchImpl: deps.fetchImpl,
+      dataDir: deps.db.dataDir,
+    });
+    const latencyMs = Date.now() - start;
+    if (!vidRes.ok) {
+      sendJson(res, 200, { ok: false, latencyMs, model: modelName, error: vidRes.error });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      jobId: vidRes.jobId,
+      status: vidRes.status,
+      videoUrl: vidRes.videoUrl,
+      pollingUrl: vidRes.pollingUrl,
+      model: vidRes.model,
+      providerId: vidRes.providerId,
+      latencyMs,
+    });
+    return true;
+  }
+
+  if (sub === '/media-config/test-web-search' && method === 'POST') {
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const stored = normalizeMediaConfig(deps.db.getJsonScope<Record<string, unknown>>('media_config', {}));
+    const existingWs = (stored.webSearch ?? {}) as Record<string, unknown>;
+    const overrideWs =
+      body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? (body.config as Record<string, unknown>)
+        : {};
+    const mergedWs = mergeMediaSection(existingWs, overrideWs);
+    const query = (typeof body.query === 'string' && body.query.trim()) || '今日 AI 科技新闻';
+    const maxResults = Math.min(10, Math.max(1, Number(body.maxResults || mergedWs.maxResults || 5)));
+    const adapter = String(mergedWs.provider || 'duckduckgo').trim().toLowerCase();
+    let baseUrl = String(mergedWs.baseUrl || mergedWs.endpoint || '')
+      .trim()
+      .replace(/\/(v1\/tools\/search|tools\/search|responses|search)\/?$/i, '')
+      .replace(/\/+$/, '');
+    let apiKey = typeof mergedWs.apiKey === 'string' ? mergedWs.apiKey.trim() : '';
+    let model = typeof mergedWs.model === 'string' ? mergedWs.model.trim() : '';
+
+    if (!apiKey || (!baseUrl && (adapter === 'deepseek-tools' || adapter === 'responses-search'))) {
+      const wsFile = readWebServicesConfig(deps.db.dataDir);
+      const match = (wsFile?.providers ?? []).find(
+        (p) => p && p.adapter === adapter && p.enabled !== false && (!model || p.model === model),
+      );
+      if (match) {
+        if (!apiKey && match.apiKey) apiKey = match.apiKey;
+        if (!baseUrl && match.baseUrl) baseUrl = match.baseUrl;
+        if (!model && match.model) model = match.model;
+      }
+    }
+
+    const start = Date.now();
+    const wsRes = await runWebSearchDirect(
+      {
+        id: 'admin-web-search-test',
+        adapter,
+        baseUrl,
+        apiKey,
+        model,
+        enabled: true,
+      },
+      query,
+      maxResults,
+      deps.fetchImpl,
+    );
+    const latencyMs = Date.now() - start;
+    sendJson(res, 200, {
+      ok: wsRes.ok,
+      answer: wsRes.answer,
+      results: wsRes.results,
+      provider: adapter,
+      latencyMs,
+      ...(wsRes.error ? { error: wsRes.error } : {}),
     });
     return true;
   }
@@ -3831,7 +5264,10 @@ export async function handleAdminApi(
       bindings: deps.boxManager.listBotBindings(),
       userBoxes: deps.boxManager.listUserBoxes(),
       tenantBoxPolicy: deps.boxManager.getTenantBoxPolicy(),
-      runtimeBoxes: deps.boxManager.listBoxes(),
+      runtimeBoxes: deps.boxManager.listBoxes().map(({ token, ...rest }) => ({
+        ...rest,
+        hasToken: Boolean(token),
+      })),
     });
     return true;
   }

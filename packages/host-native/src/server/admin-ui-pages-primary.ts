@@ -17,12 +17,18 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     if (typeof loadPageData === 'function') loadPageData(page);
   }
 
-  function fmtBoxModeLabel(rawMode) {
+  function fmtBoxModeLabel(rawMode, defaultBox) {
     var m = String(rawMode || '').toLowerCase().trim();
     if (!m) return t('未配置', 'Not configured');
-    if (m === 'host' || m === 'local' || m === 'native') return t('宿主模式', 'Host Mode');
+    if (m === 'local' || m === 'native') return t('本机 Box', 'Local Box');
+    if (m === 'host') return t('宿主模式', 'Host Mode');
     if (m === 'none' || m === 'disabled' || m === 'off') return t('无 Box', 'No Box');
-    if (m === 'remote' || m === 'ssh' || m === 'docker' || m === 'sandbox' || m === 'box') return t('远程 Box', 'Remote Box');
+    if (m === 'remote' || m === 'ssh' || m === 'docker' || m === 'sandbox' || m === 'box') {
+      if (defaultBox && defaultBox.kind === 'local') return t('本机 Box', 'Local Box');
+      if (defaultBox && defaultBox.kind === 'instabox') return t('Instabox 云电脑', 'Instabox');
+      if (defaultBox && defaultBox.kind === 'remote') return t('远程执行节点', 'Remote Node');
+      return t('本机 / 容器 Box', 'Local / Container Box');
+    }
     if (m === 'cua') return t('桌面 CUA', 'Desktop CUA');
     return String(rawMode);
   }
@@ -125,7 +131,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       : computers.filter(function (c) { return c.connected !== false; }).length;
 
     var rawBoxMode = ms.boxMode || (ov.boxConfig && ov.boxConfig.mode) || (state.boxConfig && state.boxConfig.mode) || '';
-    var boxModeLabel = fmtBoxModeLabel(rawBoxMode);
+    var boxModeLabel = fmtBoxModeLabel(rawBoxMode, ms.defaultBox || (ov.boxConfig && ov.boxConfig.defaultBox) || null);
     var boxReady = Boolean(rawBoxMode);
 
     var uptimeSec = Number(ov.uptimeSec != null ? ov.uptimeSec : (diag.uptimeSec != null ? diag.uptimeSec : (state.status && state.status.uptimeSec) || 0));
@@ -275,7 +281,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       '<div class="kpi-grid-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('Host 状态', 'Host Status')) + '</div><div class="kpi-value" style="color:var(--success)">' + esc(t('运行中', 'Running')) + '</div><div class="kpi-sub">' + esc(uptimeStr) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('今日 Token', 'Today Tokens')) + '</div><div class="kpi-value">' + esc(fmtTokens(kToday.totalTokens)) + '</div><div class="kpi-sub">' + esc((kToday.requests || 0) + t(' 次请求', ' requests')) + '</div></div>' +
-      '<div class="kpi-card"><div class="kpi-label">' + esc(t('已连接设备', 'Connected Devices')) + '</div><div class="kpi-value">' + esc(String(devicesCount)) + '</div><div class="kpi-sub">' + esc(connectedDesktopsCount + t(' 个桌面节点', ' desktop node(s)')) + '</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">' + esc(t('活跃设备', 'Active Devices')) + '</div><div class="kpi-value">' + esc(String(ov.recentDevicesCount != null ? ov.recentDevicesCount : devicesCount)) + '</div><div class="kpi-sub">' + esc(ov.onlineDevicesCount != null ? (t('在线 ', 'Online ') + ov.onlineDevicesCount + ' · ' + t('历史 ', 'Total ') + devicesCount) : (connectedDesktopsCount + t(' 个桌面节点', ' desktop node(s)'))) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('执行环境', 'Execution Env')) + '</div><div class="kpi-value" style="font-size:19px">' + esc(boxModeLabel) + '</div><div class="kpi-sub">' + esc(rawBoxMode ? String(rawBoxMode) : t('点击模块快览配置', 'Configure below')) + '</div></div>' +
       '</div>' +
 
@@ -371,6 +377,20 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       ? Math.round(Number(sum.cacheHitRate) * (Number(sum.cacheHitRate) <= 1 ? 100 : 1))
       : (inputTok > 0 ? Math.round((cachedTok / inputTok) * 100) : 0);
     var avgDur = Number(sum.avgDurationMs != null ? sum.avgDurationMs : (sum.averageDurationMs || 0));
+    var fmtCostUsd = function (v) {
+      if (v == null || !Number.isFinite(Number(v))) return '—';
+      var n = Number(v);
+      if (n === 0) return '$0.00';
+      if (n < 0.0001) return '<$0.0001';
+      if (n < 0.01) return '$' + n.toFixed(4);
+      if (n < 1) return '$' + n.toFixed(3);
+      return '$' + n.toFixed(2);
+    };
+    var totalCost = sum.cost != null ? Number(sum.cost) : null;
+    var costRecorded = Number(sum.costRecorded || 0);
+    var costSub = costRecorded > 0
+      ? (reqCount > 0 ? (Math.round((costRecorded / reqCount) * 100) + '% ' + t('已计价', 'priced')) : t('参考价估算', 'est.'))
+      : t('未匹配价格', 'unpriced');
 
     var facets = rep.facets || {};
     var botOpts = (state.bots || []).map(function (b) { return { id: b.id, label: b.name || b.id }; });
@@ -417,6 +437,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
         '<td>' + esc(fmtTokens(r.input || r.inputTokens || 0)) + '</td>' +
         '<td>' + esc(fmtTokens(r.output || r.outputTokens || 0)) + '</td>' +
         '<td>' + esc(fmtTokens(r.cached || r.cachedTokens || 0)) + '</td>' +
+        '<td class="mono" style="font-size:12px">' + esc(fmtCostUsd(r.cost)) + '</td>' +
         '<td>' + esc(fmtDurationMs(r.durationMs)) + '</td>' +
         '<td>' + okBadge + '</td>' +
         '</tr>'
@@ -461,8 +482,9 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       '</div>' +
       '</div>' +
 
-      '<div class="kpi-grid-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">' +
+      '<div class="kpi-grid-5">' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('总 Token', 'Total Tokens')) + '</div><div class="kpi-value">' + esc(fmtTokens(totalTokens)) + '</div></div>' +
+      '<div class="kpi-card"><div class="kpi-label">' + esc(t('预估费用', 'Est. Cost')) + '</div><div class="kpi-value">' + esc(fmtCostUsd(totalCost)) + '</div><div style="font-size:11px;color:var(--text-muted);margin-top:2px">' + esc(costSub) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('请求次数', 'Requests')) + '</div><div class="kpi-value">' + esc(String(reqCount)) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('缓存命中率', 'Cache Hit Rate')) + '</div><div class="kpi-value">' + esc(String(cacheRate)) + '%</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('平均耗时', 'Avg Latency')) + '</div><div class="kpi-value">' + esc(fmtDurationMs(avgDur)) + '</div></div>' +
@@ -484,9 +506,9 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       '</div>' +
       '<div class="table-wrap"><table><thead><tr>' +
       '<th>' + esc(t('时间', 'Time')) + '</th><th>Bot</th><th>' + esc(t('模型', 'Model')) + '</th><th>' + esc(t('服务商', 'Provider')) + '</th>' +
-      '<th>Input</th><th>Output</th><th>Cached</th><th>' + esc(t('耗时', 'Latency')) + '</th><th>' + esc(t('状态', 'Status')) + '</th>' +
+      '<th>Input</th><th>Output</th><th>Cached</th><th>' + esc(t('费用', 'Cost')) + '</th><th>' + esc(t('耗时', 'Latency')) + '</th><th>' + esc(t('状态', 'Status')) + '</th>' +
       '</tr></thead><tbody>' +
-      (rowsHtml || '<tr><td colspan="9" style="color:var(--text-muted);text-align:center;padding:24px">' + esc(t('当前筛选条件下暂无用量记录', 'No usage records for the current filter')) + '</td></tr>') +
+      (rowsHtml || '<tr><td colspan="10" style="color:var(--text-muted);text-align:center;padding:24px">' + esc(t('当前筛选条件下暂无用量记录', 'No usage records for the current filter')) + '</td></tr>') +
       '</tbody></table></div>' +
       '</div>' +
       '</section>'
@@ -727,12 +749,14 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       api('/agents').catch(function () { return { agents: [] }; }),
       api('/model').catch(function () { return null; }),
       api('/connectors').catch(function () { return { connectors: [] }; }),
-      api('/webhooks').catch(function () { return { webhooks: [] }; })
+      api('/webhooks').catch(function () { return { webhooks: [] }; }),
+      api('/boxes').catch(function () { return null; })
     ]);
     state.bots = res[0].agents || [];
     if (res[1]) state.modelResp = res[1];
     state.connectors = res[2].connectors || res[2].items || [];
     state.webhooks = res[3].webhooks || [];
+    if (res[4]) state.boxRegistry = res[4];
     if (!state.selectedBotId && state.bots.length > 0) {
       state.selectedBotId = state.bots[0].id;
     }
@@ -775,6 +799,18 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       var lvlBadge = perms.defaultLevel === 'allow'
         ? '<span class="badge badge-success">allow</span>'
         : (perms.defaultLevel === 'deny' ? '<span class="badge badge-danger">deny</span>' : '<span class="badge badge-info">ask</span>');
+      var reg = state.boxRegistry || { boxes: [], bindings: {} };
+      var regBoxes = reg.boxes || [];
+      var botBindings = reg.bindings || {};
+      var curBoxVal = botBindings[b.id] || 'default';
+      var boxOptsHtml =
+        '<option value="default"' + (curBoxVal === 'default' ? ' selected' : '') + '>' + esc(t('跟随默认 / 用户 Box', 'Follow Default / User')) + '</option>' +
+        regBoxes.map(function (bx) {
+          var kLabel = bx.kind === 'local' ? t('本机', 'Local') : (bx.kind === 'instabox' ? 'Instabox' : t('远程', 'Remote'));
+          return '<option value="' + esc(bx.id) + '"' + (curBoxVal === bx.id ? ' selected' : '') + '>' + esc(bx.name + ' · ' + kLabel) + '</option>';
+        }).join('') +
+        '<option value="host"' + (curBoxVal === 'host' ? ' selected' : '') + '>' + esc(t('宿主机直跑', 'Host Direct')) + '</option>' +
+        '<option value="none"' + (curBoxVal === 'none' ? ' selected' : '') + '>' + esc(t('不使用 Box', 'No Box')) + '</option>';
       return (
         '<tr style="' + (isSel ? 'background:var(--bg-surface-2)' : '') + '">' +
         '<td><div class="row" style="gap:10px;flex-wrap:nowrap">' +
@@ -782,7 +818,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
         '<div><strong>' + esc(b.name || b.id) + '</strong><div style="font-size:11.5px;color:var(--text-muted)" class="mono">' + esc(b.id) + '</div></div>' +
         '</div></td>' +
         '<td>' + (b.isGroup ? '<span class="badge badge-info">' + esc(t('群聊', 'Group')) + '</span>' : '<span class="badge">Bot</span>') + '</td>' +
-        '<td style="min-width:240px">' + renderModelPickerTriggerHtml({
+        '<td style="min-width:220px">' + renderModelPickerTriggerHtml({
           selectedProfileId: curProfileId,
           allowInherit: true,
           triggerDataAttr: 'data-bot-route-picker',
@@ -790,6 +826,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
           dataAttr: 'data-bot-route-select',
           dataVal: b.id
         }) + '</td>' +
+        '<td style="min-width:170px"><select class="select" style="padding:6px 10px;font-size:12.5px" data-bots-page-box-select="' + esc(b.id) + '">' + boxOptsHtml + '</select></td>' +
         '<td>' + lvlBadge + '</td>' +
         '<td><button type="button" class="btn btn-secondary btn-xs" data-select-bot="' + esc(b.id) + '">' + esc(t('权限', 'Policy')) + '</button></td>' +
         '</tr>'
@@ -904,8 +941,8 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       '<div><h1 class="page-title">' + esc(t('Bot 与权限管理', 'Bots & Permissions')) + '</h1><p class="page-sub">' + esc(t('查看主机全部 Bot、内联切换专属模型路由与配置逐 Bot 工具/连接器权限策略', 'Inspect all Bots, switch per-Bot model routes inline & configure tool/connector policies')) + '</p></div>' +
       '<button type="button" class="btn btn-secondary" id="refreshBotsBtn">' + esc(t('刷新列表', 'Refresh')) + '</button>' +
       '</div>' +
-      '<div class="card-flush table-wrap"><table><thead><tr><th>Bot</th><th>' + esc(t('类型', 'Type')) + '</th><th>' + esc(t('模型路由', 'Model Route')) + '</th><th>' + esc(t('默认权限', 'Default Policy')) + '</th><th></th></tr></thead><tbody>' +
-      (botRows || '<tr><td colspan="5" style="color:var(--text-muted)">' + esc(t('暂无 Bot', 'No bots found')) + '</td></tr>') +
+      '<div class="card-flush table-wrap"><table><thead><tr><th>Bot</th><th>' + esc(t('类型', 'Type')) + '</th><th>' + esc(t('模型路由', 'Model Route')) + '</th><th>' + esc(t('执行 Box', 'Execution Box')) + '</th><th>' + esc(t('默认权限', 'Default Policy')) + '</th><th></th></tr></thead><tbody>' +
+      (botRows || '<tr><td colspan="6" style="color:var(--text-muted)">' + esc(t('暂无 Bot', 'No bots found')) + '</td></tr>') +
       '</tbody></table></div>' +
       permEditorHtml +
       '</section>'
@@ -958,6 +995,34 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
             }
           }
         });
+      };
+    }
+
+    var botBoxSelects = document.querySelectorAll('[data-bots-page-box-select]');
+    for (var bx = 0; bx < botBoxSelects.length; bx++) {
+      botBoxSelects[bx].onchange = async function () {
+        var sel = this;
+        var botId = sel.getAttribute('data-bots-page-box-select');
+        var val = sel.value;
+        sel.disabled = true;
+        try {
+          if (val === 'default') {
+            await api('/bots/' + encodeURIComponent(botId) + '/box', { method: 'DELETE' });
+          } else {
+            await api('/bots/' + encodeURIComponent(botId) + '/box', {
+              method: 'PUT',
+              body: JSON.stringify({ executionBoxId: val })
+            });
+          }
+          state.boxRegistry = await api('/boxes').catch(function () { return state.boxRegistry; });
+          toast(t('Bot 执行 Box 已更新', 'Bot execution Box updated'), 'success');
+          render();
+        } catch (err) {
+          toast(err.message || t('更新 Box 失败', 'Failed to update Box'), 'danger');
+          render();
+        } finally {
+          sel.disabled = false;
+        }
       };
     }
 

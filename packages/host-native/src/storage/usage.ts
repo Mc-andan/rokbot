@@ -1,4 +1,12 @@
+import type { ModelPricingPerMillion } from '@rokbot/protocol';
+import { computeUsageCostUsd, resolveModelPricing } from '../kernel/model-pricing.js';
 import type { HostDatabase, UserRole } from './db.js';
+
+export type UsagePriceResolver = (
+  model: string,
+  providerId?: string,
+  profileId?: string,
+) => ModelPricingPerMillion | null | undefined;
 
 interface UsageRow {
   id: string;
@@ -42,7 +50,13 @@ function formatInTz(ms: number, tz: string, mode: 'date' | 'hour'): string {
   }
 }
 
-function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0): UsageRow[] {
+function loadRows(
+  db: HostDatabase,
+  userId: string,
+  role: UserRole,
+  sinceMs = 0,
+  resolvePrice?: UsagePriceResolver,
+): UsageRow[] {
   const eventRows =
     role === 'admin'
       ? (db.db
@@ -62,26 +76,45 @@ function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0)
           .all(userId, sinceMs) as Record<string, unknown>[]);
 
   const byId = new Map<string, UsageRow>();
-  const mapRow = (r: Record<string, unknown>): UsageRow => ({
-    id: String(r.id),
-    userId: String(r.user_id),
-    agentId: String(r.agent_id),
-    providerId: String(r.provider_id),
-    profileId: String(r.profile_id),
-    model: String(r.model || 'unknown'),
-    kind: String(r.kind || 'chat'),
-    status: String(r.status || 'ok'),
-    input: Number(r.input_tokens ?? 0),
-    output: Number(r.output_tokens ?? 0),
-    cached: Number(r.cached_tokens ?? r.cache_read_tokens ?? 0),
-    cacheWrite: Number(r.cache_write_tokens ?? 0),
-    reasoning: Number(r.reasoning_tokens ?? 0),
-    latencyMs: r.latency_ms !== null && r.latency_ms !== undefined ? Number(r.latency_ms) : null,
-    ttftMs: r.ttft_ms !== null && r.ttft_ms !== undefined ? Number(r.ttft_ms) : null,
-    generationMs: r.generation_ms !== null && r.generation_ms !== undefined ? Number(r.generation_ms) : null,
-    costUsd: r.cost_usd !== null && r.cost_usd !== undefined ? Number(r.cost_usd) : null,
-    createdAtMs: Number(r.created_at_ms),
-  });
+  const priceLookup: UsagePriceResolver =
+    resolvePrice ?? ((model, providerId) => resolveModelPricing(model, { dataDir: db.dataDir, providerId }));
+  const mapRow = (r: Record<string, unknown>): UsageRow => {
+    const input = Number(r.input_tokens ?? 0);
+    const output = Number(r.output_tokens ?? 0);
+    const cached = Number(r.cached_tokens ?? r.cache_read_tokens ?? 0);
+    const cacheWrite = Number(r.cache_write_tokens ?? 0);
+    const model = String(r.model || 'unknown');
+    const providerId = String(r.provider_id);
+    const profileId = String(r.profile_id);
+    const storedCost = r.cost_usd !== null && r.cost_usd !== undefined ? Number(r.cost_usd) : null;
+    const costUsd =
+      storedCost !== null && Number.isFinite(storedCost)
+        ? storedCost
+        : computeUsageCostUsd(
+            { inputTokens: input, outputTokens: output, cachedTokens: cached, cacheWriteTokens: cacheWrite },
+            priceLookup(model, providerId, profileId),
+          );
+    return {
+      id: String(r.id),
+      userId: String(r.user_id),
+      agentId: String(r.agent_id),
+      providerId,
+      profileId,
+      model,
+      kind: String(r.kind || 'chat'),
+      status: String(r.status || 'ok'),
+      input,
+      output,
+      cached,
+      cacheWrite,
+      reasoning: Number(r.reasoning_tokens ?? 0),
+      latencyMs: r.latency_ms !== null && r.latency_ms !== undefined ? Number(r.latency_ms) : null,
+      ttftMs: r.ttft_ms !== null && r.ttft_ms !== undefined ? Number(r.ttft_ms) : null,
+      generationMs: r.generation_ms !== null && r.generation_ms !== undefined ? Number(r.generation_ms) : null,
+      costUsd,
+      createdAtMs: Number(r.created_at_ms),
+    };
+  };
 
   for (const r of ledgerRows) {
     const mapped = mapRow(r);
@@ -90,7 +123,7 @@ function loadRows(db: HostDatabase, userId: string, role: UserRole, sinceMs = 0)
   for (const r of eventRows) {
     const mapped = mapRow(r);
     const prev = byId.get(mapped.id);
-    byId.set(mapped.id, prev ? { ...prev, ...mapped, ttftMs: mapped.ttftMs ?? prev.ttftMs, generationMs: mapped.generationMs ?? prev.generationMs } : mapped);
+    byId.set(mapped.id, prev ? { ...prev, ...mapped, costUsd: mapped.costUsd ?? prev.costUsd, ttftMs: mapped.ttftMs ?? prev.ttftMs, generationMs: mapped.generationMs ?? prev.generationMs } : mapped);
   }
   return [...byId.values()].sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
@@ -250,9 +283,16 @@ function buildPeriodBlock(id: 'today' | '7d' | '30d', allRows: UsageRow[], tz: s
   };
 }
 
-export function buildUsageOverview(db: HostDatabase, userId: string, role: UserRole, tz: string, requestedPeriod = '7d') {
+export function buildUsageOverview(
+  db: HostDatabase,
+  userId: string,
+  role: UserRole,
+  tz: string,
+  requestedPeriod = '7d',
+  resolvePrice?: UsagePriceResolver,
+) {
   const nowMs = Date.now();
-  const rows = loadRows(db, userId, role, nowMs - 31 * 86_400_000);
+  const rows = loadRows(db, userId, role, nowMs - 31 * 86_400_000, resolvePrice);
   const periods = [
     buildPeriodBlock('today', rows, tz, nowMs),
     buildPeriodBlock('7d', rows, tz, nowMs),
@@ -289,6 +329,7 @@ export function buildUsageReport(
     filters: Record<string, string>;
     offset: number;
     limit: number;
+    resolvePrice?: UsagePriceResolver;
   },
 ) {
   const nowMs = Date.now();
@@ -310,7 +351,7 @@ export function buildUsageReport(
   const scope = params.scope === 'all' && role === 'admin' ? 'all' : 'self';
 
   const loadSince = rangeId === 'all' ? 0 : Math.max(0, sinceMs - days * 86_400_000);
-  const allLoadedRows = loadRows(db, userId, scope === 'all' ? 'admin' : role, loadSince);
+  const allLoadedRows = loadRows(db, userId, scope === 'all' ? 'admin' : role, loadSince, params.resolvePrice);
   const matchesFilter = (r: UsageRow): boolean => {
     if (params.filters.model && r.model !== params.filters.model) return false;
     if (params.filters.provider && r.providerId !== params.filters.provider) return false;
@@ -490,7 +531,8 @@ export function buildUsageReport(
         }
       : null,
     filters: params.filters,
-    priced: false,
+    priced: totals.costRecorded > 0,
+    currency: totals.costRecorded > 0 ? 'USD' : null,
     scope,
     canViewAllUsers: role === 'admin',
     multiUser: userNames.size > 1,

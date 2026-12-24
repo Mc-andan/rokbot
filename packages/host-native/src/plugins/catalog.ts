@@ -12,10 +12,38 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
     author: 'RokBot Official',
     category: 'development',
     icon: 'terminal',
-    permissions: ['ui:slots'],
+    permissions: ['ui:slots', 'commands:slash'],
     configSchema: [],
+    slashCommands: [
+      {
+        command: '/workbench',
+        title: { zh: '编码工作台', en: 'Coding Workbench' },
+        description: { zh: '打开常驻编码工作台 (Codex / Claude)', en: 'Open persistent Coding Workbench' },
+        actionId: 'open-workbench',
+      },
+    ],
     ui: {
-      slots: [],
+      workbenchTabs: [
+        {
+          id: 'coding-workbench',
+          title: { zh: 'Codex / Claude 工作台', en: 'Coding Workbench' },
+          icon: 'terminal',
+          renderMode: 'native-component',
+          componentId: 'coding-workbench',
+          keepAlive: true,
+          order: 20,
+        },
+      ],
+      slots: [
+        {
+          id: 'coding-workbench-msg-handoff',
+          slot: 'chat.message.actions',
+          title: { zh: '在编码工作台继续', en: 'Continue in Workbench' },
+          kind: 'button',
+          icon: 'terminal',
+          actionId: 'handoff-message',
+        },
+      ],
       panelHtml: `<section style="padding:20px;font-family:system-ui,sans-serif"><h2>Coding Workbench</h2><p>Open <strong>编码工作台</strong> in the RokBot Desktop App to run local Codex and Claude Code sessions with live streaming, approvals, and Git diff review.</p></section>`,
     },
   },
@@ -182,14 +210,76 @@ export const BUILTIN_PLUGIN_CATALOG: PluginManifest[] = [
           },
         },
       },
+      {
+        name: 'plugin_agy_remote_list_machines',
+        description: 'List all discovered Antigravity Remote machines across Tailcat P2P, reverse tunnels, and local hub.',
+        parameters: { type: 'object', properties: {} },
+      },
+      {
+        name: 'plugin_agy_remote_list_ports',
+        description: 'List auto-discovered local development server ports reachable via Antigravity Remote proxy.',
+        parameters: {
+          type: 'object',
+          properties: {
+            machineId: { type: 'string', description: 'Optional machine ID to inspect.' },
+          },
+        },
+      },
+      {
+        name: 'plugin_agy_remote_handoff',
+        description: 'Generate a deep link and handoff payload to send a task prompt to Antigravity Remote.',
+        parameters: {
+          type: 'object',
+          properties: {
+            prompt: { type: 'string', description: 'Task instructions to hand off.' },
+            machineId: { type: 'string', description: 'Optional target machine ID.' },
+            conversationId: { type: 'string', description: 'Optional target AGY conversation ID.' },
+          },
+        },
+      },
     ],
     ui: {
+      workbenchTabs: [
+        {
+          id: 'agy-remote',
+          title: { zh: 'Antigravity 远程', en: 'Antigravity Remote' },
+          icon: 'monitor',
+          renderMode: 'iframe',
+          entryUrl: '/plugins/agy-remote/',
+          keepAlive: true,
+          order: 10,
+        },
+        {
+          id: 'agy-lan-ports',
+          title: { zh: '本地端口预览', en: 'Local Ports' },
+          icon: 'globe',
+          renderMode: 'ports-grid',
+          keepAlive: true,
+          order: 30,
+        },
+      ],
       slots: [
         {
           id: 'agy-remote-home-btn',
           slot: 'home.banner',
           title: { zh: '反重力远程', en: 'Antigravity Remote' },
           kind: 'button',
+          icon: 'monitor',
+          actionId: 'open-remote',
+        },
+        {
+          id: 'agy-remote-msg-handoff',
+          slot: 'chat.message.actions',
+          title: { zh: '交给 Antigravity 处理', en: 'Send to Antigravity' },
+          kind: 'button',
+          icon: 'monitor',
+          actionId: 'handoff-message',
+        },
+        {
+          id: 'agy-remote-computer-card',
+          slot: 'computer.node.card',
+          title: { zh: 'Antigravity 托管', en: 'Antigravity Host' },
+          kind: 'badge',
           icon: 'monitor',
           actionId: 'open-remote',
         },

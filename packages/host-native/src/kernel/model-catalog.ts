@@ -4,7 +4,13 @@
  */
 
 import type { ModelModality, SyncedModelEntry } from '@rokbot/protocol';
+import {
+  parseOpenRouterPricingPerMillion,
+  resolveModelPricing,
+  resolveModelReference,
+} from './model-pricing.js';
 import { findCommonProviderByBaseUrl } from './provider-catalog.js';
+import { referenceContextWindow } from './providers/model-policy.js';
 
 /**
  * Codex client version reported to ChatGPT backend (/backend-api/codex/models).
@@ -123,6 +129,58 @@ function bareModelId(id: string): string {
   return slash >= 0 ? low.slice(slash + 1) : low;
 }
 
+export function isOpenRouterBaseUrl(baseUrl?: string | null): boolean {
+  if (!baseUrl || typeof baseUrl !== 'string') return false;
+  try {
+    const h = new URL(baseUrl).hostname.toLowerCase();
+    return h === 'openrouter.ai' || h.endsWith('.openrouter.ai');
+  } catch {
+    return baseUrl.toLowerCase().includes('openrouter.ai');
+  }
+}
+
+const VENDOR_GROUP_LABELS: Record<string, string> = {
+  google: 'Google',
+  'z-ai': '智谱',
+  zhipu: '智谱',
+  thudm: '智谱',
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  deepseek: 'DeepSeek',
+  'meta-llama': 'Meta',
+  meta: 'Meta',
+  qwen: 'Qwen',
+  'x-ai': 'xAI',
+  mistralai: 'Mistral',
+  moonshotai: 'Moonshot',
+  minimax: 'MiniMax',
+  bytedance: '字节跳动',
+  'bytedance-seed': '字节跳动',
+  'black-forest-labs': 'FLUX',
+  elevenlabs: 'ElevenLabs',
+  resembleai: 'Resemble AI',
+  tencent: '腾讯',
+  sourceful: 'Sourceful',
+  recraft: 'Recraft',
+  inworld: 'Inworld',
+};
+
+export function resolveVendorGroupLabel(modelId: string): string {
+  const clean = modelId.trim().replace(/^~/, '').toLowerCase();
+  const slash = clean.indexOf('/');
+  if (slash <= 0) return '其他';
+  const prefix = clean.slice(0, slash);
+  return VENDOR_GROUP_LABELS[prefix] ?? '其他';
+}
+
+export function cleanOpenRouterDisplayName(id: string, rawName?: string): string {
+  if (typeof rawName === 'string' && rawName.trim()) {
+    const stripped = rawName.trim().replace(/^[^:]{2,28}:\s+/, '').trim();
+    return stripped || rawName.trim();
+  }
+  return id.trim();
+}
+
 export function classifyModelModality(
   id: string,
   hints?: { outputModalities?: string[]; type?: string },
@@ -134,6 +192,16 @@ export function classifyModelModality(
   if (t === 'realtime') return 'realtime';
   if (t === 'embedding' || t === 'rerank') return 'embedding';
   if (t === 'video') return 'video';
+
+  const outputs = (hints?.outputModalities ?? []).map((x) => x.toLowerCase());
+  if (outputs.includes('video')) return 'video';
+  if (outputs.includes('speech')) return 'tts';
+  if (outputs.includes('transcription')) return 'stt';
+  if (outputs.includes('embeddings') || outputs.includes('embedding') || outputs.includes('rerank')) {
+    return 'embedding';
+  }
+  if (outputs.includes('image')) return 'image';
+  if (outputs.includes('audio')) return 'realtime';
 
   const bare = bareModelId(id);
 
@@ -223,11 +291,9 @@ export function classifyModelModality(
     'hy-image',
     'image-gen',
   ];
-  const outputs = (hints?.outputModalities ?? []).map((x) => x.toLowerCase());
   if (
     imageKeywords.some((kw) => bare.includes(kw)) ||
-    (bare.includes('image') && !bare.includes('vision')) ||
-    (outputs.includes('image') && !outputs.includes('text'))
+    (bare.includes('image') && !bare.includes('vision'))
   ) {
     return 'image';
   }
@@ -264,13 +330,26 @@ export function inferModelContextWindow(id: string, rawContext?: number): number
   if (typeof rawContext === 'number' && Number.isFinite(rawContext) && rawContext >= 1024) {
     return Math.round(rawContext);
   }
+  const ref = resolveModelReference(id);
+  if (ref.contextWindowTokens && ref.contextWindowTokens >= 1024) {
+    return ref.contextWindowTokens;
+  }
+  const spec = referenceContextWindow(id);
+  if (spec?.contextWindowTokens && spec.contextWindowTokens >= 1024) {
+    return spec.contextWindowTokens;
+  }
   const bare = bareModelId(id);
-  if (bare.includes('gemini-2') || bare.includes('gemini-1.5')) return 1_000_000;
-  if (bare.includes('gpt-6') || bare.includes('gpt-5')) return 400_000;
-  if (bare.includes('gpt-4.1')) return 1_000_000;
-  if (bare.includes('claude')) return 200_000;
+  if (bare.includes('gemini-')) return 1_048_576;
+  if (bare.includes('deepseek-v4')) return 1_048_576;
+  if (bare.includes('gpt-6') || bare.includes('gpt-5.4') || bare.includes('gpt-5.6') || bare.includes('gpt-4.1')) return 1_000_000;
+  if (bare.includes('gpt-5')) return 400_000;
+  if (bare.includes('claude')) {
+    if (/claude-(?:opus|sonnet|haiku)-5|claude-5|4[.-][6-9]/.test(bare)) return 1_000_000;
+    return 200_000;
+  }
   if (bare.includes('o3') || bare.includes('o4') || bare.includes('o1')) return 200_000;
   if (bare.includes('deepseek')) return 128_000;
+  if (bare.includes('qwen4')) return 262_144;
   if (bare.includes('qwen3')) return 131_072;
   return 128_000;
 }
@@ -398,14 +477,17 @@ export function parseCodexModelsPayload(json: unknown): SyncedModelEntry[] {
           : undefined,
     );
     const modality = classifyModelModality(slug, { outputModalities });
+    const costPerMillion = modality === 'chat' ? resolveModelPricing(slug) : undefined;
+    const refMaxOut = maxOut ?? resolveModelReference(slug).maxOutputTokens;
     const entry: SyncedModelEntry = {
       id: slug,
       displayName,
       modality,
       contextWindowTokens: inferModelContextWindow(slug, rawCtx),
-      ...(maxOut ? { maxOutputTokens: maxOut } : {}),
+      ...(refMaxOut ? { maxOutputTokens: refMaxOut } : {}),
       ...(efforts && efforts.length > 0 ? { efforts } : {}),
       ...(inputModalities && inputModalities.length > 0 ? { inputModalities } : {}),
+      ...(costPerMillion ? { costPerMillion } : {}),
       family: extractModelFamily(slug),
       source: 'live',
     };
@@ -434,6 +516,205 @@ export function mergeBuiltinMediaModels(
       out.push(builtin);
     }
   }
+  return out;
+}
+
+function extractModalityStrings(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push(item.trim().toLowerCase());
+    } else if (item && typeof item === 'object' && typeof (item as { type?: unknown }).type === 'string') {
+      const t = (item as { type: string }).type.trim().toLowerCase();
+      if (t) out.push(t);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function isZeroPriceString(val?: string): boolean {
+  if (val === undefined || val === '') return true;
+  const n = Number(val);
+  return Number.isFinite(n) && n === 0;
+}
+
+export function parseOpenRouterModelsPayload(
+  allModelsJson: unknown,
+  videoModelsJson?: unknown,
+): SyncedModelEntry[] {
+  const videoMetaById = new Map<
+    string,
+    {
+      resolutions?: string[];
+      aspectRatios?: string[];
+      durations?: number[];
+      generateAudio?: boolean;
+      name?: string;
+    }
+  >();
+  const videoRoot =
+    videoModelsJson && typeof videoModelsJson === 'object'
+      ? (videoModelsJson as { data?: unknown })
+      : null;
+  const rawVideos = Array.isArray(videoRoot?.data) ? (videoRoot!.data as Record<string, unknown>[]) : [];
+  for (const v of rawVideos) {
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !v.id.trim()) continue;
+    const vid = v.id.trim();
+    const resolutions = Array.isArray(v.supported_resolutions)
+      ? v.supported_resolutions.filter((x): x is string => typeof x === 'string')
+      : undefined;
+    const aspectRatios = Array.isArray(v.supported_aspect_ratios)
+      ? v.supported_aspect_ratios.filter((x): x is string => typeof x === 'string')
+      : undefined;
+    const durations = Array.isArray(v.supported_durations)
+      ? v.supported_durations.filter((x): x is number => typeof x === 'number' && x > 0)
+      : undefined;
+    const generateAudio = typeof v.generate_audio === 'boolean' ? v.generate_audio : undefined;
+    videoMetaById.set(vid.toLowerCase(), {
+      ...(resolutions && resolutions.length > 0 ? { resolutions } : {}),
+      ...(aspectRatios && aspectRatios.length > 0 ? { aspectRatios } : {}),
+      ...(durations && durations.length > 0 ? { durations } : {}),
+      ...(generateAudio !== undefined ? { generateAudio } : {}),
+      ...(typeof v.name === 'string' && v.name.trim() ? { name: v.name.trim() } : {}),
+    });
+  }
+
+  const root =
+    allModelsJson && typeof allModelsJson === 'object'
+      ? (allModelsJson as { data?: unknown })
+      : null;
+  const rawList = Array.isArray(root?.data) ? (root!.data as Record<string, unknown>[]) : [];
+
+  const seen = new Set<string>();
+  const out: SyncedModelEntry[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+
+    const arch =
+      item.architecture && typeof item.architecture === 'object'
+        ? (item.architecture as { input_modalities?: unknown; output_modalities?: unknown })
+        : undefined;
+    const inputModalities =
+      extractModalityStrings(arch?.input_modalities) ?? extractModalityStrings(item.input_modalities);
+    const outputModalities =
+      extractModalityStrings(arch?.output_modalities) ?? extractModalityStrings(item.output_modalities);
+
+    // Skip non-target modalities like "decisions" / "rerank" if not useful? Keep them classified as embedding/chat safely:
+    const modality = classifyModelModality(id, { outputModalities });
+    const rawCtx =
+      typeof item.context_length === 'number' && item.context_length > 0 ? item.context_length : undefined;
+    const topProv =
+      item.top_provider && typeof item.top_provider === 'object'
+        ? (item.top_provider as { max_completion_tokens?: unknown })
+        : undefined;
+    const maxOut =
+      typeof topProv?.max_completion_tokens === 'number' && topProv.max_completion_tokens > 0
+        ? Math.round(topProv.max_completion_tokens)
+        : undefined;
+    const supportedParams = Array.isArray(item.supported_parameters)
+      ? item.supported_parameters.filter((x): x is string => typeof x === 'string')
+      : [];
+    const hasReasoning = supportedParams.some((p) => p === 'reasoning' || p === 'reasoning_effort');
+    const supportedVoices = Array.isArray(item.supported_voices)
+      ? item.supported_voices.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 64)
+      : undefined;
+
+    const rawPricing =
+      item.pricing && typeof item.pricing === 'object'
+        ? (item.pricing as Record<string, unknown>)
+        : undefined;
+    const pricing = rawPricing
+      ? {
+          ...(typeof rawPricing.prompt === 'string' ? { prompt: rawPricing.prompt } : {}),
+          ...(typeof rawPricing.completion === 'string' ? { completion: rawPricing.completion } : {}),
+          ...(typeof rawPricing.request === 'string' ? { request: rawPricing.request } : {}),
+          ...(typeof rawPricing.image_output === 'string' ? { imageOutput: rawPricing.image_output } : {}),
+        }
+      : undefined;
+
+    const isFree =
+      id.endsWith(':free') ||
+      id === 'openrouter/free' ||
+      (modality === 'chat' &&
+        Boolean(pricing) &&
+        isZeroPriceString(pricing?.prompt) &&
+        isZeroPriceString(pricing?.completion) &&
+        isZeroPriceString(pricing?.request) &&
+        isZeroPriceString(pricing?.imageOutput));
+
+    const vMetaRaw = videoMetaById.get(id.toLowerCase());
+    const videoMeta = vMetaRaw
+      ? {
+          ...(vMetaRaw.resolutions ? { resolutions: vMetaRaw.resolutions } : {}),
+          ...(vMetaRaw.aspectRatios ? { aspectRatios: vMetaRaw.aspectRatios } : {}),
+          ...(vMetaRaw.durations ? { durations: vMetaRaw.durations } : {}),
+          ...(vMetaRaw.generateAudio !== undefined ? { generateAudio: vMetaRaw.generateAudio } : {}),
+        }
+      : undefined;
+
+    const costPerMillion =
+      parseOpenRouterPricingPerMillion(rawPricing) ??
+      (isFree ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, currency: 'USD' as const, source: 'openrouter' as const } : resolveModelPricing(id));
+    const refMaxOut = maxOut ?? resolveModelReference(id).maxOutputTokens;
+
+    out.push({
+      id,
+      displayName: cleanOpenRouterDisplayName(id, typeof item.name === 'string' ? item.name : undefined),
+      modality,
+      ...(modality === 'chat'
+        ? { contextWindowTokens: inferModelContextWindow(id, rawCtx) }
+        : rawCtx
+          ? { contextWindowTokens: Math.round(rawCtx) }
+          : {}),
+      ...(refMaxOut ? { maxOutputTokens: refMaxOut } : {}),
+      ...(hasReasoning ? { efforts: ['low', 'medium', 'high'] } : {}),
+      ...(inputModalities ? { inputModalities } : {}),
+      ...(outputModalities ? { outputModalities } : {}),
+      ...(supportedVoices && supportedVoices.length > 0 ? { supportedVoices } : {}),
+      ...(isFree ? { isFree: true } : {}),
+      vendor: resolveVendorGroupLabel(id),
+      ...(pricing && Object.keys(pricing).length > 0 ? { pricing } : {}),
+      ...(costPerMillion ? { costPerMillion } : {}),
+      ...(videoMeta && Object.keys(videoMeta).length > 0 ? { videoMeta } : {}),
+      family: extractModelFamily(id),
+      source: 'live',
+    });
+  }
+
+  // Merge any video catalog items missing from /models?output_modalities=all
+  for (const v of rawVideos) {
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !v.id.trim()) continue;
+    const id = v.id.trim();
+    if (seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const meta = videoMetaById.get(id.toLowerCase());
+    out.push({
+      id,
+      displayName: cleanOpenRouterDisplayName(id, meta?.name),
+      modality: 'video',
+      inputModalities: extractModalityStrings(v.input_modalities) ?? ['text'],
+      outputModalities: extractModalityStrings(v.output_modalities) ?? ['video'],
+      vendor: resolveVendorGroupLabel(id),
+      ...(meta
+        ? {
+            videoMeta: {
+              ...(meta.resolutions ? { resolutions: meta.resolutions } : {}),
+              ...(meta.aspectRatios ? { aspectRatios: meta.aspectRatios } : {}),
+              ...(meta.durations ? { durations: meta.durations } : {}),
+              ...(meta.generateAudio !== undefined ? { generateAudio: meta.generateAudio } : {}),
+            },
+          }
+        : {}),
+      family: extractModelFamily(id),
+      source: 'live',
+    });
+  }
+
   return out;
 }
 

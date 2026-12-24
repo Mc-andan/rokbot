@@ -159,6 +159,65 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     return Math.round(n / 1000) + 'K';
   }
 
+  function fmtPriceNum(n) {
+    var v = Number(n);
+    if (!Number.isFinite(v)) return '0';
+    if (v === 0) return '0';
+    if (v < 0.01) return v.toFixed(4).replace(/0+$/, '').replace(/\\.$/, '');
+    if (v < 1) return v.toFixed(3).replace(/0+$/, '').replace(/\\.$/, '');
+    return v.toFixed(2).replace(/\\.00$/, '');
+  }
+
+  function fmtPriceShort(pricing) {
+    if (!pricing || typeof pricing !== 'object') return '';
+    var inp = Number(pricing.input);
+    var out = Number(pricing.output);
+    if (!Number.isFinite(inp) || !Number.isFinite(out)) return '';
+    var sym = pricing.currency === 'CNY' ? '¥' : '$';
+    if (inp === 0 && out === 0) return t('免费', 'Free');
+    return sym + fmtPriceNum(inp) + ' / ' + sym + fmtPriceNum(out);
+  }
+
+  function priceSourceLabel(src) {
+    if (src === 'custom') return t('自定义', 'Custom');
+    if (src === 'openrouter') return 'OpenRouter';
+    if (src === 'models.dev') return 'models.dev';
+    if (src === 'builtin') return t('预置', 'Preset');
+    return '';
+  }
+
+  function fmtPriceTooltip(pricing) {
+    if (!pricing || typeof pricing !== 'object') return '';
+    var sym = pricing.currency === 'CNY' ? '¥' : '$';
+    var parts = [
+      t('输入 ', 'In ') + sym + fmtPriceNum(pricing.input) + '/M',
+      t('输出 ', 'Out ') + sym + fmtPriceNum(pricing.output) + '/M'
+    ];
+    if (pricing.cacheRead != null) parts.push(t('缓存读 ', 'CacheR ') + sym + fmtPriceNum(pricing.cacheRead) + '/M');
+    if (pricing.cacheWrite != null) parts.push(t('缓存写 ', 'CacheW ') + sym + fmtPriceNum(pricing.cacheWrite) + '/M');
+    var src = priceSourceLabel(pricing.source);
+    if (src) parts.push('[' + src + ']');
+    return parts.join(' · ');
+  }
+
+  function getUiModelPricing(m, pr) {
+    if (pr && pr.pricing && typeof pr.pricing.input === 'number') return pr.pricing;
+    if (m && m.costPerMillion && typeof m.costPerMillion.input === 'number') return m.costPerMillion;
+    if (m && m.pricing && (m.pricing.prompt != null || m.pricing.completion != null)) {
+      var pin = Number(m.pricing.prompt);
+      var pout = Number(m.pricing.completion);
+      if (Number.isFinite(pin) && pin >= 0 && Number.isFinite(pout) && pout >= 0) {
+        return {
+          input: Math.round(pin * 1e6 * 1e4) / 1e4,
+          output: Math.round(pout * 1e6 * 1e4) / 1e4,
+          currency: 'USD',
+          source: 'openrouter'
+        };
+      }
+    }
+    return null;
+  }
+
   function fmtResetDate(ts) {
     if (!ts) return '';
     var d = new Date(Number(ts));
@@ -472,6 +531,216 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     }
   }
 
+  function resolveUiVendorGroup(model) {
+    if (model && model.vendor) return model.vendor;
+    var id = String((model && model.id) || '').replace(/^~/, '').toLowerCase();
+    var slash = id.indexOf('/');
+    if (slash <= 0) return t('其他', 'Other');
+    var pfx = id.slice(0, slash);
+    var map = {
+      google: 'Google',
+      'z-ai': '智谱',
+      zhipu: '智谱',
+      thudm: '智谱',
+      anthropic: 'Anthropic',
+      openai: 'OpenAI',
+      deepseek: 'DeepSeek',
+      'meta-llama': 'Meta',
+      meta: 'Meta',
+      qwen: 'Qwen',
+      'x-ai': 'xAI',
+      mistralai: 'Mistral',
+      moonshotai: 'Moonshot',
+      minimax: 'MiniMax',
+      bytedance: '字节跳动',
+      'bytedance-seed': '字节跳动',
+      'black-forest-labs': 'FLUX',
+      elevenlabs: 'ElevenLabs',
+      resembleai: 'Resemble AI',
+      tencent: '腾讯',
+      sourceful: 'Sourceful',
+      recraft: 'Recraft',
+      inworld: 'Inworld'
+    };
+    return map[pfx] || t('其他', 'Other');
+  }
+
+  function isUiOpenRouterProvider(p) {
+    var hay = (((p && p.id) || '') + ' ' + ((p && p.name) || '') + ' ' + ((p && p.baseUrl) || '')).toLowerCase();
+    return hay.indexOf('openrouter.ai') !== -1 || hay.indexOf('openrouter') !== -1;
+  }
+
+  function isUiModelFree(m) {
+    if (!m) return false;
+    var low = String(m.id || '').toLowerCase();
+    return Boolean(m.isFree || low.indexOf(':free') !== -1 || low.indexOf('-free') !== -1 || low === 'openrouter/free');
+  }
+
+  function getProviderMediaEnabledIds(p, mod, allModItems, curSec) {
+    if (p && p.enabledMediaModels && Array.isArray(p.enabledMediaModels[mod])) {
+      return p.enabledMediaModels[mod].slice();
+    }
+    if (isUiOpenRouterProvider(p)) {
+      return (allModItems || []).map(function (m) { return m.id; });
+    }
+    if (curSec && curSec.enabled !== false && curSec.providerId === (p && p.id) && curSec.model) {
+      var match = (allModItems || []).some(function (m) { return m.id === curSec.model; });
+      if (match) return [curSec.model];
+    }
+    return [];
+  }
+
+  function getProviderCatalogByModality(pid, cfg) {
+    var providers = (cfg && cfg.providers) || [];
+    var profiles = (cfg && cfg.profiles) || [];
+    var syncedMap = state.syncedCatalogs || (state.modelResp && state.modelResp.syncedCatalogs) || {};
+    var prov = providers.find(function (x) { return x.id === pid; }) || null;
+    var provProfiles = profiles.filter(function (pr) { return pr.providerId === pid; });
+    var catEntry = syncedMap[pid] || { models: [], syncedAtMs: 0, source: 'fallback' };
+    var allCatModels = Array.isArray(catEntry.models) ? catEntry.models : [];
+
+    var chatModels = allCatModels.filter(function (m) { return !m.modality || m.modality === 'chat'; });
+    var seenChat = {};
+    chatModels.forEach(function (m) { seenChat[m.id] = true; });
+    provProfiles.forEach(function (pr) {
+      if (!seenChat[pr.model]) {
+        seenChat[pr.model] = true;
+        chatModels.push({
+          id: pr.model,
+          displayName: pr.model,
+          modality: 'chat',
+          contextWindowTokens: pr.contextWindowTokens || 128000,
+          efforts: pr.efforts || [],
+          family: pr.model.replace(/-\\d{8}$/, ''),
+          isFree: isUiModelFree({ id: pr.model }),
+          source: 'manual'
+        });
+      }
+    });
+
+    return {
+      prov: prov,
+      provProfiles: provProfiles,
+      catEntry: catEntry,
+      chat: chatModels,
+      image: allCatModels.filter(function (m) { return m.modality === 'image'; }),
+      video: allCatModels.filter(function (m) { return m.modality === 'video'; }),
+      tts: allCatModels.filter(function (m) { return m.modality === 'tts'; }),
+      stt: allCatModels.filter(function (m) { return m.modality === 'stt'; }),
+      realtime: allCatModels.filter(function (m) { return m.modality === 'realtime'; })
+    };
+  }
+
+  function modalitySearchAliases(mod) {
+    if (mod === 'image') return 'image img 图像 图片 生图';
+    if (mod === 'video') return 'video vid 视频 生成视频';
+    if (mod === 'tts') return 'tts speech audio voice 语音 合成 朗读';
+    if (mod === 'stt') return 'stt asr transcription audio voice 语音 识别 转写';
+    if (mod === 'realtime') return 'realtime live audio voice 实时 语音';
+    return 'chat text llm 对话 文字 语言';
+  }
+
+  function filterProviderModelsList(items, opts) {
+    var list = (items || []).slice();
+    var filter = (opts && opts.filter) || 'provider';
+    var searchQ = String((opts && opts.searchQ) || '').trim().toLowerCase();
+    var isSelectedFn = (opts && opts.isSelectedFn) || function () { return false; };
+    var modHint = (opts && opts.modality) || 'chat';
+    var modAlias = modalitySearchAliases(modHint);
+
+    if (filter === 'selected') {
+      list = list.filter(function (m) { return Boolean(isSelectedFn(m)); });
+    } else if (filter === 'latest') {
+      var famSeen = {};
+      list = list.filter(function (m) {
+        var fam = m.family || m.id;
+        if (famSeen[fam]) return false;
+        famSeen[fam] = true;
+        return true;
+      });
+    } else if (filter === 'free') {
+      list = list.filter(isUiModelFree);
+    }
+    if (searchQ) {
+      list = list.filter(function (m) {
+        var hay = (
+          String(m.displayName || '') + ' ' +
+          String(m.id || '') + ' ' +
+          String(m.vendor || '') + ' ' +
+          modAlias
+        ).toLowerCase();
+        return hay.indexOf(searchQ) !== -1;
+      });
+    }
+    return list;
+  }
+
+  function parsePerModelTokenSpec(raw) {
+    var out = { defaultVal: 0, perModel: {} };
+    var parts = String(raw || '').split(/[,;\\n]+/);
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (!p) continue;
+      var eq = p.indexOf('=');
+      if (eq > 0) {
+        var mk = p.slice(0, eq).trim();
+        var mv = parseTokenShorthand(p.slice(eq + 1));
+        if (mk && mv > 0) out.perModel[mk] = mv;
+      } else {
+        var dv = parseTokenShorthand(p);
+        if (dv > 0) out.defaultVal = dv;
+      }
+    }
+    return out;
+  }
+
+  function formatPerModelTokenSpec(defVal, perMap) {
+    var parts = [];
+    if (defVal > 0) {
+      parts.push(defVal >= 1000000 && defVal % 1000000 === 0 ? ((defVal / 1000000) + 'm') : (defVal >= 1024 && defVal % 1024 === 0 ? (Math.round(defVal / 1024) + 'k') : String(defVal)));
+    }
+    if (perMap && typeof perMap === 'object') {
+      Object.keys(perMap).forEach(function (k) {
+        var v = Number(perMap[k]);
+        if (v > 0) {
+          parts.push(k + '=' + (v >= 1000000 && v % 1000000 === 0 ? ((v / 1000000) + 'm') : (v >= 1024 && v % 1024 === 0 ? (Math.round(v / 1024) + 'k') : String(v))));
+        }
+      });
+    }
+    return parts.join(', ');
+  }
+
+  function parsePerModelIntSpec(raw) {
+    var out = { defaultVal: 0, perModel: {} };
+    var parts = String(raw || '').split(/[,;\\n]+/);
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (!p) continue;
+      var eq = p.indexOf('=');
+      if (eq > 0) {
+        var mk = p.slice(0, eq).trim();
+        var mv = Math.round(Number(p.slice(eq + 1).trim()));
+        if (mk && mv > 0) out.perModel[mk] = mv;
+      } else {
+        var dv = Math.round(Number(p));
+        if (dv > 0) out.defaultVal = dv;
+      }
+    }
+    return out;
+  }
+
+  function formatPerModelIntSpec(defVal, perMap) {
+    var parts = [];
+    if (defVal > 0) parts.push(String(defVal));
+    if (perMap && typeof perMap === 'object') {
+      Object.keys(perMap).forEach(function (k) {
+        var v = Math.round(Number(perMap[k]));
+        if (v > 0) parts.push(k + '=' + v);
+      });
+    }
+    return parts.join(', ');
+  }
+
   function renderSingleProviderDetailHtml(p, cfg, defRoute) {
     var providers = (cfg && cfg.providers) || [];
     var profiles = (cfg && cfg.profiles) || [];
@@ -482,6 +751,12 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var filters = state.providerFilters || {};
     var advOpenMap = state.providerAdvOpen || {};
     var profListOpenMap = state.providerProfListOpen || {};
+    var searchMap = state.providerModelSearches || {};
+    var expandMap = state.providerModelExpanded || {};
+    var mediaExpandMap = state.providerMediaExpanded || {};
+    var addKeyOpenMap = state.providerAddKeyOpen || {};
+    var creditsMap = state.providerCredits || {};
+    var isOR = isUiOpenRouterProvider(p);
 
     var renderProfileRow = function (pr) {
       var isDefault = defRoute && defRoute.profileId === pr.id;
@@ -516,20 +791,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var allCatModels = Array.isArray(catEntry.models) ? catEntry.models : [];
     var isDemo = p.baseUrl === 'demo://local';
     var isOAuth = p.authType === 'oauth';
-    var siteUrl = resolveProviderWebsite(p);
-    var siteLabel = '';
-    if (siteUrl) {
-      try { siteLabel = new URL(siteUrl).hostname.replace(/^www\./, ''); } catch (e) {}
-    }
-    var statusBadge = isDemo
-      ? '<span class="badge badge-info">Demo</span>'
-      : isOAuth
-        ? (p.oauthStatus === 'expired' || p.oauthStatus === 'error'
-            ? '<span class="badge badge-warning">' + esc(t('OAuth 已过期', 'OAuth Expired')) + '</span>'
-            : '<span class="badge badge-success">OAuth · ' + esc(p.accountLabel || t('已连接', 'Connected')) + '</span>')
-        : (p.hasApiKey ? '<span class="badge badge-success">' + esc(t('Key 已配', 'Key Ready')) + '</span>' : '<span class="badge badge-warning">' + esc(t('未设 Key', 'No Key')) + '</span>');
 
-    // Accounts sub-section for OAuth providers (Magpie-style)
+    // Accounts section: OAuth accounts OR Magpie multi-API-key box
     var linkedAccts = isOAuth ? oauthAccounts.filter(function (a) { return a.providerId === p.id; }) : [];
     var accountsSectionHtml = '';
     if (isOAuth && p.oauthProviderId) {
@@ -590,86 +853,230 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         '</div>' +
         '</div>' +
         '</div>';
+    } else if (!isDemo) {
+      var keyList = (Array.isArray(p.apiKeys) && p.apiKeys.length > 0)
+        ? p.apiKeys
+        : (p.hasApiKey
+            ? [{ id: 'key-primary', keyPreview: p.keyPreview || '****', hasApiKey: true, protocol: 'any', active: true }]
+            : []);
+      var credInfo = creditsMap[p.id] || null;
+      var credPillHtml = credInfo
+        ? (credInfo.loading
+            ? '<span class="badge">' + esc(t('查询中...', 'Checking...')) + '</span>'
+            : (credInfo.ok
+                ? '<span class="mq-credits-pill">' + esc(t('剩余 $', 'Left $') + Number(credInfo.remainingCredits || 0).toFixed(2) + t(' · 已用 $', ' · Used $') + Number(credInfo.totalUsage || 0).toFixed(2)) + '</span>'
+                : '<span class="badge badge-danger" title="' + esc(credInfo.error || '') + '">' + esc(t('查询失败', 'Error')) + '</span>'))
+        : '';
+
+      var keyRowsHtml = keyList.map(function (ke, kIdx) {
+        var isActKey = ke.active !== false && (kIdx === 0 || keyList.every(function (x, xi) { return xi >= kIdx || x.active === false; }) || ke.active === true);
+        var concTxt = ke.concurrencyLimit > 0 ? (t('并发 ', 'Conc ') + ke.concurrencyLimit) : t('并发不限', 'Unlimited conc');
+        var spendTxt = ke.spendLimitUsd > 0 ? (t('上限 $', 'Limit $') + ke.spendLimitUsd) : t('无消费上限', 'No spend cap');
+        var protoVal = ke.protocol || 'any';
+        return (
+          '<div class="mq-key-row">' +
+          '<button type="button" class="mq-acct-check' + (isActKey ? ' active' : '') + '" data-key-activate="' + esc(p.id) + '" data-key-id="' + esc(ke.id) + '" title="' + esc(t('设为当前使用密钥', 'Use this key')) + '">&#10003;</button>' +
+          '<strong class="mono" style="font-size:12.5px">' + esc(ke.keyPreview || (ke.hasApiKey ? '****' : t('未设置', 'Unset'))) + '</strong>' +
+          (ke.label ? '<span class="badge">' + esc(ke.label) + '</span>' : '') +
+          '<button type="button" class="mq-icon-btn" style="width:22px;height:22px" data-key-copy="' + esc(ke.keyPreview || '') + '" title="' + esc(t('复制掩码标识', 'Copy mask')) + '">&#128203;</button>' +
+          '<button type="button" class="mq-icon-btn" style="width:22px;height:22px" data-edit-provider="' + esc(p.id) + '" title="' + esc(t('编辑密钥', 'Edit key')) + '">&#9998;</button>' +
+          '<select class="select mq-key-proto-select" data-select-compact="1" data-key-protocol="' + esc(p.id) + '" data-key-id="' + esc(ke.id) + '">' +
+          [['any', t('任意协议', 'Any protocol')], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['openai-responses', 'Responses']].map(function (opt) {
+            return '<option value="' + opt[0] + '"' + (protoVal === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+          }).join('') +
+          '</select>' +
+          '<span class="mq-key-meta-tag">' + esc(concTxt) + '</span>' +
+          '<span class="mq-key-meta-tag">' + esc(spendTxt) + '</span>' +
+          '<span class="spacer"></span>' +
+          (isOR && isActKey ? credPillHtml : '') +
+          (isOR && isActKey ? '<button type="button" class="btn btn-secondary btn-xs" data-check-or-credits="' + esc(p.id) + '" data-key-id="' + esc(ke.id) + '">' + esc(t('查询余额', 'Credits')) + '</button>' : '') +
+          (isActKey ? '<span class="badge badge-success">' + esc(t('使用中', 'Active')) + '</span>' : '<button type="button" class="btn btn-secondary btn-xs" data-key-activate="' + esc(p.id) + '" data-key-id="' + esc(ke.id) + '">' + esc(t('切换', 'Use')) + '</button>') +
+          (keyList.length > 1 ? '<button type="button" class="btn btn-ghost btn-xs" style="color:var(--danger)" data-key-del="' + esc(p.id) + '" data-key-id="' + esc(ke.id) + '">&times;</button>' : '') +
+          '</div>'
+        );
+      }).join('');
+
+      var isAddKeyOpen = Boolean(addKeyOpenMap[p.id]);
+      var addKeyFormHtml = isAddKeyOpen
+        ? '<div class="mq-key-inline-form">' +
+          '<div class="row" style="gap:7px;flex-wrap:wrap">' +
+          '<input class="input mono" id="newApiKeyVal_' + esc(p.id) + '" type="password" style="flex:1;min-width:180px;height:30px;font-size:12px" placeholder="sk-or-v1-..." />' +
+          '<input class="input" id="newApiKeyLabel_' + esc(p.id) + '" style="width:110px;height:30px;font-size:12px" placeholder="' + esc(t('备注（可选）', 'Label')) + '" />' +
+          '<select class="select" id="newApiKeyProto_' + esc(p.id) + '" style="width:108px;height:30px;font-size:11.5px">' +
+          '<option value="any">' + esc(t('任意协议', 'Any')) + '</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="openai-responses">Responses</option></select>' +
+          '</div>' +
+          '<div class="row" style="gap:7px;flex-wrap:wrap;justify-content:space-between">' +
+          '<div class="row" style="gap:7px">' +
+          '<input class="input" id="newApiKeyConc_' + esc(p.id) + '" type="number" min="0" style="width:110px;height:28px;font-size:11.5px" placeholder="' + esc(t('并发限制(0不限)', 'Conc (0=unlim)')) + '" />' +
+          '<input class="input" id="newApiKeySpend_' + esc(p.id) + '" type="number" min="0" step="0.5" style="width:120px;height:28px;font-size:11.5px" placeholder="' + esc(t('消费上限($)', 'Spend cap ($)')) + '" />' +
+          '</div>' +
+          '<div class="row" style="gap:6px">' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-toggle-add-key="' + esc(p.id) + '">' + esc(t('取消', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-xs" data-submit-add-key="' + esc(p.id) + '">' + esc(t('添加密钥', 'Add Key')) + '</button>' +
+          '</div></div></div>'
+        : '';
+
+      accountsSectionHtml =
+        '<div class="mq-section-row">' +
+        '<div class="mq-section-label">' + esc(t('账号', 'Account')) + '</div>' +
+        '<div class="mq-section-content">' +
+        '<div class="mq-accounts-box">' +
+        (keyRowsHtml || '<div class="mq-key-row" style="color:var(--text-muted);font-size:12px">' + esc(t('尚未添加 API 密钥，点击下方添加。', 'No API key added yet. Click below to add one.')) + '</div>') +
+        addKeyFormHtml +
+        '<button type="button" class="mq-acct-action" data-toggle-add-key="' + esc(p.id) + '"><span>&#65291;</span><span>' + esc(t('添加另一个密钥', 'Add another API key')) + '</span></button>' +
+        '</div>' +
+        '</div>' +
+        '</div>';
     }
 
+    var catByMod = getProviderCatalogByModality(p.id, cfg);
     var profileByModel = {};
     provProfiles.forEach(function (pr) { profileByModel[pr.model] = pr; });
-    var chatModels = allCatModels.filter(function (m) { return !m.modality || m.modality === 'chat'; });
-    var seenChat = {};
-    chatModels.forEach(function (m) { seenChat[m.id] = true; });
-    provProfiles.forEach(function (pr) {
-      if (!seenChat[pr.model]) {
-        seenChat[pr.model] = true;
-        chatModels.push({
-          id: pr.model,
-          displayName: pr.model,
-          modality: 'chat',
-          contextWindowTokens: pr.contextWindowTokens || 128000,
-          efforts: pr.efforts || [],
-          family: pr.model.replace(/-\d{8}$/, ''),
-          source: 'manual'
-        });
-      }
-    });
+    var chatModels = catByMod.chat;
+    var imageModels = catByMod.image;
+    var videoModels = catByMod.video;
+    var ttsModels = catByMod.tts;
+    var sttModels = catByMod.stt;
+    var rtModels = catByMod.realtime;
 
     var curFilter = filters[p.id] || 'provider';
-    var visibleChatModels = chatModels.slice();
-    if (curFilter === 'selected') {
-      visibleChatModels = chatModels.filter(function (m) { return Boolean(profileByModel[m.id]); });
-    } else if (curFilter === 'latest') {
-      var famSeen = {};
-      visibleChatModels = chatModels.filter(function (m) {
-        var fam = m.family || m.id;
-        if (famSeen[fam]) return false;
-        famSeen[fam] = true;
-        return true;
-      });
-    }
+    var modelSearchQ = String(searchMap[p.id] || '').trim().toLowerCase();
+    var allModalitiesList = chatModels.concat(imageModels, videoModels, ttsModels, sttModels, rtModels);
+    var totalAllCount = allModalitiesList.length;
+    var totalFreeCount = allModalitiesList.filter(isUiModelFree).length;
+    var isFilterActive = Boolean(modelSearchQ || curFilter === 'free' || curFilter === 'selected');
 
-    var chatChipsHtml = visibleChatModels.slice(0, 64).map(function (m) {
+    var visibleChatModels = filterProviderModelsList(chatModels, {
+      filter: curFilter,
+      searchQ: modelSearchQ,
+      modality: 'chat',
+      isSelectedFn: function (m) { return Boolean(profileByModel[m.id]); }
+    });
+
+    var isExpanded = Boolean(expandMap[p.id] || modelSearchQ);
+    var defaultLimit = isOR ? 18 : 28;
+    var slicedChatModels = isExpanded ? visibleChatModels : visibleChatModels.slice(0, defaultLimit);
+    var hasMoreChat = visibleChatModels.length > defaultLimit;
+
+    var renderOneChatChip = function (m) {
       var pr = profileByModel[m.id];
       var isSel = Boolean(pr);
       var isDef = pr && defRoute && defRoute.profileId === pr.id;
       var cls = 'mq-model-chip' + (isDef ? ' is-default' : (isSel ? ' selected' : ''));
       var ctxLabel = fmtShortCtx(m.contextWindowTokens || (pr && pr.contextWindowTokens) || 0);
-      var tip = m.id + (ctxLabel ? (' · ' + ctxLabel) : '') + (m.efforts && m.efforts.length ? (' · ' + m.efforts.join('/')) : '');
+      var isFreeChip = isUiModelFree(m);
+      var chipPricing = getUiModelPricing(m, pr);
+      var priceLbl = (!isFreeChip && chipPricing) ? fmtPriceShort(chipPricing) : '';
+      var disp = m.displayName || m.id;
+      var tip = m.id + (ctxLabel ? (' · ' + ctxLabel) : '') + (chipPricing ? (' · ' + fmtPriceTooltip(chipPricing)) : '') + (m.efforts && m.efforts.length ? (' · ' + m.efforts.join('/')) : '');
       return (
-        '<span class="' + cls + '" title="' + esc(tip) + '" data-toggle-model-chip="' + esc(p.id) + '" data-model-id="' + esc(m.id) + '" data-model-name="' + esc(m.displayName || m.id) + '" data-model-ctx="' + esc(String(m.contextWindowTokens || 128000)) + '">' +
-        (isDef ? '&#10003; ' : (isSel ? '&#10003; ' : '')) +
-        '<span>' + esc(m.displayName || m.id) + '</span>' +
-        (ctxLabel ? '<span style="font-size:10.5px;opacity:0.7">' + esc(ctxLabel) + '</span>' : '') +
-        '<button type="button" class="mq-chip-star" data-apply-default="' + esc(p.id) + '" data-apply-target="chat" data-apply-model="' + esc(m.id) + '" data-apply-name="' + esc(m.displayName || m.id) + '" title="' + esc(t('设为默认对话模型', 'Set as default chat model')) + '">' + (isDef ? '&#9733;' : '&#9734;') + '</button>' +
+        '<span class="' + cls + '" style="height:auto;min-height:27px;padding:3px 9px;gap:5px" title="' + esc(tip) + '" data-toggle-model-chip="' + esc(p.id) + '" data-model-id="' + esc(m.id) + '" data-model-name="' + esc(disp) + '" data-model-ctx="' + esc(String(m.contextWindowTokens || 128000)) + '">' +
+        ((isDef || isSel) ? '&#10003;' : '') +
+        '<span>' + esc(disp) + '</span>' +
+        (disp !== m.id && isOR ? '<span class="mq-chip-id">' + esc(m.id) + '</span>' : '') +
+        (isFreeChip ? '<span class="mq-chip-free">' + esc(t('免费', 'Free')) + '</span>' : '') +
+        (priceLbl ? '<span class="mq-chip-price">' + esc(priceLbl) + '</span>' : '') +
+        (ctxLabel ? '<span class="mq-chip-ctx">' + esc(ctxLabel) + '</span>' : '') +
+        '<button type="button" class="mq-chip-star" data-apply-default="' + esc(p.id) + '" data-apply-target="chat" data-apply-model="' + esc(m.id) + '" data-apply-name="' + esc(disp) + '" title="' + esc(t('设为默认对话模型', 'Set as default chat model')) + '">' + (isDef ? '&#9733;' : '&#9734;') + '</button>' +
         '</span>'
       );
-    }).join('');
+    };
 
-    var imageModels = allCatModels.filter(function (m) { return m.modality === 'image'; });
-    var sttModels = allCatModels.filter(function (m) { return m.modality === 'stt'; });
-    var ttsModels = allCatModels.filter(function (m) { return m.modality === 'tts'; });
-    var rtModels = allCatModels.filter(function (m) { return m.modality === 'realtime'; });
-
-    var renderMediaChipsRow = function (label, target, items, curSec, addLabel) {
-      if (!items || items.length === 0) {
-        if (target !== 'image') return '';
+    var chatChipsHtml = '';
+    if (slicedChatModels.length === 0) {
+      chatChipsHtml = '<span style="font-size:12px;color:var(--text-muted)">' + esc(isFilterActive ? t('当前筛选下无匹配对话模型', 'No matching chat models') : t('暂无语言模型，点击下方「重新获取模型」。', 'No chat models yet. Click Refetch models below.')) + '</span>';
+    } else if (isOR) {
+      var groupMap = {};
+      var groupOrder = [];
+      slicedChatModels.forEach(function (m) {
+        var g = resolveUiVendorGroup(m);
+        if (!groupMap[g]) {
+          groupMap[g] = [];
+          groupOrder.push(g);
+        }
+        groupMap[g].push(m);
+      });
+      var otherIdx = groupOrder.indexOf(t('其他', 'Other'));
+      if (otherIdx !== -1) {
+        groupOrder.splice(otherIdx, 1);
+        groupOrder.push(t('其他', 'Other'));
       }
-      var chips = (items || []).map(function (m) {
-        var isBound = Boolean(curSec && curSec.enabled !== false && curSec.providerId === p.id && curSec.model === m.id);
+      chatChipsHtml = groupOrder.map(function (gName) {
         return (
-          '<button type="button" class="mq-media-chip' + (isBound ? ' active' : '') + '" data-apply-default="' + esc(p.id) + '" data-apply-target="' + esc(target) + '" data-apply-model="' + esc(m.id) + '" data-apply-name="' + esc(m.displayName || m.id) + '" title="' + esc(isBound ? t('当前已设为默认', 'Currently active default') : t('点击一键设为默认', 'Click to set as default')) + '">' +
-          (isBound ? '&#10003; ' : '') +
-          '<span>' + esc(m.displayName || m.id) + '</span>' +
-          (isBound ? '<span style="font-size:10px;opacity:0.85">' + esc(t('默认', 'Default')) + '</span>' : '') +
-          '</button>'
+          '<div class="mq-vendor-group">' +
+          '<div class="mq-vendor-group-label">' + esc(gName) + '</div>' +
+          '<div class="mq-model-grid">' + groupMap[gName].map(renderOneChatChip).join('') + '</div>' +
+          '</div>'
         );
       }).join('');
+    } else {
+      chatChipsHtml = '<div class="mq-model-grid">' + slicedChatModels.map(renderOneChatChip).join('') + '</div>';
+    }
+
+    var expandChatBtnHtml = hasMoreChat
+      ? '<div class="mq-expand-row"><button type="button" class="mq-expand-btn" data-toggle-model-expand="' + esc(p.id) + '">' +
+        '<span>' + esc(isExpanded ? t('收起列表', 'Collapse list') : t('展开列表（共 ' + visibleChatModels.length + ' 个）', 'Expand list (' + visibleChatModels.length + ')')) + '</span>' +
+        (isExpanded ? CHEV_UP_SVG : CHEV_DOWN_SVG) +
+        '</button></div>'
+      : '';
+
+    var renderMediaChipsRow = function (label, target, items, curSec, addLabel, forceShow) {
+      var allItems = items || [];
+      if (allItems.length === 0 && (!forceShow || isFilterActive)) return '';
+      var enabledIds = getProviderMediaEnabledIds(p, target, allItems, curSec);
+      var enabledSet = {};
+      enabledIds.forEach(function (sid) { enabledSet[sid] = true; });
+      var filteredItems = filterProviderModelsList(allItems, {
+        filter: curFilter,
+        searchQ: modelSearchQ,
+        modality: target,
+        isSelectedFn: function (m) { return Boolean(enabledSet[m.id]); }
+      });
+      if (isFilterActive && filteredItems.length === 0) return '';
+
+      var mExpKey = p.id + ':' + target;
+      var mExpanded = Boolean(mediaExpandMap[mExpKey] || modelSearchQ);
+      var mLimit = 18;
+      var visibleItems = mExpanded ? filteredItems : filteredItems.slice(0, mLimit);
+      var hasMoreM = filteredItems.length > mLimit;
+      var selectedTotalCount = allItems.filter(function (m) { return Boolean(enabledSet[m.id]); }).length;
+
+      var chips = visibleItems.map(function (m) {
+        var isBound = Boolean(curSec && curSec.enabled !== false && curSec.providerId === p.id && curSec.model === m.id);
+        var isChecked = Boolean(enabledSet[m.id]);
+        var isFreeM = isUiModelFree(m);
+        return (
+          '<span class="mq-media-chip' + (isChecked ? ' active' : '') + '" data-toggle-media-enabled="' + esc(p.id) + '" data-media-mod="' + esc(target) + '" data-model-id="' + esc(m.id) + '" title="' + esc(m.id + (isBound ? t(' · 当前默认', ' · Current default') : '')) + '">' +
+          (isChecked ? '&#10003; ' : '') +
+          '<span>' + esc(m.displayName || m.id) + '</span>' +
+          (isFreeM ? '<span class="mq-chip-free">' + esc(t('免费', 'Free')) + '</span>' : '') +
+          '<button type="button" class="mq-chip-star" data-apply-default="' + esc(p.id) + '" data-apply-target="' + esc(target) + '" data-apply-model="' + esc(m.id) + '" data-apply-name="' + esc(m.displayName || m.id) + '" title="' + esc(isBound ? t('当前默认', 'Current default') : t('设为默认 ' + label, 'Set as default ' + label)) + '">' + (isBound ? '&#9733;' : '&#9734;') + '</button>' +
+          '</span>'
+        );
+      }).join('');
+      var countHint = (filteredItems.length !== allItems.length)
+        ? t('匹配 ' + filteredItems.length + ' / ' + allItems.length + ' · 已选 ' + selectedTotalCount, 'Showing ' + filteredItems.length + '/' + allItems.length + ' · ' + selectedTotalCount + ' selected')
+        : t('已选 ' + selectedTotalCount + ' / ' + allItems.length, selectedTotalCount + '/' + allItems.length + ' selected');
+      var headerBtns = (filteredItems.length > 0)
+        ? '<div class="row" style="gap:6px;margin-bottom:4px">' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-media-select-all="' + esc(p.id) + '" data-media-mod="' + esc(target) + '">' + esc(t('全选', 'Select all')) + '</button>' +
+          '<button type="button" class="btn btn-secondary btn-xs" data-media-clear-all="' + esc(p.id) + '" data-media-mod="' + esc(target) + '">' + esc(t('全不选', 'Clear')) + '</button>' +
+          '<span style="font-size:11px;color:var(--text-muted)">' + esc(countHint) + '</span>' +
+          '</div>'
+        : '';
+      var expBtn = hasMoreM
+        ? '<div class="mq-expand-row"><button type="button" class="mq-expand-btn" data-toggle-media-expand="' + esc(mExpKey) + '"><span>' + esc(mExpanded ? t('收起', 'Collapse') : t('展开全部（共 ' + filteredItems.length + ' 个）', 'Expand all (' + filteredItems.length + ')')) + '</span>' + (mExpanded ? CHEV_UP_SVG : CHEV_DOWN_SVG) + '</button></div>'
+        : '';
       return (
         '<div class="mq-section-row">' +
         '<div class="mq-section-label">' + esc(label) + '</div>' +
         '<div class="mq-section-content">' +
+        headerBtns +
         '<div class="mq-model-grid">' +
         chips +
         '<button type="button" class="mq-model-chip" data-add-custom-modality="' + esc(p.id) + '" data-modality="' + esc(target) + '">+ ' + esc(addLabel) + '</button>' +
         '</div>' +
+        expBtn +
         '</div>' +
         '</div>'
       );
@@ -680,91 +1087,242 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var isProfListOpen = Boolean(profListOpenMap[p.id]);
     var firstProvProf = provProfiles[0] || null;
     var activeCtx = p.defaultContextWindowTokens || (firstProvProf && firstProvProf.contextWindowTokens) || 128000;
+    var allProfs = (cfg && cfg.profiles) || [];
+    var extraEps = p.extraEndpoints || {};
+    var headersTxt = formatProviderHeadersText(p.headers);
+    var ctxSpec = formatPerModelTokenSpec(p.defaultContextWindowTokens || 0, p.modelContextWindows);
+    var maxOutSpec = formatMaxOutputSpec(p);
+    var maxImgSpec = formatPerModelIntSpec(p.defaultMaxImagesPerRequest || 0, p.modelMaxImagesPerRequest);
+    var sumThreshSpec = formatPerModelTokenSpec(p.defaultSummaryThresholdTokens || 0, p.modelSummaryThresholds);
+
+    var epOpenAi = extraEps.openai || p.baseUrl;
+    var epAnthropic = extraEps.anthropic || (isOR ? 'https://openrouter.ai/api' : '');
+    var epVideo = extraEps.video || (isOR ? 'https://openrouter.ai/api/v1/videos' : '');
+    var epTts = extraEps.tts || (isOR ? 'https://openrouter.ai/api/v1/audio/speech' : '');
+    var epStt = extraEps.stt || (isOR ? 'https://openrouter.ai/api/v1/audio/transcriptions' : '');
 
     return (
       '<div class="magpie-prov-card" style="margin-bottom:0;border:0" data-provider-card="' + esc(p.id) + '">' +
-      '<div class="magpie-prov-head" style="border-radius:10px;border:1px solid var(--border-subtle);margin-bottom:12px">' +
-      '<div class="row" style="gap:9px;min-width:0;flex:1">' +
-      renderProviderIcon(resolveModelBrandKey(p.name, p.baseUrl, p.oauthProviderId || ''), 20, findPluginCustomSvg(p.id, p.oauthProviderId || '')) +
-      '<div style="min-width:0;flex:1">' +
-      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
-      '<strong style="font-size:14px">' + esc(p.name) + '</strong>' +
-      '<span class="badge">' + esc(p.apiFormat) + '</span>' +
-      statusBadge +
-      (siteLabel ? '<a class="mq-ext-link" href="' + esc(siteUrl) + '" target="_blank" rel="noopener">' + esc(siteLabel) + ' &#8599;</a>' : '') +
-      '</div>' +
-      '<div class="mono" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:460px">' + esc(p.baseUrl) + '</div>' +
-      '</div>' +
-      '</div>' +
-      '<div class="row" style="gap:6px">' +
-      '<button type="button" class="btn btn-secondary btn-xs" data-add-profile-for="' + esc(p.id) + '">+ ' + esc(t('模型', 'Model')) + '</button>' +
-      '<button type="button" class="btn btn-secondary btn-xs" data-sync-provider="' + esc(p.id) + '">' + esc(t('同步', 'Sync')) + '</button>' +
-      '<button type="button" class="btn btn-ghost btn-xs" data-edit-provider="' + esc(p.id) + '">' + esc(t('编辑', 'Edit')) + '</button>' +
-      (providers.length > 1 ? '<button type="button" class="btn btn-danger btn-xs" data-del-provider="' + esc(p.id) + '">' + esc(t('删除', 'Delete')) + '</button>' : '') +
-      '</div>' +
-      '</div>' +
-
       '<div class="magpie-prov-body" style="padding:2px 2px 6px">' +
+
+      /* Identity rows matching Magpie screenshot */
+      '<div class="mq-section-row">' +
+      '<div class="mq-section-label">' + esc(t('名称', 'Name')) + '</div>' +
+      '<div class="mq-section-content">' +
+      '<input class="input mq-identity-input" id="pdmProvName" value="' + esc(p.name) + '" placeholder="OpenRouter" />' +
+      '</div></div>' +
+      '<div class="mq-section-row">' +
+      '<div class="mq-section-label">ID</div>' +
+      '<div class="mq-section-content">' +
+      '<input class="input mono mq-identity-input" id="pdmProvId" value="' + esc(p.id) + '" readonly style="opacity:0.85" />' +
+      '<div class="mq-identity-hint">' + esc(t('Agent 里按 ' + p.id + '/... 选它的模型', 'Select models in Agent as ' + p.id + '/...')) + '</div>' +
+      '</div></div>' +
+
       accountsSectionHtml +
 
       '<div class="mq-section-row">' +
-      '<div class="mq-section-label">' + esc(t('语言模型', 'Models')) + '</div>' +
+      '<div class="mq-section-label">' + esc(t('模型', 'Models')) + '</div>' +
       '<div class="mq-section-content">' +
       '<div class="mq-filter-bar">' +
       '<button type="button" class="mq-filter-tab' + (curFilter === 'provider' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="provider">' + esc(t('供应商列表', 'Provider list')) + '</button>' +
       '<button type="button" class="mq-filter-tab' + (curFilter === 'selected' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="selected">' + esc(t('仅所选', 'Selected')) + '</button>' +
       '<button type="button" class="mq-filter-tab' + (curFilter === 'latest' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="latest">' + esc(t('每系最新', 'Latest')) + '</button>' +
-      '<button type="button" class="mq-filter-tab' + (curFilter === 'all' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="all">' + esc(t('全部', 'All')) + ' (' + chatModels.length + ')</button>' +
-      '<span class="spacer"></span>' +
-      '<button type="button" class="btn btn-ghost btn-xs" data-prov-select-all="' + esc(p.id) + '">' + esc(t('全选', 'All')) + '</button>' +
-      '<button type="button" class="btn btn-ghost btn-xs" data-prov-clear-all="' + esc(p.id) + '">' + esc(t('精简', 'Trim')) + '</button>' +
+      '<button type="button" class="mq-filter-tab' + (curFilter === 'free' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="free">' + esc(t('仅免费', 'Free') + (totalFreeCount > 0 ? (' (' + totalFreeCount + ')') : '')) + '</button>' +
+      '<button type="button" class="mq-filter-tab' + (curFilter === 'all' ? ' active' : '') + '" data-prov-filter="' + esc(p.id) + '" data-filter-val="all">' + esc(t('全部', 'All') + ' (' + totalAllCount + ')') + '</button>' +
       '</div>' +
-      '<div class="mq-model-grid">' +
-      (chatChipsHtml || '<span style="font-size:12px;color:var(--text-muted)">' + esc(t('暂无语言模型，点击下方「重新获取模型」。', 'No chat models yet. Click Refetch models below.')) + '</span>') +
+      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      '<input class="input" style="flex:1;min-width:160px;height:28px;font-size:12px;border-radius:7px" data-prov-model-search="' + esc(p.id) + '" value="' + esc(searchMap[p.id] || '') + '" placeholder="' + esc(t('筛选 ' + totalAllCount + ' 个模型（对话 / 图像 / 视频 / 语音）...', 'Filter ' + totalAllCount + ' models (chat / image / video / voice)...')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-prov-select-all="' + esc(p.id) + '">' + esc(t('全选', 'Select all')) + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-prov-clear-all="' + esc(p.id) + '">' + esc(t('全不选', 'Clear')) + '</button>' +
       '</div>' +
+      '<div id="provChatModelsArea_' + esc(p.id) + '">' + chatChipsHtml + expandChatBtnHtml + '</div>' +
       '<div class="mq-add-bar">' +
       '<input class="input mono" id="addModelInput_' + esc(p.id) + '" placeholder="' + esc(t('添加模型 ID...', 'Add model ID...')) + '" />' +
       '<button type="button" class="btn btn-secondary btn-xs" data-prov-add-model="' + esc(p.id) + '">' + esc(t('添加模型', 'Add')) + '</button>' +
       '<button type="button" class="btn btn-secondary btn-xs" data-sync-provider-inline="' + esc(p.id) + '">' + esc(t('重新获取模型', 'Refetch models')) + '</button>' +
       (firstProvProf ? '<button type="button" class="btn btn-secondary btn-xs" data-test-profile="' + esc(firstProvProf.id) + '">' + esc(t('测试模型', 'Test')) + '</button>' : '') +
-      '<button type="button" class="btn btn-ghost btn-xs" style="gap:4px" data-toggle-prof-list="' + esc(p.id) + '"><span>' + esc(isProfListOpen ? t('收起档案明细', 'Hide Profiles') : t('模型设置 (' + provProfiles.length + ')', 'Profiles (' + provProfiles.length + ')')) + '</span>' + (isProfListOpen ? CHEV_UP_SVG : CHEV_DOWN_SVG) + '</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs" style="gap:4px" data-toggle-prof-list="' + esc(p.id) + '"><span>' + esc(isProfListOpen ? t('收起设置', 'Hide Profiles') : t('模型设置', 'Model Settings')) + '</span>' + (isProfListOpen ? CHEV_UP_SVG : CHEV_DOWN_SVG) + '</button>' +
       '<span class="mq-sync-meta">' + esc(syncedTimeStr) + '</span>' +
+      '<button type="button" class="btn btn-ghost btn-xs" data-prov-clear-filter="' + esc(p.id) + '">' + esc(t('清除', 'Reset')) + '</button>' +
+      '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:5px;margin-top:2px">' +
+      '<label class="row" style="gap:7px;font-size:12px;color:var(--text-secondary);cursor:pointer;width:fit-content">' +
+      '<input type="checkbox" id="pdmOnlyViaRouting"' + (p.onlyViaRouting ? ' checked' : '') + ' />' +
+      '<span>' + esc(t('只通过路由分组使用', 'Only use via routing groups')) + '</span></label>' +
+      '<label class="row" style="gap:7px;font-size:12px;color:var(--text-secondary);cursor:pointer;width:fit-content">' +
+      '<input type="checkbox" id="pdmFetchModelsList"' + (p.fetchModelsList !== false ? ' checked' : '') + ' />' +
+      '<span>' + esc(t('拉取模型列表', 'Fetch model list')) + '</span></label>' +
+      '<span style="font-size:11px;color:var(--text-muted)">' + esc(t('Agent 看到的是已勾选的模型。', 'Agents see the checked models.')) + '</span>' +
       '</div>' +
       (isProfListOpen ? '<div class="mq-profiles-collapse">' + provProfiles.map(renderProfileRow).join('') + '</div>' : '') +
       '</div>' +
       '</div>' +
 
-      renderMediaChipsRow(t('图像模型', 'Image'), 'image', imageModels, mc.imageGen, t('自定义图像模型', 'Add image model')) +
-      renderMediaChipsRow(t('语音识别', 'STT'), 'stt', sttModels, mc.stt, t('自定义 STT 模型', 'Add STT model')) +
-      renderMediaChipsRow(t('语音合成', 'TTS'), 'tts', ttsModels, mc.tts, t('自定义 TTS 模型', 'Add TTS model')) +
-      renderMediaChipsRow(t('实时语音', 'Realtime'), 'realtime', rtModels, mc.realtimeVoice, t('自定义实时模型', 'Add realtime model')) +
+      renderMediaChipsRow(t('图像模型', 'Image'), 'image', imageModels, mc.imageGen, t('自定义图像模型', 'Add image model'), true) +
+      renderMediaChipsRow(t('视频模型', 'Video'), 'video', videoModels, mc.videoGen, t('自定义视频模型', 'Add video model'), isOR) +
+      renderMediaChipsRow(t('语音合成', 'TTS'), 'tts', ttsModels, mc.tts, t('自定义 TTS 模型', 'Add TTS model'), isOR) +
+      renderMediaChipsRow(t('语音识别', 'STT'), 'stt', sttModels, mc.stt, t('自定义 STT 模型', 'Add STT model'), isOR) +
+      renderMediaChipsRow(t('实时语音', 'Realtime'), 'realtime', rtModels, mc.realtimeVoice, t('自定义实时模型', 'Add realtime model'), false) +
 
       '<div class="mq-section-row">' +
-      '<div class="mq-section-label">' + esc(t('端点', 'Endpoint')) + '</div>' +
+      '<div class="mq-section-label">' + esc(t('端点', 'Endpoints')) + '</div>' +
       '<div class="mq-section-content">' +
+      '<div class="mq-endpoint-grid">' +
+      '<span class="mq-endpoint-label">OpenAI</span><span class="mq-endpoint-url">' + esc(epOpenAi) + '</span>' +
+      (epAnthropic ? '<span class="mq-endpoint-label">Anthropic</span><span class="mq-endpoint-url">' + esc(epAnthropic) + '</span>' : '') +
+      (epVideo ? '<span class="mq-endpoint-label">Video</span><span class="mq-endpoint-url">' + esc(epVideo) + '</span>' : '') +
+      (epTts ? '<span class="mq-endpoint-label">TTS</span><span class="mq-endpoint-url">' + esc(epTts) + '</span>' : '') +
+      (epStt ? '<span class="mq-endpoint-label">STT</span><span class="mq-endpoint-url">' + esc(epStt) + '</span>' : '') +
+      '</div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap">' +
-      '<span class="badge">' + esc(p.apiFormat === 'openai-responses' ? 'Responses' : p.apiFormat === 'anthropic' ? 'Anthropic' : 'OpenAI') + '</span>' +
-      '<span class="mono" style="font-size:12px;color:var(--text-primary)">' + esc(p.baseUrl) + '</span>' +
       (firstProvProf ? '<button type="button" class="btn btn-secondary btn-xs" data-test-profile="' + esc(firstProvProf.id) + '">' + esc(t('测试', 'Test')) + '</button>' : '') +
       '<button type="button" class="btn btn-ghost btn-xs" style="gap:4px" data-toggle-prov-adv="' + esc(p.id) + '"><span>' + esc(t('高级', 'Advanced')) + '</span>' + (isAdvOpen ? CHEV_UP_SVG : CHEV_DOWN_SVG) + '</button>' +
       '</div>' +
       (isAdvOpen
-        ? '<div class="mq-adv-panel">' +
-          '<div class="row" style="gap:10px;align-items:center">' +
-          '<span style="font-size:12px;color:var(--text-secondary);min-width:72px">' + esc(t('上下文窗口', 'Context')) + '</span>' +
-          '<div class="mq-ctx-pills">' +
-          [128000, 200000, 256000, 400000, 512000, 1000000].map(function (cVal) {
-            return '<button type="button" class="mq-ctx-pill' + (activeCtx === cVal ? ' active' : '') + '" data-apply-ctx="' + esc(p.id) + '" data-ctx-val="' + cVal + '">' + fmtShortCtx(cVal) + '</button>';
-          }).join('') +
+        ? '<div class="mq-adv-panel" style="display:flex;flex-direction:column;gap:10px">' +
+          '<div class="field-group" style="margin:0"><label class="field-label">' + esc(t('自定义请求头（每行 Key: Value）', 'Custom Headers (one Key: Value per line)')) + '</label>' +
+          '<textarea class="textarea mono" id="pdmAdvHeaders" rows="2" style="font-size:11.5px;min-height:54px" placeholder="' + esc(isOR ? 'HTTP-Referer: https://rokbot.dev\\nX-Title: RokBot' : 'X-Custom-Header: value') + '">' + esc(headersTxt) + '</textarea></div>' +
+          '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+          '<div class="field-group" style="margin:0;width:150px"><label class="field-label">' + esc(t('超时（秒）', 'Timeout (sec)')) + '</label>' +
+          '<input class="input mono" id="pdmAdvTimeoutSec" type="number" min="5" max="600" placeholder="120" value="' + esc(p.timeoutMs ? String(Math.round(p.timeoutMs / 1000)) : '') + '" /></div>' +
+          '<div class="field-group" style="margin:0;flex:1;min-width:180px"><label class="field-label">' + esc(t('官网 URL', 'Website URL')) + '</label>' +
+          '<input class="input mono" id="pdmAdvWebsiteUrl" placeholder="https://..." value="' + esc(p.websiteUrl || '') + '" /></div>' +
           '</div>' +
-          '</div>' +
-          '<div class="row" style="gap:10px;align-items:center">' +
-          '<span style="font-size:12px;color:var(--text-secondary);min-width:72px">' + esc(t('快捷添加', 'Quick Add')) + '</span>' +
-          '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="stt">+ STT</button>' +
-          '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="tts">+ TTS</button>' +
-          '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="realtime">+ Realtime</button>' +
+          '<div style="font-size:11.5px;font-weight:600;color:var(--text-secondary)">' + esc(t('更多端点（可选）', 'More Endpoints (optional)')) + '</div>' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:7px">' +
+          '<input class="input mono" id="pdmEpOpenai" style="height:30px;font-size:11.5px" placeholder="OpenAI Chat URL" value="' + esc(extraEps.openai || '') + '" />' +
+          '<input class="input mono" id="pdmEpResponses" style="height:30px;font-size:11.5px" placeholder="Responses URL" value="' + esc(extraEps['openai-responses'] || '') + '" />' +
+          '<input class="input mono" id="pdmEpAnthropic" style="height:30px;font-size:11.5px" placeholder="Anthropic URL" value="' + esc(extraEps.anthropic || '') + '" />' +
+          '<input class="input mono" id="pdmEpImage" style="height:30px;font-size:11.5px" placeholder="Image URL" value="' + esc(extraEps.image || '') + '" />' +
+          '<input class="input mono" id="pdmEpVideo" style="height:30px;font-size:11.5px" placeholder="Video URL" value="' + esc(extraEps.video || '') + '" />' +
+          '<input class="input mono" id="pdmEpStt" style="height:30px;font-size:11.5px" placeholder="STT URL" value="' + esc(extraEps.stt || '') + '" />' +
+          '<input class="input mono" id="pdmEpTts" style="height:30px;font-size:11.5px" placeholder="TTS URL" value="' + esc(extraEps.tts || '') + '" />' +
           '</div>' +
           '</div>'
+        : '') +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-section-row">' +
+      '<div class="mq-section-label">' + esc(t('路由', 'Routing')) + '</div>' +
+      '<div class="mq-section-content" style="display:flex;flex-direction:column;gap:8px">' +
+      '<div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<span style="font-size:12px;color:var(--text-secondary);min-width:60px">' + esc(t('错误', 'Errors')) + '</span>' +
+      '<select class="select" id="pdmErrorHandling" style="width:168px;height:30px;font-size:12px">' +
+      '<option value="host"' + ((p.errorHandling || 'host') === 'host' ? ' selected' : '') + '>' + esc(t('由 RokBot 处理', 'Handled by RokBot')) + '</option>' +
+      '<option value="passthrough"' + (p.errorHandling === 'passthrough' ? ' selected' : '') + '>' + esc(t('直接透传', 'Pass through')) + '</option>' +
+      '</select>' +
+      '</div>' +
+      '<div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<span style="font-size:12px;color:var(--text-secondary);min-width:60px">' + esc(t('流式输出', 'Streaming')) + '</span>' +
+      '<label class="row" style="gap:7px;font-size:12px;color:var(--text-secondary);cursor:pointer">' +
+      '<input type="checkbox" id="pdmStreamEnabled"' + (p.streamEnabled !== false ? ' checked' : '') + ' />' +
+      '<span>' + esc(t('让服务商流式返回回复', 'Stream replies from provider')) + '</span></label>' +
+      '</div>' +
+      '<div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<span style="font-size:12px;color:var(--text-secondary);min-width:60px">' + esc(t('备用', 'Fallback')) + '</span>' +
+      '<select class="select" id="pdmFallbackProfile" style="flex:1;min-width:200px;height:30px;font-size:12px">' +
+      '<option value="">' + esc(t('添加模型或路由组（沿用全局备用链）', 'None (use global fallback chain)')) + '</option>' +
+      allProfs.filter(function (pr) { return pr.providerId !== p.id; }).map(function (pr) {
+        return '<option value="' + esc(pr.id) + '"' + (p.fallbackProfileId === pr.id ? ' selected' : '') + '>' + esc(pr.name + ' (' + pr.model + ')') + '</option>';
+      }).join('') +
+      '</select>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-section-row">' +
+      '<div class="mq-section-label">' + esc(t('模型', 'Model')) + '</div>' +
+      '<div class="mq-section-content" style="display:flex;flex-direction:column;gap:9px">' +
+      '<div style="display:flex;flex-direction:column;gap:5px">' +
+      '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('上下文窗口', 'Context Window')) + '</span>' +
+      '<input class="input mono" id="pdmCtxInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 128k，或 gpt-6=1m，逗号分隔', 'e.g. 128k, or gpt-6=1m')) + '" value="' + esc(ctxSpec) + '" /></div>' +
+      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      [128000, 200000, 256000, 400000, 512000, 1000000].map(function (cVal) {
+        return '<button type="button" class="mq-ctx-pill' + (activeCtx === cVal ? ' active' : '') + '" data-apply-ctx="' + esc(p.id) + '" data-ctx-val="' + cVal + '">' + fmtShortCtx(cVal) + '</button>';
+      }).join('') +
+      '</div>' +
+      '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:5px">' +
+      '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('最大输出', 'Max Output')) + '</span>' +
+      '<input class="input mono" id="pdmMaxOutInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 32k，或 gpt-6=128k，逗号分隔', 'e.g. 32k, or gpt-6=128k')) + '" value="' + esc(maxOutSpec) + '" /></div>' +
+      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      [8192, 16384, 32768, 65536, 131072].map(function (mVal) {
+        var lbl = mVal >= 1024 ? (Math.round(mVal / 1024) + 'K') : String(mVal);
+        return '<button type="button" class="mq-ctx-pill' + (p.defaultMaxOutputTokens === mVal ? ' active' : '') + '" data-pdm-maxout-pill="' + mVal + '">' + lbl + '</button>';
+      }).join('') +
+      '</div>' +
+      '</div>' +
+      '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('每次请求的图片数', 'Images / Request')) + '</span>' +
+      '<input class="input mono" id="pdmMaxImgInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('例如 8，或 gemini-3-flash=10，逗号分隔', 'e.g. 8, or gemini-3-flash=10')) + '" value="' + esc(maxImgSpec) + '" /></div>' +
+      '<div style="display:flex;flex-direction:column;gap:5px">' +
+      '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('压缩阈值', 'Compaction')) + '</span>' +
+      '<input class="input mono" id="pdmSummaryThreshInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 500k，或 deepseek-v4-flash=272k，逗号分隔', 'e.g. 500k, or model=272k')) + '" value="' + esc(sumThreshSpec) + '" /></div>' +
+      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      [128000, 200000, 272000, 500000, 1000000].map(function (sVal) {
+        return '<button type="button" class="mq-ctx-pill' + (p.defaultSummaryThresholdTokens === sVal ? ' active' : '') + '" data-pdm-sum-pill="' + sVal + '">' + fmtShortCtx(sVal) + '</button>';
+      }).join('') +
+      '</div>' +
+      '</div>' +
+      '<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('快捷添加', 'Quick Add')) + '</span>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="image">+ Image</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="video">+ Video</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="stt">+ STT</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="tts">+ TTS</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-add-custom-modality="' + esc(p.id) + '" data-modality="realtime">+ Realtime</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-section-row">' +
+      '<div class="mq-section-label">' + esc(t('账单与费用', 'Billing')) + '</div>' +
+      '<div class="mq-section-content" style="display:flex;flex-direction:column;gap:8px">' +
+      '<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between">' +
+      '<div class="row" style="gap:8px;align-items:center">' +
+      '<select class="select" id="pdmBillingCurrency" style="width:108px;height:28px;font-size:12px">' +
+      '<option value="USD"' + ((p.billingCurrency || 'USD') === 'USD' ? ' selected' : '') + '>USD ($)</option>' +
+      '<option value="CNY"' + (p.billingCurrency === 'CNY' ? ' selected' : '') + '>CNY (¥)</option>' +
+      '</select>' +
+      (function () {
+        var meta = (state.modelResp && state.modelResp.pricingCatalogMeta) || {};
+        var lbl = meta.cacheReady
+          ? ('models.dev · ' + meta.modelCount + t(' 条价格', ' prices'))
+          : (t('内置预置 · ', 'Builtin · ') + (meta.builtinCount || 90) + t(' 款', ' models'));
+        return '<span class="badge">' + esc(lbl) + '</span>';
+      })() +
+      '</div>' +
+      '<button type="button" class="btn btn-secondary btn-xs" data-sync-pricing-catalog="1">' + esc(t('拉取 models.dev 价格表', 'Sync models.dev Prices')) + '</button>' +
+      '</div>' +
+      (provProfiles.length > 0
+        ? '<div style="border:1px solid var(--border-subtle);border-radius:10px;overflow:hidden;background:var(--bg-card)">' +
+          '<table class="mq-billing-table"><thead><tr>' +
+          '<th>' + esc(t('模型', 'Model')) + '</th>' +
+          '<th>' + esc(t('上下文', 'Ctx')) + '</th>' +
+          '<th>' + esc(t('输入 / 输出 ($/1M)', 'In / Out (/1M)')) + '</th>' +
+          '<th>' + esc(t('缓存读', 'CacheR')) + '</th>' +
+          '<th>' + esc(t('来源', 'Source')) + '</th>' +
+          '<th></th>' +
+          '</tr></thead><tbody>' +
+          provProfiles.slice(0, 16).map(function (pr) {
+            var pCtx = fmtShortCtx(pr.contextWindowTokens) || '—';
+            var pp = pr.pricing;
+            var pSym = (pp && pp.currency === 'CNY') ? '¥' : '$';
+            var pInOut = pp ? ((pp.input === 0 && pp.output === 0) ? t('免费', 'Free') : (pSym + fmtPriceNum(pp.input) + ' / ' + pSym + fmtPriceNum(pp.output))) : '—';
+            var pCR = (pp && pp.cacheRead != null) ? (pSym + fmtPriceNum(pp.cacheRead)) : '—';
+            var pSrc = pp ? priceSourceLabel(pp.source) : '';
+            return (
+              '<tr>' +
+              '<td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(pr.model) + '">' + esc(pr.model) + '</td>' +
+              '<td><button type="button" class="route-tune-pill" data-quick-tune-profile="' + esc(pr.id) + '">' + esc(pCtx) + '</button></td>' +
+              '<td class="mono">' + esc(pInOut) + '</td>' +
+              '<td class="mono" style="color:var(--text-muted)">' + esc(pCR) + '</td>' +
+              '<td>' + (pSrc ? '<span class="badge">' + esc(pSrc) + '</span>' : '—') + '</td>' +
+              '<td style="text-align:right"><button type="button" class="btn btn-ghost btn-xs" data-quick-tune-profile="' + esc(pr.id) + '">' + esc(t('编辑', 'Edit')) + '</button></td>' +
+              '</tr>'
+            );
+          }).join('') +
+          '</tbody></table></div>'
         : '') +
       '</div>' +
       '</div>' +
@@ -813,6 +1371,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var capPills = '';
       if (isDefProv) capPills += '<span class="mq-prov-bound-pill">&#9733; ' + esc(t('默认对话', 'Chat')) + '</span>';
       if (mc.imageGen && mc.imageGen.enabled !== false && mc.imageGen.providerId === p.id) capPills += '<span class="mq-prov-bound-pill">' + esc(t('图像', 'Image')) + '</span>';
+      if (mc.videoGen && mc.videoGen.enabled !== false && mc.videoGen.providerId === p.id) capPills += '<span class="mq-prov-bound-pill">' + esc(t('视频', 'Video')) + '</span>';
       if (mc.stt && mc.stt.enabled !== false && mc.stt.providerId === p.id) capPills += '<span class="mq-prov-bound-pill">STT</span>';
       if (mc.tts && mc.tts.enabled !== false && mc.tts.providerId === p.id) capPills += '<span class="mq-prov-bound-pill">TTS</span>';
       if (mc.realtimeVoice && mc.realtimeVoice.enabled !== false && mc.realtimeVoice.providerId === p.id) capPills += '<span class="mq-prov-bound-pill">Realtime</span>';
@@ -820,9 +1379,9 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       return (
         '<div class="mq-connected-card" role="button" tabindex="0" data-open-provider-detail="' + esc(p.id) + '">' +
         '<div class="mq-connected-head">' +
-        renderProviderIcon(bKey, 19, customSvg) +
+        renderProviderIcon(p.iconKey || bKey, 19, p.iconDataUrl || customSvg) +
         '<span class="mq-connected-name">' + esc(p.name) + '</span>' +
-        statusDot +
+        (p.enabled === false ? '<span class="badge badge-warning">' + esc(t('已停用', 'Off')) + '</span>' : statusDot) +
         '<span class="spacer"></span>' +
         '<button type="button" class="btn btn-secondary btn-xs" style="height:22px;padding:0 8px;font-size:11px" data-sync-provider-card="' + esc(p.id) + '">' + esc(t('同步', 'Sync')) + '</button>' +
         '</div>' +
@@ -862,24 +1421,33 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var bKey = resolveModelBrandKey(p.name, p.baseUrl, p.oauthProviderId || '');
     var customSvg = findPluginCustomSvg(p.id, p.oauthProviderId || '');
     var siteUrl = resolveProviderWebsite(p);
+    var siteHost = '';
+    if (siteUrl) {
+      try { siteHost = new URL(siteUrl).hostname.replace(/^www\\./, ''); } catch (e) {}
+    }
     var titleHtml =
-      '<div class="row" style="gap:9px;align-items:center">' +
-      renderProviderIcon(bKey, 20, customSvg) +
+      '<div class="row" style="gap:9px;align-items:center;flex:1">' +
+      renderProviderIcon(p.iconKey || bKey, 20, p.iconDataUrl || customSvg) +
       '<strong style="font-size:15.5px">' + esc(p.name) + '</strong>' +
-      '<span class="badge">' + esc(p.apiFormat) + '</span>' +
-      (siteUrl ? '<a class="mq-ext-link" href="' + esc(siteUrl) + '" target="_blank" rel="noopener">' + esc(t('官网 ↗', 'Site ↗')) + '</a>' : '') +
+      '<span class="spacer"></span>' +
+      (siteUrl ? '<a class="mq-ext-link" href="' + esc(siteUrl) + '" target="_blank" rel="noopener">' + esc(siteHost || t('官网', 'Site')) + ' &#8599;</a>' : '') +
+      '<label class="switch" title="' + esc(t('启用/停用该服务商', 'Enable/disable provider')) + '"><input type="checkbox" id="pdmEnabledSwitch"' + (p.enabled !== false ? ' checked' : '') + ' /><span class="switch-track"></span></label>' +
       '</div>';
 
     var body =
       '<div id="providerDetailModalContent">' +
       renderSingleProviderDetailHtml(p, cfg, defRoute) +
       '</div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle)">' +
-      '<div class="row" style="gap:6px">' +
-      ((cfg.providers || []).length > 1 ? '<button type="button" class="btn btn-danger btn-xs" id="pdmDeleteBtn">' + esc(t('删除服务商', 'Delete Provider')) + '</button>' : '') +
-      '<button type="button" class="btn btn-secondary btn-xs" id="pdmEditBtn">' + esc(t('编辑凭据', 'Edit Credentials')) + '</button>' +
+      '<div class="row" style="justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);flex-wrap:wrap;gap:8px">' +
+      '<div class="row" style="gap:10px">' +
+      ((cfg.providers || []).length > 1 ? '<button type="button" class="btn btn-ghost btn-xs" style="color:var(--danger)" id="pdmDeleteBtn">' + esc(t('移除', 'Remove')) + '</button>' : '') +
+      '<button type="button" class="btn btn-ghost btn-xs" id="pdmAddAnotherBtn">' + esc(t('再添加一个 ' + p.name, 'Add another ' + p.name)) + '</button>' +
+      '<button type="button" class="btn btn-ghost btn-xs" id="pdmDuplicateBtn">' + esc(t('复制', 'Duplicate')) + '</button>' +
       '</div>' +
-      '<button type="button" class="btn btn-sm" id="pdmCloseBtn">' + esc(t('完成', 'Done')) + '</button>' +
+      '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="pdmCloseBtn">' + esc(t('关闭', 'Close')) + '</button>' +
+      '<button type="button" class="btn btn-sm" id="pdmSaveAdvBtn">' + esc(t('保存', 'Save')) + '</button>' +
+      '</div>' +
       '</div>';
 
     openModal(p.name, body, function (close) {
@@ -891,13 +1459,134 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var closeBtn = document.getElementById('modalCloseBtn');
       if (closeBtn) closeBtn.onclick = wrappedClose;
       var backdrop = document.getElementById('modalBackdrop');
-      if (backdrop) backdrop.onclick = function (e) { if (e.target && e.target.id === 'modalBackdrop') wrappedClose(); };
+      bindModalBackdropClose(backdrop, wrappedClose);
       var pdmClose = document.getElementById('pdmCloseBtn');
       if (pdmClose) pdmClose.onclick = wrappedClose;
+      var pdmSaveAdv = document.getElementById('pdmSaveAdvBtn');
+      if (pdmSaveAdv) pdmSaveAdv.onclick = async function () {
+        var nextCfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var target = (nextCfg.providers || []).find(function (x) { return x.id === providerId; });
+        if (!target) return;
+        var enEl = document.getElementById('pdmEnabledSwitch');
+        if (enEl) target.enabled = Boolean(enEl.checked);
+        var nmEl = document.getElementById('pdmProvName');
+        if (nmEl && nmEl.value.trim()) target.name = nmEl.value.trim();
+        var fbEl = document.getElementById('pdmFallbackProfile');
+        if (fbEl) target.fallbackProfileId = fbEl.value.trim() || '';
+        var ovrEl = document.getElementById('pdmOnlyViaRouting');
+        if (ovrEl) target.onlyViaRouting = Boolean(ovrEl.checked);
+        var fmlEl = document.getElementById('pdmFetchModelsList');
+        if (fmlEl) target.fetchModelsList = Boolean(fmlEl.checked);
+        var seEl = document.getElementById('pdmStreamEnabled');
+        if (seEl) target.streamEnabled = Boolean(seEl.checked);
+        var ehEl = document.getElementById('pdmErrorHandling');
+        if (ehEl) target.errorHandling = ehEl.value === 'passthrough' ? 'passthrough' : 'host';
+        var curEl = document.getElementById('pdmBillingCurrency');
+        if (curEl) target.billingCurrency = curEl.value === 'CNY' ? 'CNY' : 'USD';
+        var ctxEl = document.getElementById('pdmCtxInput');
+        if (ctxEl) {
+          var ctxSpec = parsePerModelTokenSpec(ctxEl.value);
+          target.defaultContextWindowTokens = ctxSpec.defaultVal || 0;
+          target.modelContextWindows = Object.keys(ctxSpec.perModel).length > 0 ? ctxSpec.perModel : null;
+          if (Object.keys(ctxSpec.perModel).length > 0 && Array.isArray(nextCfg.profiles)) {
+            nextCfg.profiles = nextCfg.profiles.map(function (pr) {
+              if (pr.providerId !== providerId) return pr;
+              var overrideCtx = ctxSpec.perModel[pr.model];
+              if (!overrideCtx || !(overrideCtx > 0)) return pr;
+              var nextSum = pr.summaryThresholdTokens && pr.summaryThresholdTokens < overrideCtx
+                ? pr.summaryThresholdTokens
+                : Math.round(overrideCtx * 0.75);
+              return Object.assign({}, pr, { contextWindowTokens: overrideCtx, summaryThresholdTokens: nextSum, contextMode: 'manual' });
+            });
+          }
+        }
+        var moEl = document.getElementById('pdmMaxOutInput');
+        if (moEl) {
+          var moSpec = parseMaxOutputSpec(moEl.value);
+          target.defaultMaxOutputTokens = moSpec.defaultMax || 0;
+          target.modelMaxOutputTokens = Object.keys(moSpec.perModel).length > 0 ? moSpec.perModel : null;
+        }
+        var miEl = document.getElementById('pdmMaxImgInput');
+        if (miEl) {
+          var miSpec = parsePerModelIntSpec(miEl.value);
+          target.defaultMaxImagesPerRequest = miSpec.defaultVal || 0;
+          target.modelMaxImagesPerRequest = Object.keys(miSpec.perModel).length > 0 ? miSpec.perModel : null;
+        }
+        var stEl = document.getElementById('pdmSummaryThreshInput');
+        if (stEl) {
+          var stSpec = parsePerModelTokenSpec(stEl.value);
+          target.defaultSummaryThresholdTokens = stSpec.defaultVal || 0;
+          target.modelSummaryThresholds = Object.keys(stSpec.perModel).length > 0 ? stSpec.perModel : null;
+        }
+        var hdrEl = document.getElementById('pdmAdvHeaders');
+        if (hdrEl) {
+          var parsedHdrs = parseProviderHeadersText(hdrEl.value);
+          target.headers = Object.keys(parsedHdrs).length > 0 ? parsedHdrs : null;
+        }
+        var tmoEl = document.getElementById('pdmAdvTimeoutSec');
+        if (tmoEl) {
+          var tSec = Number(tmoEl.value || 0);
+          target.timeoutMs = tSec > 0 ? Math.round(tSec * 1000) : 0;
+        }
+        var webEl = document.getElementById('pdmAdvWebsiteUrl');
+        if (webEl && webEl.value.trim()) target.websiteUrl = webEl.value.trim();
+        var epMap = {
+          openai: 'pdmEpOpenai',
+          'openai-responses': 'pdmEpResponses',
+          anthropic: 'pdmEpAnthropic',
+          image: 'pdmEpImage',
+          video: 'pdmEpVideo',
+          stt: 'pdmEpStt',
+          tts: 'pdmEpTts'
+        };
+        if (document.getElementById('pdmEpOpenai')) {
+          var nextEps = {};
+          Object.keys(epMap).forEach(function (ek) {
+            var inp = document.getElementById(epMap[ek]);
+            if (inp && inp.value.trim()) nextEps[ek] = inp.value.trim();
+          });
+          target.extraEndpoints = Object.keys(nextEps).length > 0 ? nextEps : null;
+        }
+        try {
+          state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(nextCfg) });
+          toast(t('服务商设置已保存', 'Provider settings saved'), 'success');
+          refreshProviderDetailModal(providerId, saveCfg);
+        } catch (err) {
+          toast((err && err.message) || t('保存失败', 'Save failed'), 'danger');
+        }
+      };
       var pdmEdit = document.getElementById('pdmEditBtn');
       if (pdmEdit) pdmEdit.onclick = function () {
         var latestProv = (state.modelResp && state.modelResp.config && state.modelResp.config.providers || []).find(function (x) { return x.id === providerId; });
         openProviderModal(latestProv || p);
+      };
+      var pdmAddAnother = document.getElementById('pdmAddAnotherBtn');
+      if (pdmAddAnother) pdmAddAnother.onclick = function () {
+        var matchedPreset = findCommonOrPluginPreset(isUiOpenRouterProvider(p) ? 'openrouter-free' : p.id.replace(/^prov-/, ''));
+        if (matchedPreset) {
+          openQuickConnectModal(Object.assign({}, matchedPreset, { id: matchedPreset.id }));
+        } else {
+          openProviderModal(null);
+        }
+      };
+      var pdmDup = document.getElementById('pdmDuplicateBtn');
+      if (pdmDup) pdmDup.onclick = async function () {
+        var nextCfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var src = (nextCfg.providers || []).find(function (x) { return x.id === providerId; });
+        if (!src) return;
+        var newId = src.id + '-copy-' + Date.now().toString(36).slice(-4);
+        var cloned = Object.assign({}, src, { id: newId, name: src.name + ' (Copy)' });
+        delete cloned.apiKeys;
+        nextCfg.providers.push(cloned);
+        var srcProfs = (nextCfg.profiles || []).filter(function (pr) { return pr.providerId === providerId; }).slice(0, 4);
+        srcProfs.forEach(function (pr, idx) {
+          nextCfg.profiles.push(Object.assign({}, pr, { id: 'prof-' + newId + '-' + idx, providerId: newId, name: cloned.name + ' · ' + pr.model }));
+        });
+        try {
+          state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(nextCfg) });
+          toast(t('已复制服务商: ', 'Duplicated: ') + cloned.name, 'success');
+          openProviderDetailModal(newId);
+        } catch (err) { toast((err && err.message) || t('复制失败', 'Duplicate failed'), 'danger'); }
       };
       var pdmDel = document.getElementById('pdmDeleteBtn');
       if (pdmDel) pdmDel.onclick = function () {
@@ -922,13 +1611,35 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         });
       };
 
-      var saveCfg = async function (nextCfg) {
+      var saveCfg = async function (nextCfg, toastMsg) {
         state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(nextCfg) });
-        toast(t('模型与路由配置已应用', 'Model routing applied'), 'success');
+        if (toastMsg !== false) {
+          toast(typeof toastMsg === 'string' && toastMsg ? toastMsg : t('模型与路由配置已应用', 'Model routing applied'), 'success');
+        }
         refreshProviderDetailModal(providerId, saveCfg);
       };
       var contentEl = document.getElementById('providerDetailModalContent');
-      if (contentEl) bindModelsProviderListEvents(saveCfg, contentEl);
+      if (contentEl) {
+        var maxOutPills = contentEl.querySelectorAll('[data-pdm-maxout-pill]');
+        for (var mop = 0; mop < maxOutPills.length; mop++) {
+          maxOutPills[mop].onclick = function () {
+            var v = Number(this.getAttribute('data-pdm-maxout-pill') || 0);
+            var inp = document.getElementById('pdmMaxOutInput');
+            if (inp && v > 0) inp.value = (v >= 1024 ? (Math.round(v / 1024) + 'k') : String(v));
+            for (var j = 0; j < maxOutPills.length; j++) maxOutPills[j].classList.toggle('active', maxOutPills[j] === this);
+          };
+        }
+        var sumPills = contentEl.querySelectorAll('[data-pdm-sum-pill]');
+        for (var smpi = 0; smpi < sumPills.length; smpi++) {
+          sumPills[smpi].onclick = function () {
+            var v = Number(this.getAttribute('data-pdm-sum-pill') || 0);
+            var inp = document.getElementById('pdmSummaryThreshInput');
+            if (inp && v > 0) inp.value = (v >= 1000000 && v % 1000000 === 0 ? ((v / 1000000) + 'm') : (Math.round(v / 1000) + 'k'));
+            for (var j = 0; j < sumPills.length; j++) sumPills[j].classList.toggle('active', sumPills[j] === this);
+          };
+        }
+        bindModelsProviderListEvents(saveCfg, contentEl);
+      }
     }, { wide: true, titleHtml: titleHtml });
   }
 
@@ -940,9 +1651,30 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     if (contentEl && providerId) {
       var p = (cfg.providers || []).find(function (x) { return x.id === providerId; });
       if (p) {
+        var modalBodyEl = contentEl.closest ? contentEl.closest('.modal-body') : null;
+        var prevScrollTop = modalBodyEl ? modalBodyEl.scrollTop : 0;
         contentEl.innerHTML = renderSingleProviderDetailHtml(p, cfg, defRoute);
         enhanceCustomSelects(contentEl);
+        var maxOutPillsR = contentEl.querySelectorAll('[data-pdm-maxout-pill]');
+        for (var mopr = 0; mopr < maxOutPillsR.length; mopr++) {
+          maxOutPillsR[mopr].onclick = function () {
+            var v = Number(this.getAttribute('data-pdm-maxout-pill') || 0);
+            var inp = document.getElementById('pdmMaxOutInput');
+            if (inp && v > 0) inp.value = (v >= 1024 ? (Math.round(v / 1024) + 'k') : String(v));
+            for (var j = 0; j < maxOutPillsR.length; j++) maxOutPillsR[j].classList.toggle('active', maxOutPillsR[j] === this);
+          };
+        }
+        var sumPillsR = contentEl.querySelectorAll('[data-pdm-sum-pill]');
+        for (var spr = 0; spr < sumPillsR.length; spr++) {
+          sumPillsR[spr].onclick = function () {
+            var v = Number(this.getAttribute('data-pdm-sum-pill') || 0);
+            var inp = document.getElementById('pdmSummaryThreshInput');
+            if (inp && v > 0) inp.value = (v >= 1000000 && v % 1000000 === 0 ? ((v / 1000000) + 'm') : (Math.round(v / 1000) + 'k'));
+            for (var j = 0; j < sumPillsR.length; j++) sumPillsR[j].classList.toggle('active', sumPillsR[j] === this);
+          };
+        }
         bindModelsProviderListEvents(saveCfg, contentEl);
+        if (modalBodyEl) modalBodyEl.scrollTop = prevScrollTop;
       }
       renderPartial('modelsProviderList', renderModelsProviderListHtml(cfg, defRoute), function () {
         bindConnectedProviderCardEvents(saveCfg);
@@ -988,6 +1720,78 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     }
 
     var heroBrandKey = resolveProfileBrandKey(defProfile, defProvider);
+    var heroCtxLabel = (defProfile && defProfile.contextWindowTokens) ? fmtShortCtx(defProfile.contextWindowTokens) : t('未设置', 'Unset');
+    var heroSumLabel = (defProfile && defProfile.summaryThresholdTokens) ? fmtShortCtx(defProfile.summaryThresholdTokens) : '';
+    var heroPriceObj = defProfile ? defProfile.pricing : null;
+    var heroPriceStr = heroPriceObj ? fmtPriceShort(heroPriceObj) : t('定价未设', 'No price');
+    var heroPriceSrc = heroPriceObj ? priceSourceLabel(heroPriceObj.source) : '';
+    var heroIsFree = Boolean(heroPriceObj && Number(heroPriceObj.input) === 0 && Number(heroPriceObj.output) === 0);
+    var heroQuickTab = defProfile ? (state.heroQuickEditTab || null) : null;
+
+    var heroMetaPillsHtml = defProfile
+      ? '<div class="hero-meta-pills">' +
+        '<button type="button" class="hero-meta-pill' + (heroQuickTab === 'ctx' ? ' active' : '') + '" id="heroQuickCtxBtn" title="' + esc(t('快速修改当前使用模型的上下文窗口与压缩阈值', 'Quickly customize active model context window')) + '">' +
+        '<span>' + esc(t('上下文 ', 'Ctx ')) + '<strong>' + esc(heroCtxLabel) + '</strong>' + (heroSumLabel ? (' · ' + esc(t('压缩 ', 'Compact ')) + esc(heroSumLabel)) : '') + '</span>' +
+        '<span class="pill-src">' + esc(t('调整', 'Edit')) + '</span>' +
+        '</button>' +
+        '<button type="button" class="hero-meta-pill' + (heroIsFree ? ' is-free' : '') + (heroQuickTab === 'price' ? ' active' : '') + '" id="heroQuickPriceBtn" title="' + esc(heroPriceObj ? fmtPriceTooltip(heroPriceObj) : t('设置或同步每百万 Token 价格', 'Set or sync price per 1M tokens')) + '">' +
+        '<span class="mono">' + esc(heroPriceStr) + (heroIsFree ? '' : ' /1M') + '</span>' +
+        (heroPriceSrc ? '<span class="pill-src">' + esc(heroPriceSrc) + '</span>' : '') +
+        '</button>' +
+        '</div>'
+      : '';
+
+    var heroQuickEditorHtml = '';
+    if (defProfile && heroQuickTab) {
+      var curCtxTok = Number(defProfile.contextWindowTokens || 0);
+      var curSumTok = Number(defProfile.summaryThresholdTokens || 0);
+      var curCtxShort = curCtxTok ? (curCtxTok >= 1000000 && curCtxTok % 1000000 === 0 ? ((curCtxTok / 1000000) + 'm') : (curCtxTok % 1024 === 0 ? (Math.round(curCtxTok / 1024) + 'k') : String(curCtxTok))) : '';
+      var curSumShort = curSumTok ? (curSumTok >= 1000000 && curSumTok % 1000000 === 0 ? ((curSumTok / 1000000) + 'm') : (curSumTok % 1024 === 0 ? (Math.round(curSumTok / 1024) + 'k') : String(curSumTok))) : '';
+      var refHint = state.heroRefLookup && state.heroRefLookup.model === defProfile.model ? state.heroRefLookup : null;
+      var refHintHtml = '';
+      if (refHint && refHint.contextWindowTokens) {
+        refHintHtml = '<button type="button" class="btn btn-ghost btn-xs" id="heroApplyRefCtxBtn">' + esc(t('采用参考: ', 'Use ref: ') + fmtShortCtx(refHint.contextWindowTokens) + (refHint.source ? (' (' + refHint.source + ')') : '')) + '</button>';
+      }
+      var ctxPresetHtml = [64000, 128000, 200000, 256000, 400000, 512000, 1000000, 2000000].map(function (cv) {
+        var lbl = cv >= 1000000 ? ((cv / 1000000) + 'M') : (Math.round(cv / 1000) + 'K');
+        var isAct = curCtxTok === cv || (cv === 1000000 && curCtxTok >= 1000000 && curCtxTok <= 1050000);
+        return '<button type="button" class="mq-ctx-pill' + (isAct ? ' active' : '') + '" data-hero-ctx-preset="' + cv + '">' + lbl + '</button>';
+      }).join('');
+      var pCur = heroPriceObj || { input: 0, output: 0, currency: 'USD', source: '' };
+
+      heroQuickEditorHtml =
+        '<div class="hero-quick-editor" id="heroQuickEditor">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">' +
+        '<div class="hero-quick-tabs">' +
+        '<button type="button" class="hero-quick-tab' + (heroQuickTab === 'ctx' ? ' active' : '') + '" data-hero-quick-tab="ctx">' + esc(t('上下文与压缩', 'Context & Compaction')) + '</button>' +
+        '<button type="button" class="hero-quick-tab' + (heroQuickTab === 'price' ? ' active' : '') + '" data-hero-quick-tab="price">' + esc(t('模型价格 ($/1M)', 'Pricing ($/1M)')) + '</button>' +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="heroQuickCloseBtn">' + esc(t('收起', 'Close')) + '</button>' +
+        '</div>' +
+        (heroQuickTab === 'ctx'
+          ? '<div style="display:flex;flex-direction:column;gap:8px">' +
+            '<div class="mq-ctx-pills">' + ctxPresetHtml + refHintHtml + '</div>' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">' +
+            '<div class="field-group" style="margin:0;width:160px"><label class="field-label">' + esc(t('上下文窗口', 'Context Window')) + '</label><input class="input mono" id="heroCtxInput" style="height:32px;font-size:12.5px" placeholder="1m / 200k / 128000" value="' + esc(curCtxShort) + '" /></div>' +
+            '<div class="field-group" style="margin:0;width:160px"><label class="field-label">' + esc(t('自动压缩阈值', 'Compaction Threshold')) + '</label><input class="input mono" id="heroSumInput" style="height:32px;font-size:12.5px" placeholder="400k / 75%" value="' + esc(curSumShort) + '" /></div>' +
+            '<button type="button" class="btn btn-sm" id="heroSaveCtxBtn" style="height:32px">' + esc(t('保存生效', 'Save & Apply')) + '</button>' +
+            '</div>' +
+            '<div style="font-size:11px;color:var(--text-muted)">' + esc(t('支持简写（如 128k、200k、1m）或精确 token 数；仅修改当前主模型，不会被备用模型压低。', 'Supports shorthand (128k, 200k, 1m) or exact tokens; updates only this model without being clamped by fallbacks.')) + '</div>' +
+            '</div>'
+          : '<div style="display:flex;flex-direction:column;gap:8px">' +
+            '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">' +
+            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('输入 $/1M', 'Input $/1M')) + '</label><input class="input mono" id="heroPriceIn" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.input != null ? pCur.input : '')) + '" /></div>' +
+            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('输出 $/1M', 'Output $/1M')) + '</label><input class="input mono" id="heroPriceOut" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.output != null ? pCur.output : '')) + '" /></div>' +
+            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存读 $/1M', 'Cache R $/1M')) + '</label><input class="input mono" id="heroPriceCR" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheRead != null ? String(pCur.cacheRead) : '') + '" /></div>' +
+            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存写 $/1M', 'Cache W $/1M')) + '</label><input class="input mono" id="heroPriceCW" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheWrite != null ? String(pCur.cacheWrite) : '') + '" /></div>' +
+            '<button type="button" class="btn btn-sm" id="heroSavePriceBtn" style="height:32px">' + esc(t('保存价格', 'Save Price')) + '</button>' +
+            '<button type="button" class="btn btn-secondary btn-sm" id="heroResetPriceBtn" style="height:32px">' + esc(t('恢复参考价', 'Reset Ref')) + '</button>' +
+            '</div>' +
+            '<div style="font-size:11px;color:var(--text-muted)">' + esc(t('默认优先使用 OpenRouter / models.dev（Magpie 同源）与内置参考价；保存自定义值后立即写入用量报表。', 'Defaults use OpenRouter / models.dev (Magpie source) and builtin presets; custom prices apply immediately to usage reports.')) + '</div>' +
+            '</div>') +
+        '</div>';
+    }
+
     var heroHtml =
       '<div class="model-hero">' +
       '<div class="row" style="justify-content:space-between;align-items:center;gap:14px">' +
@@ -1006,6 +1810,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '</button>' +
       '</div>' +
       '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">' + esc(defProvider ? (defProvider.name + ' · ' + defProvider.apiFormat) : (profiles.length + t(' 个可用档案', ' profiles'))) + '</div>' +
+      heroMetaPillsHtml +
       '</div>' +
       '</div>' +
       '<div class="row" style="gap:8px">' +
@@ -1013,6 +1818,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       (defProfile ? '<button type="button" class="btn btn-secondary btn-sm" id="testDefaultModelBtn">' + esc(t('测试', 'Test')) + '</button>' : '') +
       '</div>' +
       '</div>' +
+      heroQuickEditorHtml +
       heroTestHtml +
       '</div>';
 
@@ -1183,6 +1989,14 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         }).join('');
       };
 
+      var profileTunePill = function (pid) {
+        var pf = profiles.find(function (x) { return x.id === pid; });
+        if (!pf) return '';
+        var cTxt = fmtShortCtx(pf.contextWindowTokens) || '—';
+        var prTxt = pf.pricing ? fmtPriceShort(pf.pricing) : '';
+        return '<button type="button" class="route-tune-pill" data-quick-tune-profile="' + esc(pf.id) + '" title="' + esc(t('点击快速调整上下文窗口与价格', 'Click to tune context window & price')) + '">' + esc(cTxt + (prTxt ? (' · ' + prTxt) : '')) + '</button>';
+      };
+
       var fallbacksHtml = (defRoute.fallbacks || []).map(function (fb, idx) {
         return (
           '<div class="route-chain-row">' +
@@ -1195,6 +2009,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             triggerDataVal: String(idx),
             wrapStyle: 'flex:1;min-width:180px'
           }) +
+          profileTunePill(fb.profileId) +
           '<select class="select" data-select-compact="1" style="width:96px;flex-shrink:0" data-fb-effort="' + idx + '">' + effortOpts(fb.effort) + '</select>' +
           '<button type="button" class="route-del-btn" data-del-fb="' + idx + '" title="' + esc(t('移除备用模型', 'Remove fallback')) + '">' + CLOSE_X_SVG + '</button>' +
           '</div>'
@@ -1258,6 +2073,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             triggerDataVal: b.id,
             wrapStyle: 'width:260px;max-width:46vw'
           }) +
+          (isCustomBot ? profileTunePill(curBr.profileId) : '') +
           '<select class="select" data-select-compact="1"' + (!isCustomBot ? ' data-select-muted="1"' : '') + ' style="width:96px;flex-shrink:0" data-bot-override-effort="' + esc(b.id) + '">' + effortOpts(curBr.effort) + '</select>' +
           '</div>' +
           '</div>'
@@ -1288,6 +2104,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           triggerId: 'defRoutePickerBtn',
           wrapStyle: 'flex:1;min-width:180px'
         }) +
+        profileTunePill(defRoute.profileId) +
         '<select class="select" data-select-compact="1" id="defRouteEffort" style="width:96px;flex-shrink:0">' + effortOpts(defRoute.effort) + '</select>' +
         '<span class="route-row-spacer" aria-hidden="true"></span></div>' +
         fallbacksHtml +
@@ -1498,6 +2315,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + esc(t('模型配置', 'Models & Routing')) + '</h1><p class="page-sub">' + esc(t('统一管理服务商通道、OAuth 账号、模型档案测试与场景/Bot 路由', 'Manage providers, OAuth accounts, connectivity tests & scenario/Bot routing')) + '</p></div>' +
       '<div class="row" style="gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="syncPricingCatalogBtn" title="' + esc((resp.pricingCatalogMeta && resp.pricingCatalogMeta.cacheReady) ? ('models.dev: ' + resp.pricingCatalogMeta.modelCount + ' models') : t('从 models.dev 拉取最新模型价格与上下文规格', 'Sync pricing & context specs from models.dev')) + '">' + esc(t('同步参考价格', 'Sync Prices')) + '</button>' +
       '<button type="button" class="btn btn-secondary btn-sm" id="reloadModelsBtn">' + esc(t('重载', 'Reload')) + '</button>' +
       '<button type="button" class="btn btn-sm" id="addProviderBtn">+ ' + esc(t('添加', 'Add')) + '</button>' +
       '</div>' +
@@ -1678,6 +2496,278 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       };
     }
 
+    var searchInps = root.querySelectorAll('[data-prov-model-search]');
+    for (var pmsi = 0; pmsi < searchInps.length; pmsi++) {
+      (function (inp) {
+        var pid = inp.getAttribute('data-prov-model-search');
+        var composing = false;
+        var doSearch = function () {
+          state.providerModelSearches = state.providerModelSearches || {};
+          state.providerModelSearches[pid] = inp.value;
+          var pos = inp.selectionStart;
+          notifyRefresh();
+          var nextInp = document.querySelector('[data-prov-model-search="' + pid + '"]');
+          if (nextInp) {
+            nextInp.focus();
+            try { if (typeof pos === 'number') nextInp.setSelectionRange(pos, pos); } catch (e) {}
+          }
+        };
+        inp.addEventListener('compositionstart', function () { composing = true; });
+        inp.addEventListener('compositionend', function () { composing = false; doSearch(); });
+        inp.oninput = function () { if (!composing) doSearch(); };
+      })(searchInps[pmsi]);
+    }
+
+    var clearFilterBtns = root.querySelectorAll('[data-prov-clear-filter]');
+    for (var cfi = 0; cfi < clearFilterBtns.length; cfi++) {
+      clearFilterBtns[cfi].onclick = function () {
+        var pid = this.getAttribute('data-prov-clear-filter');
+        state.providerModelSearches = state.providerModelSearches || {};
+        state.providerModelSearches[pid] = '';
+        state.providerFilters = state.providerFilters || {};
+        state.providerFilters[pid] = 'provider';
+        notifyRefresh();
+      };
+    }
+
+    var expandModelBtns = root.querySelectorAll('[data-toggle-model-expand]');
+    for (var emb = 0; emb < expandModelBtns.length; emb++) {
+      expandModelBtns[emb].onclick = function () {
+        var pid = this.getAttribute('data-toggle-model-expand');
+        state.providerModelExpanded = state.providerModelExpanded || {};
+        state.providerModelExpanded[pid] = !state.providerModelExpanded[pid];
+        notifyRefresh();
+      };
+    }
+
+    var expandMediaBtns = root.querySelectorAll('[data-toggle-media-expand]');
+    for (var emeb = 0; emeb < expandMediaBtns.length; emeb++) {
+      expandMediaBtns[emeb].onclick = function () {
+        var key = this.getAttribute('data-toggle-media-expand');
+        state.providerMediaExpanded = state.providerMediaExpanded || {};
+        state.providerMediaExpanded[key] = !state.providerMediaExpanded[key];
+        notifyRefresh();
+      };
+    }
+
+    var getMediaSecForMod = function (mod) {
+      var mc = state.mediaConfig || {};
+      if (mod === 'image') return mc.imageGen;
+      if (mod === 'video') return mc.videoGen;
+      if (mod === 'tts') return mc.tts;
+      if (mod === 'stt') return mc.stt;
+      if (mod === 'realtime') return mc.realtimeVoice;
+      return null;
+    };
+
+    var toggleMediaEnabledChips = root.querySelectorAll('[data-toggle-media-enabled]');
+    for (var tmei = 0; tmei < toggleMediaEnabledChips.length; tmei++) {
+      toggleMediaEnabledChips[tmei].onclick = async function (ev) {
+        if (ev && ev.target && ev.target.closest && ev.target.closest('[data-apply-default]')) return;
+        var pid = this.getAttribute('data-toggle-media-enabled');
+        var mod = this.getAttribute('data-media-mod');
+        var mid = this.getAttribute('data-model-id');
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov) return;
+        var catByMod = getProviderCatalogByModality(pid, cfg);
+        var allModItems = catByMod[mod] || [];
+        var curList = getProviderMediaEnabledIds(prov, mod, allModItems, getMediaSecForMod(mod));
+        var idx = curList.indexOf(mid);
+        if (idx >= 0) curList.splice(idx, 1);
+        else curList.push(mid);
+        prov.enabledMediaModels = prov.enabledMediaModels || {};
+        prov.enabledMediaModels[mod] = curList;
+        await saveCfg(cfg, false);
+      };
+    }
+
+    var mediaSelAllBtns = root.querySelectorAll('[data-media-select-all]');
+    for (var msai = 0; msai < mediaSelAllBtns.length; msai++) {
+      mediaSelAllBtns[msai].onclick = async function () {
+        var pid = this.getAttribute('data-media-select-all');
+        var mod = this.getAttribute('data-media-mod');
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov) return;
+        var catByMod = getProviderCatalogByModality(pid, cfg);
+        var allModItems = catByMod[mod] || [];
+        var curList = getProviderMediaEnabledIds(prov, mod, allModItems, getMediaSecForMod(mod));
+        var enabledSet = {};
+        curList.forEach(function (id) { enabledSet[id] = true; });
+        var curFilter = (state.providerFilters && state.providerFilters[pid]) || 'provider';
+        var searchQ = (state.providerModelSearches && state.providerModelSearches[pid]) || '';
+        var visibleItems = filterProviderModelsList(allModItems, {
+          filter: curFilter,
+          searchQ: searchQ,
+          modality: mod,
+          isSelectedFn: function (m) { return Boolean(enabledSet[m.id]); }
+        });
+        var added = 0;
+        visibleItems.forEach(function (m) {
+          if (!enabledSet[m.id]) {
+            enabledSet[m.id] = true;
+            curList.push(m.id);
+            added++;
+          }
+        });
+        prov.enabledMediaModels = prov.enabledMediaModels || {};
+        prov.enabledMediaModels[mod] = curList;
+        if (added === 0) return toast(t('当前列表已全部选中', 'All visible models already selected'), 'info');
+        await saveCfg(cfg, t('已选中 ' + added + ' 个模型', 'Selected ' + added + ' models'));
+      };
+    }
+
+    var mediaClrAllBtns = root.querySelectorAll('[data-media-clear-all]');
+    for (var mcai = 0; mcai < mediaClrAllBtns.length; mcai++) {
+      mediaClrAllBtns[mcai].onclick = async function () {
+        var pid = this.getAttribute('data-media-clear-all');
+        var mod = this.getAttribute('data-media-mod');
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov) return;
+        var catByMod = getProviderCatalogByModality(pid, cfg);
+        var allModItems = catByMod[mod] || [];
+        var curList = getProviderMediaEnabledIds(prov, mod, allModItems, getMediaSecForMod(mod));
+        var enabledSet = {};
+        curList.forEach(function (id) { enabledSet[id] = true; });
+        var curFilter = (state.providerFilters && state.providerFilters[pid]) || 'provider';
+        var searchQ = (state.providerModelSearches && state.providerModelSearches[pid]) || '';
+        var visibleItems = filterProviderModelsList(allModItems, {
+          filter: curFilter,
+          searchQ: searchQ,
+          modality: mod,
+          isSelectedFn: function (m) { return Boolean(enabledSet[m.id]); }
+        });
+        var removeSet = {};
+        visibleItems.forEach(function (m) { removeSet[m.id] = true; });
+        var nextList = curList.filter(function (id) { return !removeSet[id]; });
+        var removed = curList.length - nextList.length;
+        prov.enabledMediaModels = prov.enabledMediaModels || {};
+        prov.enabledMediaModels[mod] = nextList;
+        if (removed === 0 && curList.length === 0) return toast(t('当前没有已选中的模型', 'No models selected'), 'info');
+        await saveCfg(cfg, t('已取消选中 ' + removed + ' 个模型', 'Cleared ' + removed + ' models'));
+      };
+    }
+
+    var toggleAddKeyBtns = root.querySelectorAll('[data-toggle-add-key]');
+    for (var tak = 0; tak < toggleAddKeyBtns.length; tak++) {
+      toggleAddKeyBtns[tak].onclick = function () {
+        var pid = this.getAttribute('data-toggle-add-key');
+        state.providerAddKeyOpen = state.providerAddKeyOpen || {};
+        state.providerAddKeyOpen[pid] = !state.providerAddKeyOpen[pid];
+        notifyRefresh();
+      };
+    }
+
+    var submitAddKeyBtns = root.querySelectorAll('[data-submit-add-key]');
+    for (var sak = 0; sak < submitAddKeyBtns.length; sak++) {
+      submitAddKeyBtns[sak].onclick = async function () {
+        var pid = this.getAttribute('data-submit-add-key');
+        var valEl = document.getElementById('newApiKeyVal_' + pid);
+        var secret = valEl ? valEl.value.trim() : '';
+        if (!secret) return toast(t('请输入 API 密钥', 'Enter an API key'), 'warning');
+        var label = (document.getElementById('newApiKeyLabel_' + pid) || {}).value || '';
+        var proto = (document.getElementById('newApiKeyProto_' + pid) || {}).value || 'any';
+        var conc = Number((document.getElementById('newApiKeyConc_' + pid) || {}).value || 0);
+        var spend = Number((document.getElementById('newApiKeySpend_' + pid) || {}).value || 0);
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov) return;
+        var list = Array.isArray(prov.apiKeys) ? prov.apiKeys.slice() : [];
+        if (list.length === 0 && prov.hasApiKey) {
+          list.push({ id: 'key-primary', protocol: 'any', active: false });
+        }
+        list.forEach(function (k) { k.active = false; });
+        list.push({
+          id: 'key-' + Date.now().toString(36),
+          label: label.trim() || undefined,
+          apiKey: secret,
+          protocol: proto,
+          concurrencyLimit: conc > 0 ? Math.round(conc) : undefined,
+          spendLimitUsd: spend > 0 ? spend : undefined,
+          active: true
+        });
+        prov.apiKeys = list;
+        state.providerAddKeyOpen = state.providerAddKeyOpen || {};
+        state.providerAddKeyOpen[pid] = false;
+        await saveCfg(cfg);
+      };
+    }
+
+    var keyActBtns = root.querySelectorAll('[data-key-activate]');
+    for (var kab = 0; kab < keyActBtns.length; kab++) {
+      keyActBtns[kab].onclick = async function () {
+        var pid = this.getAttribute('data-key-activate');
+        var kid = this.getAttribute('data-key-id');
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov || !Array.isArray(prov.apiKeys)) return;
+        prov.apiKeys = prov.apiKeys.map(function (k) { return Object.assign({}, k, { active: k.id === kid }); });
+        await saveCfg(cfg);
+      };
+    }
+
+    var keyProtoSels = root.querySelectorAll('[data-key-protocol]');
+    for (var kps = 0; kps < keyProtoSels.length; kps++) {
+      keyProtoSels[kps].onchange = async function () {
+        var pid = this.getAttribute('data-key-protocol');
+        var kid = this.getAttribute('data-key-id');
+        var proto = this.value || 'any';
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov || !Array.isArray(prov.apiKeys)) return;
+        prov.apiKeys = prov.apiKeys.map(function (k) { return k.id === kid ? Object.assign({}, k, { protocol: proto }) : k; });
+        await saveCfg(cfg);
+      };
+    }
+
+    var keyDelBtns = root.querySelectorAll('[data-key-del]');
+    for (var kdb = 0; kdb < keyDelBtns.length; kdb++) {
+      keyDelBtns[kdb].onclick = async function () {
+        var pid = this.getAttribute('data-key-del');
+        var kid = this.getAttribute('data-key-id');
+        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var prov = (cfg.providers || []).find(function (x) { return x.id === pid; });
+        if (!prov || !Array.isArray(prov.apiKeys)) return;
+        prov.apiKeys = prov.apiKeys.filter(function (k) { return k.id !== kid; });
+        if (prov.apiKeys.length > 0 && !prov.apiKeys.some(function (k) { return k.active; })) {
+          prov.apiKeys[0].active = true;
+        }
+        await saveCfg(cfg);
+      };
+    }
+
+    var keyCopyBtns = root.querySelectorAll('[data-key-copy]');
+    for (var kcb = 0; kcb < keyCopyBtns.length; kcb++) {
+      keyCopyBtns[kcb].onclick = function () {
+        var val = this.getAttribute('data-key-copy') || '';
+        if (navigator.clipboard && val) navigator.clipboard.writeText(val).catch(function () {});
+        toast(t('已复制密钥掩码标识', 'Copied key mask'), 'info');
+      };
+    }
+
+    var creditBtns = root.querySelectorAll('[data-check-or-credits]');
+    for (var crb = 0; crb < creditBtns.length; crb++) {
+      creditBtns[crb].onclick = async function () {
+        var pid = this.getAttribute('data-check-or-credits');
+        var kid = this.getAttribute('data-key-id') || '';
+        state.providerCredits = state.providerCredits || {};
+        state.providerCredits[pid] = { loading: true };
+        notifyRefresh();
+        try {
+          var res = await api('/model/providers/' + encodeURIComponent(pid) + '/credits', {
+            method: 'POST',
+            body: JSON.stringify({ keyId: kid || undefined })
+          });
+          state.providerCredits[pid] = res;
+        } catch (err) {
+          state.providerCredits[pid] = { ok: false, error: (err && err.message) || t('查询失败', 'Failed') };
+        }
+        notifyRefresh();
+      };
+    }
+
     var toggleChips = root.querySelectorAll('[data-toggle-model-chip]');
     for (var tc = 0; tc < toggleChips.length; tc++) {
       toggleChips[tc].onclick = async function (ev) {
@@ -1726,6 +2816,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           var labelMap = {
             chat: t('默认对话模型', 'default Chat model'),
             image: t('默认生图模型', 'default Image model'),
+            video: t('默认视频模型', 'default Video model'),
             stt: t('默认语音识别 (STT)', 'default STT model'),
             tts: t('默认语音合成 (TTS)', 'default TTS model'),
             realtime: t('默认实时语音', 'default Realtime model')
@@ -1765,11 +2856,21 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         var pid = this.getAttribute('data-prov-select-all');
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
         var prov = cfg.providers.find(function (p) { return p.id === pid; });
-        var catModels = ((state.syncedCatalogs && state.syncedCatalogs[pid] && state.syncedCatalogs[pid].models) || [])
-          .filter(function (m) { return !m.modality || m.modality === 'chat'; })
-          .slice(0, 24);
+        var catByMod = getProviderCatalogByModality(pid, cfg);
+        var profileByModel = {};
+        cfg.profiles.filter(function (pr) { return pr.providerId === pid; }).forEach(function (pr) { profileByModel[pr.model] = pr; });
+        var curFilter = (state.providerFilters && state.providerFilters[pid]) || 'provider';
+        var searchQ = (state.providerModelSearches && state.providerModelSearches[pid]) || '';
+        var visibleChat = filterProviderModelsList(catByMod.chat, {
+          filter: curFilter,
+          searchQ: searchQ,
+          modality: 'chat',
+          isSelectedFn: function (m) { return Boolean(profileByModel[m.id]); }
+        });
+        var MAX_BULK_CHAT = 80;
+        var targetList = visibleChat.slice(0, MAX_BULK_CHAT);
         var added = 0;
-        catModels.forEach(function (m) {
+        targetList.forEach(function (m) {
           if (!cfg.profiles.some(function (pr) { return pr.providerId === pid && pr.model === m.id; })) {
             var ctx = m.contextWindowTokens || 128000;
             cfg.profiles.push({
@@ -1784,8 +2885,11 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             added++;
           }
         });
-        if (added === 0) return toast(t('已全部选中', 'All models already selected'), 'info');
-        await saveCfg(cfg);
+        if (added === 0) return toast(t('当前筛选下的对话模型已全部选中', 'All visible chat models already selected'), 'info');
+        var msg = visibleChat.length > MAX_BULK_CHAT
+          ? t('已选中前 ' + added + ' 个对话模型（上限 ' + MAX_BULK_CHAT + '，可先搜索筛选）', 'Selected ' + added + ' chat models (cap ' + MAX_BULK_CHAT + ', filter to narrow)')
+          : t('已选中 ' + added + ' 个对话模型', 'Selected ' + added + ' chat models');
+        await saveCfg(cfg, msg);
       };
     }
 
@@ -1794,12 +2898,45 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       clearAllBtns[ca].onclick = async function () {
         var pid = this.getAttribute('data-prov-clear-all');
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
+        var catByMod = getProviderCatalogByModality(pid, cfg);
+        var profileByModel = {};
+        cfg.profiles.filter(function (pr) { return pr.providerId === pid; }).forEach(function (pr) { profileByModel[pr.model] = pr; });
+        var curFilter = (state.providerFilters && state.providerFilters[pid]) || 'provider';
+        var searchQ = (state.providerModelSearches && state.providerModelSearches[pid]) || '';
+        var visibleChat = filterProviderModelsList(catByMod.chat, {
+          filter: curFilter,
+          searchQ: searchQ,
+          modality: 'chat',
+          isSelectedFn: function (m) { return Boolean(profileByModel[m.id]); }
+        });
+        var targetModelSet = {};
+        visibleChat.forEach(function (m) { targetModelSet[m.id] = true; });
         var defPid = cfg.defaultRoute && cfg.defaultRoute.profileId;
-        var keep = cfg.profiles.filter(function (pr) { return pr.providerId !== pid || pr.id === defPid; });
-        if (keep.length === 0) keep = [cfg.profiles[0]];
-        cfg.profiles = keep;
+        var keptDefaultOnThisProv = false;
+        var removed = 0;
+        var nextProfiles = cfg.profiles.filter(function (pr) {
+          if (pr.providerId !== pid || !targetModelSet[pr.model]) return true;
+          if (pr.id === defPid) {
+            keptDefaultOnThisProv = true;
+            return true;
+          }
+          removed++;
+          return false;
+        });
+        if (nextProfiles.length === 0) {
+          return toast(t('至少保留 1 个系统默认模型档案', 'Keep at least 1 default model profile'), 'warning');
+        }
+        if (removed === 0) {
+          return toast(keptDefaultOnThisProv
+            ? t('默认主模型保留未取消，当前无其他可取消模型', 'Default primary model is kept; no other models to clear')
+            : t('当前筛选下无可取消的对话模型', 'No selected chat models in current filter'), 'info');
+        }
+        cfg.profiles = nextProfiles;
         pruneRemovedProfilesFromRoutes(cfg);
-        await saveCfg(cfg);
+        var msg = keptDefaultOnThisProv
+          ? t('已取消 ' + removed + ' 个对话模型（默认主模型保留未取消）', 'Cleared ' + removed + ' chat models (default kept)')
+          : t('已取消 ' + removed + ' 个对话模型', 'Cleared ' + removed + ' chat models');
+        await saveCfg(cfg, msg);
       };
     }
 
@@ -1868,17 +3005,47 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
 
     var applyCtxBtns = root.querySelectorAll('[data-apply-ctx]');
     for (var acb = 0; acb < applyCtxBtns.length; acb++) {
-      applyCtxBtns[acb].onclick = async function () {
-        var pid = this.getAttribute('data-apply-ctx');
+      applyCtxBtns[acb].onclick = function () {
         var val = Number(this.getAttribute('data-ctx-val')) || 128000;
-        var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
-        cfg.providers = cfg.providers.map(function (p) {
-          return p.id === pid ? Object.assign({}, p, { defaultContextWindowTokens: val }) : p;
-        });
-        cfg.profiles = cfg.profiles.map(function (pr) {
-          return pr.providerId === pid ? Object.assign({}, pr, { contextWindowTokens: val, summaryThresholdTokens: Math.round(val * 0.75) }) : pr;
-        });
-        await saveCfg(cfg);
+        var inp = document.getElementById('pdmCtxInput');
+        if (inp) {
+          inp.value = (val >= 1000000 && val % 1000000 === 0 ? ((val / 1000000) + 'm') : (Math.round(val / 1000) + 'k'));
+        }
+        for (var j = 0; j < applyCtxBtns.length; j++) {
+          applyCtxBtns[j].classList.toggle('active', applyCtxBtns[j] === this);
+        }
+      };
+    }
+
+    var syncPriceBtns = root.querySelectorAll('[data-sync-pricing-catalog]');
+    for (var spb = 0; spb < syncPriceBtns.length; spb++) {
+      syncPriceBtns[spb].onclick = async function () {
+        var btn = this;
+        btn.disabled = true;
+        try {
+          var res = await api('/model/pricing/sync', { method: 'POST', body: JSON.stringify({ force: true }) });
+          if (res.config) state.modelResp = Object.assign({}, state.modelResp, { config: res.config, pricingCatalogMeta: res.pricingCatalogMeta || res.meta });
+          if (res.syncedCatalogs) state.syncedCatalogs = res.syncedCatalogs;
+          if (res.ok) {
+            toast(t('已同步 models.dev 价格表: ', 'Synced models.dev prices: ') + (res.meta ? res.meta.modelCount : 0) + t(' 款模型', ' models'), 'success');
+          } else {
+            toast(res.error || t('价格表同步失败', 'Pricing sync failed'), 'danger');
+          }
+          notifyRefresh();
+        } catch (err) {
+          toast((err && err.message) || t('价格表同步失败', 'Pricing sync failed'), 'danger');
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+
+    var quickTuneBtns = root.querySelectorAll('[data-quick-tune-profile]');
+    for (var qtb = 0; qtb < quickTuneBtns.length; qtb++) {
+      quickTuneBtns[qtb].onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        var prId = this.getAttribute('data-quick-tune-profile');
+        if (prId) openQuickModelTuningModal(prId);
       };
     }
     var testProfs = root.querySelectorAll('[data-test-profile]');
@@ -2060,6 +3227,188 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             await saveCfg(cfg);
           }
         });
+      };
+    }
+
+    var syncPricingHeaderBtn = document.getElementById('syncPricingCatalogBtn');
+    if (syncPricingHeaderBtn) {
+      syncPricingHeaderBtn.onclick = async function () {
+        syncPricingHeaderBtn.disabled = true;
+        try {
+          var sRes = await api('/model/pricing/sync', { method: 'POST', body: JSON.stringify({ force: true }) });
+          if (sRes.config) state.modelResp = Object.assign({}, state.modelResp, { config: sRes.config, pricingCatalogMeta: sRes.pricingCatalogMeta || sRes.meta });
+          if (sRes.syncedCatalogs) state.syncedCatalogs = sRes.syncedCatalogs;
+          if (sRes.ok) {
+            toast(t('已同步 models.dev 价格表: ', 'Synced models.dev prices: ') + (sRes.meta ? sRes.meta.modelCount : 0) + t(' 款模型', ' models'), 'success');
+          } else {
+            toast(sRes.error || t('价格表同步失败', 'Pricing sync failed'), 'danger');
+          }
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('价格表同步失败', 'Pricing sync failed'), 'danger');
+        } finally {
+          syncPricingHeaderBtn.disabled = false;
+        }
+      };
+    }
+
+    var activeDefProfId = (state.modelResp && state.modelResp.config && state.modelResp.config.defaultRoute && state.modelResp.config.defaultRoute.profileId) || '';
+    var activeDefProf = ((state.modelResp && state.modelResp.config && state.modelResp.config.profiles) || []).find(function (x) { return x.id === activeDefProfId; }) || null;
+    var triggerHeroLookup = async function () {
+      if (!activeDefProf) return;
+      if (state.heroRefLookup && state.heroRefLookup.model === activeDefProf.model) return;
+      try {
+        var lk = await api('/model/pricing/lookup?model=' + encodeURIComponent(activeDefProf.model) + '&providerId=' + encodeURIComponent(activeDefProf.providerId || ''));
+        if (lk && lk.ok) {
+          state.heroRefLookup = lk;
+          if (state.heroQuickEditTab) render();
+        }
+      } catch (e) { /* ignore */ }
+    };
+
+    var heroQuickCtxBtn = document.getElementById('heroQuickCtxBtn');
+    if (heroQuickCtxBtn) {
+      heroQuickCtxBtn.onclick = function () {
+        state.heroQuickEditTab = state.heroQuickEditTab === 'ctx' ? null : 'ctx';
+        render();
+        if (state.heroQuickEditTab) void triggerHeroLookup();
+      };
+    }
+    var heroQuickPriceBtn = document.getElementById('heroQuickPriceBtn');
+    if (heroQuickPriceBtn) {
+      heroQuickPriceBtn.onclick = function () {
+        state.heroQuickEditTab = state.heroQuickEditTab === 'price' ? null : 'price';
+        render();
+        if (state.heroQuickEditTab) void triggerHeroLookup();
+      };
+    }
+    var heroQuickCloseBtn = document.getElementById('heroQuickCloseBtn');
+    if (heroQuickCloseBtn) {
+      heroQuickCloseBtn.onclick = function () {
+        state.heroQuickEditTab = null;
+        render();
+      };
+    }
+    var hqTabs = document.querySelectorAll('[data-hero-quick-tab]');
+    for (var hqt = 0; hqt < hqTabs.length; hqt++) {
+      hqTabs[hqt].onclick = function () {
+        state.heroQuickEditTab = this.getAttribute('data-hero-quick-tab') || 'ctx';
+        render();
+      };
+    }
+    var heroCtxPresets = document.querySelectorAll('[data-hero-ctx-preset]');
+    for (var hcp = 0; hcp < heroCtxPresets.length; hcp++) {
+      heroCtxPresets[hcp].onclick = function () {
+        var cv = Number(this.getAttribute('data-hero-ctx-preset') || 0);
+        if (!cv) return;
+        var ctxInp = document.getElementById('heroCtxInput');
+        var sumInp = document.getElementById('heroSumInput');
+        if (ctxInp) ctxInp.value = cv >= 1000000 && cv % 1000000 === 0 ? ((cv / 1000000) + 'm') : (Math.round(cv / 1000) + 'k');
+        if (sumInp) sumInp.value = Math.round((cv * 0.75) / 1000) + 'k';
+        for (var j = 0; j < heroCtxPresets.length; j++) heroCtxPresets[j].classList.toggle('active', heroCtxPresets[j] === this);
+      };
+    }
+    var heroApplyRefCtxBtn = document.getElementById('heroApplyRefCtxBtn');
+    if (heroApplyRefCtxBtn) {
+      heroApplyRefCtxBtn.onclick = function () {
+        var rk = state.heroRefLookup;
+        if (!rk || !rk.contextWindowTokens) return;
+        var ctxInp = document.getElementById('heroCtxInput');
+        var sumInp = document.getElementById('heroSumInput');
+        if (ctxInp) ctxInp.value = String(rk.contextWindowTokens);
+        if (sumInp) sumInp.value = String(Math.round(rk.contextWindowTokens * 0.75));
+      };
+    }
+    var heroSaveCtxBtn = document.getElementById('heroSaveCtxBtn');
+    if (heroSaveCtxBtn && activeDefProf) {
+      heroSaveCtxBtn.onclick = async function () {
+        var ctxRaw = (document.getElementById('heroCtxInput') || {}).value || '';
+        var sumRaw = ((document.getElementById('heroSumInput') || {}).value || '').trim();
+        var ctxTok = parseTokenShorthand(ctxRaw);
+        if (!ctxTok || ctxTok < 1024) {
+          toast(t('请输入有效的上下文窗口（例如 128k、200k、1m）', 'Enter a valid context window (e.g. 128k, 200k, 1m)'), 'danger');
+          return;
+        }
+        var sumTok = 0;
+        if (sumRaw.endsWith('%')) {
+          var pct = Number(sumRaw.slice(0, -1));
+          if (Number.isFinite(pct) && pct > 0 && pct < 100) sumTok = Math.round(ctxTok * pct / 100);
+        } else if (sumRaw) {
+          sumTok = parseTokenShorthand(sumRaw);
+        }
+        if (!sumTok || sumTok >= ctxTok) sumTok = Math.round(ctxTok * 0.75);
+        heroSaveCtxBtn.disabled = true;
+        try {
+          var pRes = await api('/model/profiles/' + encodeURIComponent(activeDefProf.id), {
+            method: 'PATCH',
+            body: JSON.stringify({ contextWindowTokens: ctxTok, summaryThresholdTokens: sumTok, contextMode: 'manual' })
+          });
+          if (pRes.config) state.modelResp = Object.assign({}, state.modelResp, pRes);
+          if (pRes.syncedCatalogs) state.syncedCatalogs = pRes.syncedCatalogs;
+          state.heroQuickEditTab = null;
+          toast(t('已更新当前模型上下文: ', 'Updated active model context: ') + fmtShortCtx(ctxTok), 'success');
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('保存失败', 'Save failed'), 'danger');
+        } finally {
+          heroSaveCtxBtn.disabled = false;
+        }
+      };
+    }
+    var heroSavePriceBtn = document.getElementById('heroSavePriceBtn');
+    if (heroSavePriceBtn && activeDefProf) {
+      heroSavePriceBtn.onclick = async function () {
+        var inpVal = Number((document.getElementById('heroPriceIn') || {}).value);
+        var outVal = Number((document.getElementById('heroPriceOut') || {}).value);
+        var crRaw = ((document.getElementById('heroPriceCR') || {}).value || '').trim();
+        var cwRaw = ((document.getElementById('heroPriceCW') || {}).value || '').trim();
+        if (!Number.isFinite(inpVal) || inpVal < 0 || !Number.isFinite(outVal) || outVal < 0) {
+          toast(t('请输入有效的输入/输出价格', 'Enter valid input/output prices'), 'danger');
+          return;
+        }
+        var pricingObj = { input: inpVal, output: outVal, currency: 'USD', source: 'custom' };
+        if (crRaw !== '' && Number.isFinite(Number(crRaw)) && Number(crRaw) >= 0) pricingObj.cacheRead = Number(crRaw);
+        if (cwRaw !== '' && Number.isFinite(Number(cwRaw)) && Number(cwRaw) >= 0) pricingObj.cacheWrite = Number(cwRaw);
+        heroSavePriceBtn.disabled = true;
+        try {
+          var prRes = await api('/model/profiles/' + encodeURIComponent(activeDefProf.id), {
+            method: 'PATCH',
+            body: JSON.stringify({ pricing: pricingObj })
+          });
+          if (prRes.config) state.modelResp = Object.assign({}, state.modelResp, prRes);
+          state.heroQuickEditTab = null;
+          toast(t('已保存自定义模型价格', 'Custom model pricing saved'), 'success');
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('保存失败', 'Save failed'), 'danger');
+        } finally {
+          heroSavePriceBtn.disabled = false;
+        }
+      };
+    }
+    var heroResetPriceBtn = document.getElementById('heroResetPriceBtn');
+    if (heroResetPriceBtn && activeDefProf) {
+      heroResetPriceBtn.onclick = async function () {
+        try {
+          var rr = await api('/model/profiles/' + encodeURIComponent(activeDefProf.id), {
+            method: 'PATCH',
+            body: JSON.stringify({ resetPricing: true })
+          });
+          if (rr.config) state.modelResp = Object.assign({}, state.modelResp, rr);
+          toast(t('已恢复参考价格', 'Restored reference pricing'), 'info');
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('恢复失败', 'Reset failed'), 'danger');
+        }
+      };
+    }
+
+    var pageTuneBtns = document.querySelectorAll('[data-quick-tune-profile]');
+    for (var ptb = 0; ptb < pageTuneBtns.length; ptb++) {
+      pageTuneBtns[ptb].onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        var prId = this.getAttribute('data-quick-tune-profile');
+        if (prId) openQuickModelTuningModal(prId);
       };
     }
 
@@ -2715,7 +4064,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var closeBtn = document.getElementById('modalCloseBtn');
       var backdrop = document.getElementById('modalBackdrop');
       if (closeBtn) closeBtn.onclick = wrappedClose;
-      if (backdrop) backdrop.onclick = function (e) { if (e.target && e.target.id === 'modalBackdrop') wrappedClose(); };
+      bindModalBackdropClose(backdrop, wrappedClose);
 
       var setErr = function (msg) {
         var el = document.getElementById('mpAuthErr');
@@ -2950,7 +4299,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var origClose = close;
       var wrappedClose = function () { closed = true; stopMonitors(); origClose(); };
       if (closeBtn) closeBtn.onclick = wrappedClose;
-      if (backdrop) backdrop.onclick = function (e) { if (e.target && e.target.id === 'modalBackdrop') wrappedClose(); };
+      bindModalBackdropClose(backdrop, wrappedClose);
 
       var advBtn = document.getElementById('oaToggleAdvBtn');
       if (advBtn) {
@@ -3310,77 +4659,656 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           toast(t('服务商接入成功: ', 'Connected: ') + titleLabel + (model ? (' (' + model + ')') : (primaryMedia ? (' · ' + primaryMedia.id) : '')) + (res.syncedModelsCount ? (' · ' + res.syncedModelsCount + t(' 个模型', ' models')) : ''), 'success');
           await loadModels();
           render();
+          if (res.providerId && (preset.id === 'openrouter-free' || preset.id === 'openrouter' || String(preset.baseUrl || '').indexOf('openrouter.ai') !== -1)) {
+            openProviderDetailModal(res.providerId);
+          }
         } catch (err) { toast(err.message, 'danger'); }
       };
     });
   }
 
+  function parseTokenShorthand(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    if (!s) return 0;
+    var m = /^(\\d+(?:\\.\\d+)?)\\s*([km]?)$/.exec(s);
+    if (!m) return 0;
+    var n = Number(m[1]);
+    if (!isFinite(n) || n <= 0) return 0;
+    if (m[2] === 'm') return Math.round(n * 1000000);
+    if (m[2] === 'k') return Math.round(n * 1000);
+    return Math.round(n);
+  }
+
+  function parseMaxOutputSpec(raw) {
+    var out = { defaultMax: 0, perModel: {} };
+    var parts = String(raw || '').split(/[,;\\n]+/);
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (!p) continue;
+      var eq = p.indexOf('=');
+      if (eq > 0) {
+        var mk = p.slice(0, eq).trim();
+        var mv = parseTokenShorthand(p.slice(eq + 1));
+        if (mk && mv > 0) out.perModel[mk] = mv;
+      } else {
+        var dv = parseTokenShorthand(p);
+        if (dv > 0) out.defaultMax = dv;
+      }
+    }
+    return out;
+  }
+
+  function formatMaxOutputSpec(prov) {
+    if (!prov) return '';
+    var parts = [];
+    if (prov.defaultMaxOutputTokens > 0) {
+      var d = prov.defaultMaxOutputTokens;
+      parts.push(d >= 1024 && d % 1024 === 0 ? (Math.round(d / 1024) + 'k') : String(d));
+    }
+    var pm = prov.modelMaxOutputTokens;
+    if (pm && typeof pm === 'object') {
+      Object.keys(pm).forEach(function (k) {
+        var v = Number(pm[k]);
+        if (v > 0) parts.push(k + '=' + (v >= 1024 && v % 1024 === 0 ? (Math.round(v / 1024) + 'k') : String(v)));
+      });
+    }
+    return parts.join(', ');
+  }
+
+  function parseProviderHeadersText(raw) {
+    var out = {};
+    var lines = String(raw || '').split(/\\r?\\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      var idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      var k = line.slice(0, idx).trim();
+      var v = line.slice(idx + 1).trim();
+      if (k && v) out[k] = v;
+    }
+    return out;
+  }
+
+  function formatProviderHeadersText(hdrs) {
+    if (!hdrs || typeof hdrs !== 'object') return '';
+    return Object.keys(hdrs).map(function (k) { return k + ': ' + hdrs[k]; }).join('\\n');
+  }
+
   function openProviderModal(existing) {
-    var presetBtns = PROVIDER_PRESETS.map(function (p) {
-      return '<button type="button" class="pill-btn" data-preset="' + esc(p.id) + '">' + esc(p.label) + '</button>';
-    }).join('');
+    var curFmt = existing ? (existing.apiFormat || 'openai') : 'openai';
+    var curIconKey = (existing && existing.iconKey) || (existing ? resolveModelBrandKey(existing.name, existing.baseUrl, existing.oauthProviderId || '') : '');
+    var curIconDataUrl = (existing && existing.iconDataUrl) || '';
+    var curExtraEps = (existing && existing.extraEndpoints) || {};
+    var curProfiles = existing ? ((state.modelResp && state.modelResp.config && state.modelResp.config.profiles) || []).filter(function (pr) { return pr.providerId === existing.id; }) : [];
+    var initModelsStr = curProfiles.map(function (pr) { return pr.model; }).join(', ');
+    var allProfs = (state.modelResp && state.modelResp.config && state.modelResp.config.profiles) || [];
+    var iconMap = (typeof window !== 'undefined' && window.ROKBOT_PROVIDER_ICONS) || {};
+    var builtinKeys = Object.keys(iconMap).slice(0, 36);
+
+    var curCtxLabel = (existing && existing.defaultContextWindowTokens)
+      ? (existing.defaultContextWindowTokens >= 1000000 && existing.defaultContextWindowTokens % 1000000 === 0 ? ((existing.defaultContextWindowTokens / 1000000) + 'm') : (Math.round(existing.defaultContextWindowTokens / 1000) + 'k'))
+      : '';
+
+    var titleHtml =
+      '<div class="row" style="gap:9px;align-items:center">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-secondary)"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>' +
+      '<strong style="font-size:15.5px">' + esc(existing ? t('编辑供应商', 'Edit Provider') : t('自定义供应商', 'Custom Provider')) + '</strong>' +
+      '</div>';
+
     var body =
-      '<div class="row" style="gap:6px;margin-bottom:14px">' + presetBtns + '</div>' +
-      '<form id="providerModalForm">' +
-      '<div class="field-group"><label class="field-label">' + esc(t('服务名称', 'Provider Name')) + '</label><input class="input" id="pmName" value="' + esc(existing ? existing.name : 'OpenAI') + '" required /></div>' +
-      '<div class="field-group"><label class="field-label">' + esc(t('协议格式', 'API Format')) + '</label><select class="select" id="pmFormat">' +
-      ['openai', 'openai-responses', 'anthropic'].map(function (fmt) {
-        return '<option value="' + fmt + '"' + ((existing ? existing.apiFormat : 'openai') === fmt ? ' selected' : '') + '>' + fmt + '</option>';
+      '<form id="providerModalForm" class="mq-form-grid">' +
+
+      '<div class="mq-form-row">' +
+      '<div class="mq-form-row-label">' + esc(t('名称', 'Name')) + '</div>' +
+      '<div class="mq-form-row-body">' +
+      '<input class="input" id="pmName" value="' + esc(existing ? existing.name : '') + '" placeholder="' + esc(t('例如 My Relay', 'e.g. My Relay')) + '" required />' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-form-row">' +
+      '<div class="mq-form-row-label">Base URL</div>' +
+      '<div class="mq-form-row-body">' +
+      '<div class="mq-seg-group" id="pmFormatSeg">' +
+      [
+        ['openai', t('OpenAI 兼容', 'OpenAI')],
+        ['openai-responses', 'OpenAI Responses'],
+        ['anthropic', t('Anthropic 兼容', 'Anthropic')],
+        ['gemini', t('Gemini 兼容', 'Gemini')]
+      ].map(function (entry) {
+        return '<button type="button" class="mq-seg-btn' + (curFmt === entry[0] ? ' active' : '') + '" data-pm-fmt="' + entry[0] + '">' + esc(entry[1]) + '</button>';
+      }).join('') +
+      '</div>' +
+      '<input type="hidden" id="pmFormat" value="' + esc(curFmt) + '" />' +
+      '<input class="input mono" id="pmBaseUrl" value="' + esc(existing ? existing.baseUrl : '') + '" placeholder="https://.../v1" required />' +
+      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmDetectProtocolBtn" style="height:30px">' + esc(t('检测协议', 'Detect Protocol')) + '</button>' +
+      '<input class="input mono" id="pmProbeModel" style="flex:1;min-width:150px;height:30px;font-size:12px" placeholder="' + esc(t('试用的模型 · 留空则自动挑选', 'Probe model (optional)')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmTestSelectedModelsBtn" style="height:30px">' + esc(t('逐个检测已选模型', 'Test Models')) + '</button>' +
+      '</div>' +
+      '<div id="pmDetectResultSlot" class="mq-probe-chips"></div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-form-row">' +
+      '<div class="mq-form-row-label">' + esc(t('API 密钥', 'API Key')) + '</div>' +
+      '<div class="mq-form-row-body">' +
+      '<div class="row" style="gap:8px;flex-wrap:nowrap">' +
+      '<input class="input mono" id="pmApiKey" type="password" style="flex:1" autocomplete="new-password" placeholder="' + esc(existing && existing.hasApiKey ? t('已配置（留空保持原密钥）', 'Configured (leave blank to keep)') : t('粘贴 API 密钥', 'Paste API key')) + '" />' +
+      '<button type="button" class="btn btn-ghost btn-xs" id="pmToggleKeyVisBtn" style="flex-shrink:0">' + esc(t('显示', 'Show')) + '</button>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-form-row">' +
+      '<div class="mq-form-row-label">' + esc(t('图标', 'Icon')) + '</div>' +
+      '<div class="mq-form-row-body">' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="mq-icon-preview-box" id="pmIconPreview">' + renderProviderIcon(curIconKey || 'custom', 22, curIconDataUrl) + '</span>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmUploadIconBtn">' + esc(t('选择图片...', 'Upload...')) + '</button>' +
+      '<input type="file" id="pmIconFileInput" accept="image/*" class="hidden" data-no-enhance="1" />' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmFetchIconBtn">' + esc(t('获取图标', 'Fetch Icon')) + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmBuiltinIconBtn">' + esc(t('内置图标', 'Built-in')) + '</button>' +
+      ((curIconDataUrl || curIconKey) ? '<button type="button" class="btn btn-ghost btn-xs" id="pmClearIconBtn">' + esc(t('清除', 'Clear')) + '</button>' : '') +
+      '</div>' +
+      '<div id="pmBuiltinIconGrid" class="mq-builtin-icon-grid hidden">' +
+      builtinKeys.map(function (bk) {
+        return '<button type="button" class="mq-builtin-icon-btn' + (curIconKey === bk && !curIconDataUrl ? ' active' : '') + '" data-pm-pick-icon="' + esc(bk) + '" title="' + esc(bk) + '">' + renderProviderIcon(bk, 18) + '</button>';
+      }).join('') +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mq-form-row">' +
+      '<div class="mq-form-row-label">' + esc(t('模型', 'Models')) + '</div>' +
+      '<div class="mq-form-row-body">' +
+      '<div class="row" style="gap:8px;flex-wrap:nowrap">' +
+      '<input class="input mono" id="pmModelsInput" style="flex:1" value="' + esc(initModelsStr) + '" placeholder="' + esc(t('模型 ID，逗号分隔 · 例如 gpt-5.4, claude-sonnet-4-5', 'Model IDs, comma-separated')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="pmFetchModelsBtn" style="flex-shrink:0;height:34px">' + esc(t('获取模型', 'Fetch Models')) + '</button>' +
+      '</div>' +
+      '<div id="pmFetchedModelsSlot" style="display:flex;flex-wrap:wrap;gap:5px;max-height:140px;overflow-y:auto"></div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div style="display:flex;flex-direction:column;gap:8px;padding-top:4px">' +
+      '<button type="button" class="mq-collapse-trigger" id="pmAdvToggle"><span>' + esc(t('高级', 'Advanced')) + '</span><span id="pmAdvChev">' + CHEV_DOWN_SVG + '</span></button>' +
+      '<div id="pmAdvBody" class="mq-collapse-body hidden">' +
+      '<div class="row" style="gap:10px;flex-wrap:wrap">' +
+      '<div class="field-group" style="margin:0;flex:1;min-width:180px"><label class="field-label">' + esc(t('上下文窗口', 'Context Window')) + '</label>' +
+      '<input class="input mono" id="pmAdvCtx" value="' + esc(curCtxLabel) + '" placeholder="128k / 1m" />' +
+      '<div class="mq-ctx-pills" style="margin-top:5px">' +
+      ['128k', '200k', '256k', '400k', '512k', '1m'].map(function (c) {
+        return '<button type="button" class="mq-ctx-pill" data-pm-ctx-pill="' + c + '">' + c.toUpperCase() + '</button>';
+      }).join('') + '</div></div>' +
+      '<div class="field-group" style="margin:0;flex:1;min-width:200px"><label class="field-label">' + esc(t('最大输出', 'Max Output')) + '</label>' +
+      '<input class="input mono" id="pmAdvMaxOut" value="' + esc(formatMaxOutputSpec(existing)) + '" placeholder="' + esc(t('如 32k，或 gpt-5.4=128k', 'e.g. 32k, or gpt-5.4=128k')) + '" />' +
+      '<div class="mq-ctx-pills" style="margin-top:5px">' +
+      ['8k', '16k', '32k', '64k', '128k'].map(function (m) {
+        return '<button type="button" class="mq-ctx-pill" data-pm-maxout-pill="' + m + '">' + m.toUpperCase() + '</button>';
+      }).join('') + '</div></div>' +
+      '</div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">' + esc(t('自定义请求头（每行 Key: Value）', 'Custom Headers (Key: Value per line)')) + '</label>' +
+      '<textarea class="textarea mono" id="pmAdvHeaders" rows="2" style="font-size:11.5px;min-height:54px" placeholder="X-Custom-Header: value">' + esc(formatProviderHeadersText(existing && existing.headers)) + '</textarea></div>' +
+      '<div class="row" style="gap:10px;flex-wrap:wrap">' +
+      '<div class="field-group" style="margin:0;width:130px"><label class="field-label">' + esc(t('超时（秒）', 'Timeout (sec)')) + '</label><input class="input mono" id="pmAdvTimeoutSec" type="number" min="5" max="600" placeholder="120" value="' + esc(existing && existing.timeoutMs ? String(Math.round(existing.timeoutMs / 1000)) : '') + '" /></div>' +
+      '<div class="field-group" style="margin:0;flex:1;min-width:170px"><label class="field-label">' + esc(t('备用模型档案', 'Fallback Profile')) + '</label><select class="select" id="pmAdvFallback">' +
+      '<option value="">' + esc(t('无', 'None')) + '</option>' +
+      allProfs.filter(function (pr) { return !existing || pr.providerId !== existing.id; }).map(function (pr) {
+        return '<option value="' + esc(pr.id) + '"' + (existing && existing.fallbackProfileId === pr.id ? ' selected' : '') + '>' + esc(pr.name + ' (' + pr.model + ')') + '</option>';
       }).join('') +
       '</select></div>' +
-      '<div class="field-group"><label class="field-label">Base URL</label><input class="input mono" id="pmBaseUrl" value="' + esc(existing ? existing.baseUrl : 'https://api.openai.com/v1') + '" required /></div>' +
-      '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="pmApiKey" type="password" placeholder="' + esc(existing && existing.hasApiKey ? t('已配置（留空保持原 Key）', 'Configured (leave blank to preserve)') : 'sk-...') + '" /></div>' +
-      (!existing ? '<div class="field-group"><label class="field-label">' + esc(t('默认创建模型档案 (Model ID)', 'Initial Model Profile ID')) + '</label><input class="input mono" id="pmInitModel" value="gpt-4o" /></div>' : '') +
-      '<div class="row" style="justify-content:flex-end;margin-top:16px"><button type="submit" class="btn">' + esc(t('保存服务', 'Save Provider')) + '</button></div>' +
+      '<div class="field-group" style="margin:0;flex:1;min-width:160px"><label class="field-label">' + esc(t('官网 URL', 'Website URL')) + '</label><input class="input mono" id="pmAdvWebsite" placeholder="https://..." value="' + esc((existing && existing.websiteUrl) || '') + '" /></div>' +
+      '</div>' +
+      '<div class="row" style="gap:16px;flex-wrap:wrap">' +
+      '<label class="row" style="gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer"><input type="checkbox" id="pmAdvOnlyRouting"' + (existing && existing.onlyViaRouting ? ' checked' : '') + ' /><span>' + esc(t('只通过路由分组使用', 'Only use via routing groups')) + '</span></label>' +
+      '<label class="row" style="gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer"><input type="checkbox" id="pmAdvEnabled"' + (!existing || existing.enabled !== false ? ' checked' : '') + ' /><span>' + esc(t('启用该供应商', 'Enable provider')) + '</span></label>' +
+      '</div>' +
+      '</div>' +
+
+      '<button type="button" class="mq-collapse-trigger" id="pmMoreEpToggle"><span>' + esc(t('更多端点', 'More Endpoints')) + '</span><span id="pmMoreEpChev">' + CHEV_DOWN_SVG + '</span></button>' +
+      '<div id="pmMoreEpBody" class="mq-collapse-body hidden">' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px">' +
+      '<div class="field-group" style="margin:0"><label class="field-label">OpenAI Chat URL</label><input class="input mono" id="pmEpOpenai" placeholder="https://.../v1" value="' + esc(curExtraEps.openai || '') + '" /></div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">OpenAI Responses URL</label><input class="input mono" id="pmEpResponses" placeholder="https://.../v1" value="' + esc(curExtraEps['openai-responses'] || '') + '" /></div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">Anthropic URL</label><input class="input mono" id="pmEpAnthropic" placeholder="https://..." value="' + esc(curExtraEps.anthropic || '') + '" /></div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">Image URL</label><input class="input mono" id="pmEpImage" placeholder="https://.../v1/images/generations" value="' + esc(curExtraEps.image || '') + '" /></div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">STT URL</label><input class="input mono" id="pmEpStt" placeholder="https://.../v1/audio/transcriptions" value="' + esc(curExtraEps.stt || '') + '" /></div>' +
+      '<div class="field-group" style="margin:0"><label class="field-label">TTS URL</label><input class="input mono" id="pmEpTts" placeholder="https://.../v1/audio/speech" value="' + esc(curExtraEps.tts || '') + '" /></div>' +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="row" style="justify-content:flex-end;gap:8px;margin-top:8px;padding-top:12px;border-top:1px solid var(--border-subtle)">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="pmCancelBtn">' + esc(t('取消', 'Cancel')) + '</button>' +
+      '<button type="submit" class="btn btn-sm">' + esc(existing ? t('保存', 'Save') : t('添加', 'Add')) + '</button>' +
+      '</div>' +
       '</form>';
 
-    openModal(existing ? t('编辑模型服务', 'Edit Provider') : t('添加模型服务', 'Add Provider'), body, function (close) {
-      var presets = document.querySelectorAll('[data-preset]');
-      for (var i = 0; i < presets.length; i++) {
-        presets[i].onclick = function () {
-          var pid = this.getAttribute('data-preset');
-          var pr = PROVIDER_PRESETS.find(function (x) { return x.id === pid; });
-          if (!pr) return;
-          document.getElementById('pmName').value = pr.label;
-          var pmFormatEl = document.getElementById('pmFormat');
-          if (pmFormatEl) {
-            pmFormatEl.value = pr.apiFormat;
-            if (typeof window.__rokSyncSelect === 'function') {
-              window.__rokSyncSelect(pmFormatEl);
-            }
-          }
-          document.getElementById('pmBaseUrl').value = pr.baseUrl;
-          var im = document.getElementById('pmInitModel');
-          if (im) im.value = pr.defaultModel;
+    openModal(existing ? t('编辑供应商', 'Edit Provider') : t('自定义供应商', 'Custom Provider'), body, function (close) {
+      var selectedIconKey = curIconKey;
+      var selectedIconDataUrl = curIconDataUrl;
+      var refreshIconPreview = function () {
+        var box = document.getElementById('pmIconPreview');
+        if (box) box.innerHTML = renderProviderIcon(selectedIconKey || 'custom', 22, selectedIconDataUrl);
+      };
+
+      var cancelBtn = document.getElementById('pmCancelBtn');
+      if (cancelBtn) cancelBtn.onclick = close;
+
+      var setFmt = function (fmt) {
+        var hid = document.getElementById('pmFormat');
+        if (hid) hid.value = fmt === 'gemini' ? 'openai' : fmt;
+        var segs = document.querySelectorAll('[data-pm-fmt]');
+        for (var i = 0; i < segs.length; i++) {
+          segs[i].classList.toggle('active', segs[i].getAttribute('data-pm-fmt') === fmt);
+        }
+      };
+      var segBtns = document.querySelectorAll('[data-pm-fmt]');
+      for (var si = 0; si < segBtns.length; si++) {
+        segBtns[si].onclick = function () {
+          var f = this.getAttribute('data-pm-fmt') || 'openai';
+          setFmt(f);
         };
       }
+
+      var keyToggle = document.getElementById('pmToggleKeyVisBtn');
+      var keyInp = document.getElementById('pmApiKey');
+      if (keyToggle && keyInp) {
+        keyToggle.onclick = function () {
+          var show = keyInp.type === 'password';
+          keyInp.type = show ? 'text' : 'password';
+          keyToggle.textContent = show ? t('隐藏', 'Hide') : t('显示', 'Show');
+        };
+      }
+
+      var toggleCollapse = function (btnId, bodyId, chevId) {
+        var btn = document.getElementById(btnId);
+        var panel = document.getElementById(bodyId);
+        var chev = document.getElementById(chevId);
+        if (!btn || !panel) return;
+        btn.onclick = function () {
+          var willOpen = panel.classList.contains('hidden');
+          panel.classList.toggle('hidden', !willOpen);
+          if (chev) chev.innerHTML = willOpen ? CHEV_UP_SVG : CHEV_DOWN_SVG;
+        };
+      };
+      toggleCollapse('pmAdvToggle', 'pmAdvBody', 'pmAdvChev');
+      toggleCollapse('pmMoreEpToggle', 'pmMoreEpBody', 'pmMoreEpChev');
+
+      var ctxPills = document.querySelectorAll('[data-pm-ctx-pill]');
+      for (var cp = 0; cp < ctxPills.length; cp++) {
+        ctxPills[cp].onclick = function () {
+          var inp = document.getElementById('pmAdvCtx');
+          if (inp) inp.value = this.getAttribute('data-pm-ctx-pill') || '';
+        };
+      }
+      var moPills = document.querySelectorAll('[data-pm-maxout-pill]');
+      for (var mp = 0; mp < moPills.length; mp++) {
+        moPills[mp].onclick = function () {
+          var inp = document.getElementById('pmAdvMaxOut');
+          if (inp) inp.value = this.getAttribute('data-pm-maxout-pill') || '';
+        };
+      }
+
+      var upBtn = document.getElementById('pmUploadIconBtn');
+      var upInp = document.getElementById('pmIconFileInput');
+      if (upBtn && upInp) {
+        upBtn.onclick = function () { upInp.click(); };
+        upInp.onchange = function () {
+          var f = upInp.files && upInp.files[0];
+          if (!f) return;
+          if (f.size > 48 * 1024) {
+            toast(t('图标文件需小于 48KB', 'Icon file must be under 48KB'), 'warning');
+            return;
+          }
+          var rd = new FileReader();
+          rd.onload = function () {
+            selectedIconDataUrl = String(rd.result || '');
+            refreshIconPreview();
+          };
+          rd.readAsDataURL(f);
+          upInp.value = '';
+        };
+      }
+
+      var fetchIconBtn = document.getElementById('pmFetchIconBtn');
+      if (fetchIconBtn) {
+        fetchIconBtn.onclick = async function () {
+          var bu = document.getElementById('pmBaseUrl').value.trim();
+          if (!bu) return toast(t('请先填写 Base URL', 'Enter Base URL first'), 'warning');
+          fetchIconBtn.disabled = true;
+          try {
+            var res = await api('/model/providers/fetch-icon', { method: 'POST', body: JSON.stringify({ baseUrl: bu }) });
+            if (res && res.ok && res.dataUrl) {
+              selectedIconDataUrl = res.dataUrl;
+              refreshIconPreview();
+              toast(t('已获取网站图标', 'Fetched favicon'), 'success');
+            } else {
+              toast((res && res.error) || t('未获取到图标', 'Favicon not found'), 'warning');
+            }
+          } catch (err) {
+            toast((err && err.message) || t('获取图标失败', 'Failed to fetch icon'), 'danger');
+          } finally {
+            fetchIconBtn.disabled = false;
+          }
+        };
+      }
+
+      var biBtn = document.getElementById('pmBuiltinIconBtn');
+      var biGrid = document.getElementById('pmBuiltinIconGrid');
+      if (biBtn && biGrid) {
+        biBtn.onclick = function () { biGrid.classList.toggle('hidden'); };
+        var biPickers = biGrid.querySelectorAll('[data-pm-pick-icon]');
+        for (var bkIdx = 0; bkIdx < biPickers.length; bkIdx++) {
+          biPickers[bkIdx].onclick = function () {
+            selectedIconKey = this.getAttribute('data-pm-pick-icon') || '';
+            selectedIconDataUrl = '';
+            refreshIconPreview();
+            for (var j = 0; j < biPickers.length; j++) biPickers[j].classList.toggle('active', biPickers[j] === this);
+            biGrid.classList.add('hidden');
+          };
+        }
+      }
+
+      var clrIconBtn = document.getElementById('pmClearIconBtn');
+      if (clrIconBtn) {
+        clrIconBtn.onclick = function () {
+          selectedIconKey = '';
+          selectedIconDataUrl = '';
+          refreshIconPreview();
+        };
+      }
+
+      var renderModelPickChips = function (list) {
+        var slot = document.getElementById('pmFetchedModelsSlot');
+        if (!slot) return;
+        var mInp = document.getElementById('pmModelsInput');
+        var curList = (mInp ? mInp.value : '').split(/[,;\\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+        var curSet = {};
+        curList.forEach(function (id) { curSet[id] = true; });
+        slot.innerHTML = (list || []).slice(0, 60).map(function (mid) {
+          return '<button type="button" class="mq-model-pick-chip' + (curSet[mid] ? ' active' : '') + '" data-pm-toggle-model="' + esc(mid) + '">' + (curSet[mid] ? '&#10003; ' : '+ ') + esc(mid) + '</button>';
+        }).join('');
+        var chips = slot.querySelectorAll('[data-pm-toggle-model]');
+        for (var ci = 0; ci < chips.length; ci++) {
+          chips[ci].onclick = function () {
+            var mid = this.getAttribute('data-pm-toggle-model') || '';
+            var inp = document.getElementById('pmModelsInput');
+            if (!inp || !mid) return;
+            var arr = inp.value.split(/[,;\\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+            var pos = arr.indexOf(mid);
+            if (pos >= 0) arr.splice(pos, 1);
+            else arr.push(mid);
+            inp.value = arr.join(', ');
+            renderModelPickChips(list);
+          };
+        }
+      };
+
+      var detectBtn = document.getElementById('pmDetectProtocolBtn');
+      if (detectBtn) {
+        detectBtn.onclick = async function () {
+          var bu = document.getElementById('pmBaseUrl').value.trim();
+          if (!bu) return toast(t('请先填写 Base URL', 'Enter Base URL first'), 'warning');
+          var slot = document.getElementById('pmDetectResultSlot');
+          if (slot) slot.innerHTML = '<span class="mq-probe-chip">' + esc(t('检测中...', 'Detecting...')) + '</span>';
+          detectBtn.disabled = true;
+          try {
+            var res = await api('/model/providers/detect-protocol', {
+              method: 'POST',
+              body: JSON.stringify({
+                baseUrl: bu,
+                apiKey: document.getElementById('pmApiKey').value.trim() || undefined,
+                providerId: existing ? existing.id : undefined,
+                model: document.getElementById('pmProbeModel').value.trim() || undefined,
+                headers: parseProviderHeadersText(document.getElementById('pmAdvHeaders').value)
+              })
+            });
+            if (res && res.detectedFormat) {
+              setFmt(res.detectedFormat);
+            }
+            if (slot) {
+              slot.innerHTML = (res.results || []).map(function (r) {
+                return '<span class="mq-probe-chip ' + (r.ok ? 'ok' : 'err') + '" title="' + esc(r.error || '') + '">' + esc(r.format + ' ' + (r.ok ? (r.latencyMs + 'ms') : ('HTTP ' + r.status))) + '</span>';
+              }).join('');
+            }
+            if (res && Array.isArray(res.discoveredModels) && res.discoveredModels.length > 0) {
+              renderModelPickChips(res.discoveredModels);
+            }
+            if (res && res.detectedFormat) toast(t('检测到协议：' + res.detectedFormat, 'Detected: ' + res.detectedFormat), 'success');
+          } catch (err) {
+            if (slot) slot.innerHTML = '<span class="mq-probe-chip err">' + esc((err && err.message) || 'Error') + '</span>';
+          } finally {
+            detectBtn.disabled = false;
+          }
+        };
+      }
+
+      var fetchModelsBtn = document.getElementById('pmFetchModelsBtn');
+      if (fetchModelsBtn) {
+        fetchModelsBtn.onclick = async function () {
+          var bu = document.getElementById('pmBaseUrl').value.trim();
+          if (!bu) return toast(t('请先填写 Base URL', 'Enter Base URL first'), 'warning');
+          fetchModelsBtn.disabled = true;
+          try {
+            var res = await api('/model/sync', {
+              method: 'POST',
+              body: JSON.stringify({
+                providerId: existing ? existing.id : undefined,
+                apiFormat: document.getElementById('pmFormat').value || 'openai',
+                baseUrl: bu,
+                apiKey: document.getElementById('pmApiKey').value.trim() || undefined,
+                autoImportChatProfiles: false
+              })
+            });
+            var list = (res && res.models) ? res.models.map(function (m) { return typeof m === 'string' ? m : m.id; }).filter(Boolean) : [];
+            if (list.length > 0) {
+              renderModelPickChips(list);
+              toast(t('获取到 ' + list.length + ' 个模型，点击即可加入', 'Fetched ' + list.length + ' models'), 'success');
+            } else {
+              toast(t('未获取到模型列表', 'No models returned'), 'warning');
+            }
+          } catch (err) {
+            toast((err && err.message) || t('获取模型失败', 'Fetch models failed'), 'danger');
+          } finally {
+            fetchModelsBtn.disabled = false;
+          }
+        };
+      }
+
+      var testModelsBtn = document.getElementById('pmTestSelectedModelsBtn');
+      if (testModelsBtn) {
+        testModelsBtn.onclick = async function () {
+          var bu = document.getElementById('pmBaseUrl').value.trim();
+          if (!bu) return toast(t('请先填写 Base URL', 'Enter Base URL first'), 'warning');
+          var rawMs = document.getElementById('pmModelsInput').value.split(/[,;\\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+          var probeM = document.getElementById('pmProbeModel').value.trim();
+          var list = probeM ? [probeM] : rawMs;
+          if (list.length === 0) return toast(t('请先输入要检测的模型 ID', 'Enter at least one model ID to test'), 'warning');
+          var slot = document.getElementById('pmDetectResultSlot');
+          if (slot) slot.innerHTML = '<span class="mq-probe-chip">' + esc(t('正在检测 ' + list.length + ' 个模型...', 'Testing ' + list.length + ' models...')) + '</span>';
+          testModelsBtn.disabled = true;
+          try {
+            var res = await api('/model/providers/test-models', {
+              method: 'POST',
+              body: JSON.stringify({
+                baseUrl: bu,
+                apiFormat: document.getElementById('pmFormat').value || 'openai',
+                apiKey: document.getElementById('pmApiKey').value.trim() || undefined,
+                providerId: existing ? existing.id : undefined,
+                models: list,
+                headers: parseProviderHeadersText(document.getElementById('pmAdvHeaders').value)
+              })
+            });
+            if (slot) {
+              slot.innerHTML = (res.results || []).map(function (r) {
+                return '<span class="mq-probe-chip ' + (r.ok ? 'ok' : 'err') + '" title="' + esc(r.error || '') + '">' + esc(r.model + ' ' + (r.ok ? (r.latencyMs + 'ms') : ('HTTP ' + r.status))) + '</span>';
+              }).join('');
+            }
+          } catch (err) {
+            if (slot) slot.innerHTML = '<span class="mq-probe-chip err">' + esc((err && err.message) || 'Error') + '</span>';
+          } finally {
+            testModelsBtn.disabled = false;
+          }
+        };
+      }
+
       document.getElementById('providerModalForm').onsubmit = async function (e) {
         e.preventDefault();
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
         var name = document.getElementById('pmName').value.trim();
-        var apiFormat = document.getElementById('pmFormat').value;
+        var apiFormat = document.getElementById('pmFormat').value || 'openai';
         var baseUrl = document.getElementById('pmBaseUrl').value.trim();
         var apiKey = document.getElementById('pmApiKey').value.trim();
         var provId = existing ? existing.id : ('prov-' + Date.now().toString(36));
-        var nextProv = { id: provId, name: name, apiFormat: apiFormat, baseUrl: baseUrl };
+        var parsedCtx = parseTokenShorthand(document.getElementById('pmAdvCtx').value);
+        var moSpec = parseMaxOutputSpec(document.getElementById('pmAdvMaxOut').value);
+        var hdrs = parseProviderHeadersText(document.getElementById('pmAdvHeaders').value);
+        var tSec = Number(document.getElementById('pmAdvTimeoutSec').value || 0);
+        var nextEps = {};
+        [['openai', 'pmEpOpenai'], ['openai-responses', 'pmEpResponses'], ['anthropic', 'pmEpAnthropic'], ['image', 'pmEpImage'], ['stt', 'pmEpStt'], ['tts', 'pmEpTts']].forEach(function (pair) {
+          var v = document.getElementById(pair[1]) ? document.getElementById(pair[1]).value.trim() : '';
+          if (v) nextEps[pair[0]] = v;
+        });
+
+        var nextProv = Object.assign({}, existing || {}, {
+          id: provId,
+          name: name,
+          apiFormat: apiFormat,
+          baseUrl: baseUrl,
+          enabled: document.getElementById('pmAdvEnabled').checked,
+          onlyViaRouting: document.getElementById('pmAdvOnlyRouting').checked,
+          fallbackProfileId: document.getElementById('pmAdvFallback').value.trim() || '',
+          websiteUrl: document.getElementById('pmAdvWebsite').value.trim() || undefined,
+          iconKey: selectedIconKey || '',
+          iconDataUrl: selectedIconDataUrl || '',
+          defaultContextWindowTokens: parsedCtx || 0,
+          defaultMaxOutputTokens: moSpec.defaultMax || 0,
+          modelMaxOutputTokens: Object.keys(moSpec.perModel).length > 0 ? moSpec.perModel : null,
+          headers: Object.keys(hdrs).length > 0 ? hdrs : null,
+          extraEndpoints: Object.keys(nextEps).length > 0 ? nextEps : null,
+          timeoutMs: tSec > 0 ? Math.round(tSec * 1000) : 0
+        });
         if (apiKey) nextProv.apiKey = apiKey;
+
         if (existing) {
           cfg.providers = cfg.providers.map(function (p) { return p.id === provId ? nextProv : p; });
         } else {
           cfg.providers.push(nextProv);
-          var initModelEl = document.getElementById('pmInitModel');
-          var initModel = initModelEl ? initModelEl.value.trim() : '';
-          if (initModel) {
-            var newProfId = 'prof-' + Date.now().toString(36);
-            cfg.profiles.push({ id: newProfId, name: name + ' · ' + initModel, providerId: provId, model: initModel, efforts: ['low', 'medium', 'high'], contextWindowTokens: 128000, summaryThresholdTokens: 96000 });
-          }
         }
+
+        var modelIds = document.getElementById('pmModelsInput').value.split(/[,;\\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+        var existingModelSet = {};
+        cfg.profiles.forEach(function (pr) { if (pr.providerId === provId) existingModelSet[pr.model] = true; });
+        modelIds.forEach(function (mid) {
+          if (!existingModelSet[mid]) {
+            existingModelSet[mid] = true;
+            var ctxTok = parsedCtx || 128000;
+            cfg.profiles.push({
+              id: 'prof-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+              name: name + ' · ' + mid,
+              providerId: provId,
+              model: mid,
+              efforts: ['low', 'medium', 'high'],
+              contextWindowTokens: ctxTok,
+              summaryThresholdTokens: Math.round(ctxTok * 0.75)
+            });
+          }
+        });
+
         try {
           state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(cfg) });
           close();
-          toast(t('模型服务已保存', 'Provider saved'), 'success');
+          toast(existing ? t('供应商已保存', 'Provider saved') : t('已添加自定义供应商', 'Custom provider added'), 'success');
           render();
         } catch (err) { toast(err.message, 'danger'); }
+      };
+    }, { wide: true, titleHtml: titleHtml });
+  }
+
+  function openQuickModelTuningModal(profileId) {
+    var cfg = state.modelResp && state.modelResp.config;
+    var prof = cfg && (cfg.profiles || []).find(function (p) { return p.id === profileId; });
+    if (!prof) return;
+    var curCtx = Number(prof.contextWindowTokens || 0);
+    var curSum = Number(prof.summaryThresholdTokens || (curCtx ? Math.round(curCtx * 0.75) : 0));
+    var curPrice = prof.pricing || { input: '', output: '', cacheRead: '', cacheWrite: '', currency: 'USD', source: '' };
+    var presetHtml = [64000, 128000, 200000, 256000, 400000, 512000, 1000000, 2000000].map(function (cv) {
+      var lbl = cv >= 1000000 ? ((cv / 1000000) + 'M') : (Math.round(cv / 1000) + 'K');
+      return '<button type="button" class="mq-ctx-pill' + (curCtx === cv ? ' active' : '') + '" data-qt-ctx="' + cv + '">' + lbl + '</button>';
+    }).join('');
+    var body =
+      '<form id="qtModalForm">' +
+      '<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">' + esc(prof.name) + ' · <span class="mono">' + esc(prof.model) + '</span>' +
+      (curPrice.source ? (' <span class="badge">' + esc(priceSourceLabel(curPrice.source)) + '</span>') : '') + '</div>' +
+      '<div class="field-group"><label class="field-label">' + esc(t('上下文窗口快捷预设', 'Context Window Presets')) + '</label><div class="mq-ctx-pills">' + presetHtml + '</div></div>' +
+      '<div class="row" style="gap:10px;margin-bottom:12px">' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('上下文窗口 (支持 128k / 1m)', 'Context Window')) + '</label><input class="input mono" id="qtCtx" value="' + esc(curCtx ? String(curCtx) : '') + '" placeholder="1048576" /></div>' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('自动压缩阈值', 'Compaction Threshold')) + '</label><input class="input mono" id="qtSum" value="' + esc(curSum ? String(curSum) : '') + '" placeholder="400000" /></div>' +
+      '</div>' +
+      '<div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px">' + esc(t('价格配置 ($ / 1M Tokens)', 'Pricing ($ / 1M Tokens)')) + '</div>' +
+      '<div class="row" style="gap:8px;margin-bottom:12px">' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('输入', 'Input')) + '</label><input class="input mono" id="qtPriceIn" type="number" step="any" min="0" value="' + esc(curPrice.input != null ? String(curPrice.input) : '') + '" /></div>' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('输出', 'Output')) + '</label><input class="input mono" id="qtPriceOut" type="number" step="any" min="0" value="' + esc(curPrice.output != null ? String(curPrice.output) : '') + '" /></div>' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('缓存读', 'Cache R')) + '</label><input class="input mono" id="qtPriceCR" type="number" step="any" min="0" value="' + esc(curPrice.cacheRead != null ? String(curPrice.cacheRead) : '') + '" /></div>' +
+      '<div class="field-group" style="margin:0;flex:1"><label class="field-label">' + esc(t('缓存写', 'Cache W')) + '</label><input class="input mono" id="qtPriceCW" type="number" step="any" min="0" value="' + esc(curPrice.cacheWrite != null ? String(curPrice.cacheWrite) : '') + '" /></div>' +
+      '</div>' +
+      '<div class="row" style="justify-content:space-between;gap:8px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" id="qtResetPriceBtn">' + esc(t('恢复参考价', 'Reset Ref Price')) + '</button>' +
+      '<div class="row" style="gap:8px"><button type="submit" class="btn btn-sm">' + esc(t('保存生效', 'Save & Apply')) + '</button></div>' +
+      '</div>' +
+      '</form>';
+    openModal(t('快速调整模型规格与价格', 'Quick Model Context & Pricing'), body, function (close) {
+      var btns = document.querySelectorAll('[data-qt-ctx]');
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].onclick = function () {
+          var v = Number(this.getAttribute('data-qt-ctx') || 0);
+          if (!v) return;
+          document.getElementById('qtCtx').value = String(v);
+          document.getElementById('qtSum').value = String(Math.round(v * 0.75));
+          for (var j = 0; j < btns.length; j++) btns[j].classList.toggle('active', btns[j] === this);
+        };
+      }
+      var rBtn = document.getElementById('qtResetPriceBtn');
+      if (rBtn) rBtn.onclick = async function () {
+        try {
+          var res = await api('/model/profiles/' + encodeURIComponent(profileId), { method: 'PATCH', body: JSON.stringify({ resetPricing: true }) });
+          if (res.config) state.modelResp = Object.assign({}, state.modelResp, res);
+          toast(t('已恢复参考价', 'Reference pricing restored'), 'info');
+          close();
+          if (state.activeProviderDetailId) refreshProviderDetailModal(state.activeProviderDetailId, async function (c) { state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(c) }); });
+          render();
+        } catch (err) { toast((err && err.message) || t('恢复失败', 'Reset failed'), 'danger'); }
+      };
+      document.getElementById('qtModalForm').onsubmit = async function (e) {
+        e.preventDefault();
+        var ctxVal = parseTokenShorthand(document.getElementById('qtCtx').value);
+        var sumVal = parseTokenShorthand(document.getElementById('qtSum').value);
+        var patch = { contextMode: 'manual' };
+        if (ctxVal > 0) patch.contextWindowTokens = ctxVal;
+        if (sumVal > 0) patch.summaryThresholdTokens = sumVal;
+        var pin = document.getElementById('qtPriceIn').value.trim();
+        var pout = document.getElementById('qtPriceOut').value.trim();
+        if (pin !== '' && pout !== '') {
+          var pObj = { input: Number(pin), output: Number(pout), currency: 'USD', source: 'custom' };
+          var pcr = document.getElementById('qtPriceCR').value.trim();
+          var pcw = document.getElementById('qtPriceCW').value.trim();
+          if (pcr !== '' && Number.isFinite(Number(pcr))) pObj.cacheRead = Number(pcr);
+          if (pcw !== '' && Number.isFinite(Number(pcw))) pObj.cacheWrite = Number(pcw);
+          patch.pricing = pObj;
+        }
+        try {
+          var res = await api('/model/profiles/' + encodeURIComponent(profileId), { method: 'PATCH', body: JSON.stringify(patch) });
+          if (res.config) state.modelResp = Object.assign({}, state.modelResp, res);
+          if (res.syncedCatalogs) state.syncedCatalogs = res.syncedCatalogs;
+          toast(t('已保存模型规格与价格', 'Model context & pricing saved'), 'success');
+          close();
+          if (state.activeProviderDetailId) {
+            var pdmEl = document.getElementById('providerDetailModalContent');
+            if (pdmEl) refreshProviderDetailModal(state.activeProviderDetailId, async function (c) { state.modelResp = await api('/model', { method: 'PUT', body: JSON.stringify(c) }); });
+          }
+          render();
+        } catch (err) { toast((err && err.message) || t('保存失败', 'Save failed'), 'danger'); }
       };
     });
   }
@@ -3390,8 +5318,9 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var chosenProvId = (existing && existing.providerId) || defaultProviderId || (providers[0] && providers[0].id) || '';
     var curCtx = (existing && existing.contextWindowTokens) || 128000;
     var curSum = (existing && existing.summaryThresholdTokens) || Math.round(curCtx * 0.75);
-    var ctxChips = [64, 128, 200, 1000].map(function (k) {
-      return '<button type="button" class="pill-btn" data-ctx-k="' + k + '">' + (k >= 1000 ? '1M' : k + 'K') + '</button>';
+    var curPrice = (existing && existing.pricing) || null;
+    var ctxChips = [64, 128, 200, 256, 400, 512, 1000, 2000].map(function (k) {
+      return '<button type="button" class="pill-btn" data-ctx-k="' + k + '">' + (k >= 1000 ? ((k / 1000) + 'M') : (k + 'K')) + '</button>';
     }).join('');
     var body =
       '<form id="profileModalForm">' +
@@ -3400,8 +5329,16 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '</select></div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('档案显示名称', 'Profile Name')) + '</label><input class="input" id="prfName" value="' + esc(existing ? existing.name : '') + '" placeholder="GPT-4o / Claude Sonnet" required /></div>' +
       '<div class="field-group"><label class="field-label">Model ID</label><input class="input mono" id="prfModel" value="' + esc(existing ? existing.model : '') + '" placeholder="gpt-4o" required /></div>' +
-      '<div class="field-group"><div class="row" style="justify-content:space-between;margin-bottom:6px"><label class="field-label" style="margin:0">' + esc(t('上下文窗口 (Tokens)', 'Context Window')) + '</label><div class="row" style="gap:4px">' + ctxChips + '</div></div>' +
-      '<div class="row"><input class="input mono" id="prfCtx" type="number" min="4096" step="1024" style="flex:1" value="' + esc(String(curCtx)) + '" /><input class="input mono" id="prfSum" type="number" min="2048" step="1024" style="flex:1" value="' + esc(String(curSum)) + '" title="' + esc(t('自动摘要阈值', 'Summary threshold')) + '" /></div></div>' +
+      '<div class="field-group"><div class="row" style="justify-content:space-between;margin-bottom:6px;flex-wrap:wrap;gap:4px"><label class="field-label" style="margin:0">' + esc(t('上下文窗口 (Tokens)', 'Context Window')) + '</label><div class="row" style="gap:4px;flex-wrap:wrap">' + ctxChips + '</div></div>' +
+      '<div class="row" style="gap:8px"><input class="input mono" id="prfCtx" style="flex:1" value="' + esc(String(curCtx)) + '" placeholder="128000 / 1m" /><input class="input mono" id="prfSum" style="flex:1" value="' + esc(String(curSum)) + '" placeholder="96000 / 400k" title="' + esc(t('自动摘要阈值', 'Summary threshold')) + '" /></div></div>' +
+      '<div class="field-group"><div class="row" style="justify-content:space-between;margin-bottom:6px"><label class="field-label" style="margin:0">' + esc(t('价格 ($ / 1M Tokens，留空自动使用参考价)', 'Pricing ($ / 1M Tokens)')) + '</label>' +
+      '<span class="badge" id="prfPriceSrcBadge">' + esc(curPrice ? priceSourceLabel(curPrice.source) : t('自动参考价', 'Auto ref')) + '</span></div>' +
+      '<div class="row" style="gap:6px">' +
+      '<input class="input mono" id="prfPriceIn" type="number" step="any" min="0" style="flex:1" placeholder="' + esc(t('输入', 'In')) + '" value="' + esc(curPrice && curPrice.input != null ? String(curPrice.input) : '') + '" />' +
+      '<input class="input mono" id="prfPriceOut" type="number" step="any" min="0" style="flex:1" placeholder="' + esc(t('输出', 'Out')) + '" value="' + esc(curPrice && curPrice.output != null ? String(curPrice.output) : '') + '" />' +
+      '<input class="input mono" id="prfPriceCR" type="number" step="any" min="0" style="flex:1" placeholder="' + esc(t('缓存读', 'CacheR')) + '" value="' + esc(curPrice && curPrice.cacheRead != null ? String(curPrice.cacheRead) : '') + '" />' +
+      '<input class="input mono" id="prfPriceCW" type="number" step="any" min="0" style="flex:1" placeholder="' + esc(t('缓存写', 'CacheW')) + '" value="' + esc(curPrice && curPrice.cacheWrite != null ? String(curPrice.cacheWrite) : '') + '" />' +
+      '</div></div>' +
       '<div class="row" style="justify-content:flex-end;margin-top:16px"><button type="submit" class="btn">' + esc(existing ? t('保存修改', 'Save Changes') : t('添加档案', 'Add Profile')) + '</button></div>' +
       '</form>';
     openModal(existing ? t('编辑模型档案', 'Edit Model Profile') : t('添加模型档案', 'Add Model Profile'), body, function (close) {
@@ -3414,11 +5351,38 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           document.getElementById('prfSum').value = String(Math.round(tokens * 0.75));
         };
       }
+      var prfModelInp = document.getElementById('prfModel');
+      var prfPriceDirty = Boolean(curPrice && curPrice.source === 'custom');
+      ['prfPriceIn', 'prfPriceOut', 'prfPriceCR', 'prfPriceCW'].forEach(function (fid) {
+        var el = document.getElementById(fid);
+        if (el) el.oninput = function () { prfPriceDirty = true; };
+      });
+      if (prfModelInp) prfModelInp.onblur = async function () {
+        var mid = prfModelInp.value.trim();
+        if (!mid) return;
+        try {
+          var pid = document.getElementById('prfProvider').value || '';
+          var lk = await api('/model/pricing/lookup?model=' + encodeURIComponent(mid) + '&providerId=' + encodeURIComponent(pid));
+          if (!lk || !lk.ok) return;
+          if (!existing && lk.contextWindowTokens) {
+            document.getElementById('prfCtx').value = String(lk.contextWindowTokens);
+            document.getElementById('prfSum').value = String(Math.round(lk.contextWindowTokens * 0.75));
+          }
+          if (!prfPriceDirty && lk.pricing) {
+            document.getElementById('prfPriceIn').value = String(lk.pricing.input);
+            document.getElementById('prfPriceOut').value = String(lk.pricing.output);
+            document.getElementById('prfPriceCR').value = lk.pricing.cacheRead != null ? String(lk.pricing.cacheRead) : '';
+            document.getElementById('prfPriceCW').value = lk.pricing.cacheWrite != null ? String(lk.pricing.cacheWrite) : '';
+            var bEl = document.getElementById('prfPriceSrcBadge');
+            if (bEl) bEl.textContent = priceSourceLabel(lk.pricing.source);
+          }
+        } catch (e) { /* ignore */ }
+      };
       document.getElementById('profileModalForm').onsubmit = async function (e) {
         e.preventDefault();
         var cfg = JSON.parse(JSON.stringify(state.modelResp.config));
-        var ctxVal = Number(document.getElementById('prfCtx').value) || 128000;
-        var sumVal = Number(document.getElementById('prfSum').value) || Math.round(ctxVal * 0.75);
+        var ctxVal = parseTokenShorthand(document.getElementById('prfCtx').value) || 128000;
+        var sumVal = parseTokenShorthand(document.getElementById('prfSum').value) || Math.round(ctxVal * 0.75);
         var nextItem = {
           id: existing ? existing.id : ('prof-' + Date.now().toString(36)),
           name: document.getElementById('prfName').value.trim(),
@@ -3426,8 +5390,20 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           model: document.getElementById('prfModel').value.trim(),
           efforts: (existing && existing.efforts) || ['low', 'medium', 'high'],
           contextWindowTokens: ctxVal,
-          summaryThresholdTokens: sumVal
+          summaryThresholdTokens: sumVal,
+          contextMode: 'manual'
         };
+        var pInRaw = document.getElementById('prfPriceIn').value.trim();
+        var pOutRaw = document.getElementById('prfPriceOut').value.trim();
+        if (prfPriceDirty && pInRaw !== '' && pOutRaw !== '') {
+          nextItem.pricing = { input: Number(pInRaw), output: Number(pOutRaw), currency: 'USD', source: 'custom' };
+          var pCrRaw = document.getElementById('prfPriceCR').value.trim();
+          var pCwRaw = document.getElementById('prfPriceCW').value.trim();
+          if (pCrRaw !== '' && Number.isFinite(Number(pCrRaw))) nextItem.pricing.cacheRead = Number(pCrRaw);
+          if (pCwRaw !== '' && Number.isFinite(Number(pCwRaw))) nextItem.pricing.cacheWrite = Number(pCwRaw);
+        } else if (existing && existing.pricing && existing.pricing.source === 'custom' && pInRaw === '' && pOutRaw === '') {
+          nextItem.pricing = null;
+        }
         if (existing) {
           cfg.profiles = cfg.profiles.map(function (p) { return p.id === existing.id ? nextItem : p; });
         } else {
@@ -3549,6 +5525,146 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     state.mediaTestResults = state.mediaTestResults || {};
     state.ttsVoiceScope = state.ttsVoiceScope || 'all';
     state.ttsVoiceQuery = state.ttsVoiceQuery || '';
+    state.ttsFetchLang = state.ttsFetchLang != null ? state.ttsFetchLang : 'zh';
+    state.ttsFetchQuery = state.ttsFetchQuery || '';
+    state.ttsFetchedPreview = state.ttsFetchedPreview || null;
+    state.ttsFetchSelectedIds = state.ttsFetchSelectedIds || {};
+    state.ttsTestText = state.ttsTestText || '你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。';
+    state.ttsAudioPreview = state.ttsAudioPreview || null;
+    state.ttsPlayingVoiceId = state.ttsPlayingVoiceId || '';
+    state.ttsLoadingVoiceId = state.ttsLoadingVoiceId || '';
+    state.ttsEditVoicesMode = Boolean(state.ttsEditVoicesMode);
+    state._ttsPreviewSeq = state._ttsPreviewSeq || 0;
+    state._ttsPreviewCache = state._ttsPreviewCache || {};
+    state.mediaDirty = Boolean(state.mediaDirty);
+    state.sttTestResult = state.sttTestResult || null;
+    state.sttRecording = Boolean(state.sttRecording);
+    state.sttRecSeconds = state.sttRecSeconds || 0;
+    state.imgTestPrompt = state.imgTestPrompt || '一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节';
+    state.imgTestResult = state.imgTestResult || null;
+    state.vidTestPrompt = state.vidTestPrompt || '阳光洒在海面上的缓慢航拍镜头，海浪轻拍金色沙滩，电影感画质';
+    state.vidTestResult = state.vidTestResult || null;
+    state.wsTestQuery = state.wsTestQuery || '今日 AI 科技新闻';
+    state.wsTestResult = state.wsTestResult || null;
+  }
+
+  function renderTtsAudioSlotHtml() {
+    var ttsAud = state.ttsAudioPreview;
+    if (!ttsAud) return '';
+    if (ttsAud.error) {
+      return '<div class="media-test-output err">' + esc(ttsAud.error) + '</div>';
+    }
+    if (ttsAud.loading) {
+      return '<div class="media-test-output" style="color:var(--text-muted)">' + esc(t('正在合成试听音频: ', 'Synthesizing preview: ') + (ttsAud.label || '')) + '</div>';
+    }
+    return '<div class="media-audio-bar">' +
+      '<div class="row" style="justify-content:space-between;font-size:11.5px;color:var(--text-secondary)"><span>' + esc(ttsAud.label || t('试听音频', 'Preview')) + '</span><span>' + esc((ttsAud.latencyMs != null ? (ttsAud.latencyMs + 'ms') : '') + (ttsAud.bytes ? (' · ' + Math.round(ttsAud.bytes / 1024) + 'KB') : '')) + '</span></div>' +
+      '<audio id="ttsPreviewAudioEl" controls src="' + esc(ttsAud.src) + '"></audio></div>';
+  }
+
+  function renderSttResultHtml() {
+    var sttRes = state.sttTestResult;
+    if (!sttRes) return '';
+    if (sttRes.loading) {
+      return '<div class="media-test-output" style="color:var(--text-muted)">' + esc(sttRes.message || t('正在识别音频...', 'Transcribing audio...')) + '</div>';
+    }
+    if (sttRes.ok) {
+      return '<div class="media-test-output">' +
+        '<div style="font-weight:600;margin-bottom:2px">' + esc(sttRes.text || t('（未识别到文字）', '(empty transcript)')) + '</div>' +
+        '<div style="font-size:11px;color:var(--text-muted)">' + esc((sttRes.language ? ('lang=' + sttRes.language + ' · ') : '') + (sttRes.latencyMs != null ? (sttRes.latencyMs + 'ms') : '') + (sttRes.usedAutoSample ? t(' · TTS合成样本联动', ' · TTS loopback') : '')) + '</div></div>';
+    }
+    return '<div class="media-test-output err">' + esc(sttRes.error || t('识别失败', 'Transcription failed')) + '</div>';
+  }
+
+  function renderImgResultHtml() {
+    var imgRes = state.imgTestResult;
+    if (!imgRes) return '';
+    if (imgRes.loading) {
+      var elapsed = imgRes.elapsedSec != null ? imgRes.elapsedSec : 0;
+      return '<div class="media-test-output" style="color:var(--text-muted)" id="imgGenLoadingMsg">' + esc(t('正在生成测试图片（' + elapsed + 's，通常需要 10-35 秒）...', 'Generating test image (' + elapsed + 's, typically 10-35s)...')) + '</div>';
+    }
+    if (imgRes.ok) {
+      return '<div class="media-test-img-wrap">' +
+        '<a href="' + esc(imgRes.src) + '" target="_blank" rel="noopener"><img class="media-test-img-preview" src="' + esc(imgRes.src) + '" alt="test" /></a>' +
+        '<span style="font-size:11px;color:var(--text-muted)">' + esc((imgRes.model || '') + (imgRes.latencyMs != null ? (' · ' + (imgRes.latencyMs / 1000).toFixed(1) + 's') : '') + (imgRes.bytes ? (' · ' + Math.round(imgRes.bytes / 1024) + 'KB') : '')) + '</span></div>';
+    }
+    return '<div class="media-test-output err">' + esc(imgRes.error || t('生图失败', 'Image generation failed')) + '</div>';
+  }
+
+  function renderVidResultHtml() {
+    var vidRes = state.vidTestResult;
+    if (!vidRes) return '';
+    if (vidRes.loading) {
+      return '<div class="media-test-output" style="color:var(--text-muted)">' + esc(t('正在提交视频生成任务并轮询状态（通常需要 20-90 秒）...', 'Submitting video generation job and polling...')) + '</div>';
+    }
+    if (vidRes.ok) {
+      if (vidRes.videoUrl) {
+        return '<div class="media-test-output">' +
+          '<div style="font-size:11.5px;color:var(--success);margin-bottom:4px">' + esc(t('视频生成完成', 'Video ready') + (vidRes.model ? (' · ' + vidRes.model) : '') + (vidRes.latencyMs != null ? (' · ' + (vidRes.latencyMs / 1000).toFixed(1) + 's') : '')) + '</div>' +
+          '<video class="media-video-preview" controls src="' + esc(vidRes.videoUrl) + '"></video>' +
+          '<div style="margin-top:4px;font-size:11px"><a href="' + esc(vidRes.videoUrl) + '" target="_blank" rel="noopener">' + esc(t('新窗口打开视频 ↗', 'Open video ↗')) + '</a></div>' +
+          '</div>';
+      }
+      return '<div class="media-test-output">' +
+        '<div>' + esc(t('任务已提交: ', 'Job submitted: ') + (vidRes.jobId || 'pending') + ' (' + (vidRes.status || 'processing') + ')') + '</div>' +
+        (vidRes.pollingUrl ? '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px">' + esc(vidRes.pollingUrl) + '</div>' : '') +
+        '</div>';
+    }
+    return '<div class="media-test-output err">' + esc(vidRes.error || t('视频生成失败', 'Video generation failed')) + '</div>';
+  }
+
+  function renderWsResultHtml() {
+    var wsRes = state.wsTestResult;
+    if (!wsRes) return '';
+    if (wsRes.loading) {
+      return '<div class="media-test-output" style="color:var(--text-muted)">' + esc(t('正在搜索...', 'Searching...')) + '</div>';
+    }
+    if (wsRes.ok) {
+      return '<div class="media-search-results">' +
+        (wsRes.answer ? '<div class="media-test-output">' + esc(wsRes.answer) + '</div>' : '') +
+        ((wsRes.results && wsRes.results.length > 0)
+          ? wsRes.results.slice(0, 5).map(function (it) {
+              return '<div class="media-search-item"><a href="' + esc(it.url || '#') + '" target="_blank" rel="noopener">' + esc(it.title || it.url) + '</a>' +
+                (it.snippet ? '<div style="color:var(--text-secondary);margin-top:2px">' + esc(String(it.snippet).slice(0, 140)) + '</div>' : '') +
+                '</div>';
+            }).join('')
+          : (!wsRes.answer ? '<div class="media-test-output" style="color:var(--text-muted)">' + esc(t('未返回结果', 'No results returned')) + '</div>' : '')) +
+        '<div style="font-size:11px;color:var(--text-muted)">' + esc((wsRes.provider || '') + (wsRes.latencyMs != null ? (' · ' + wsRes.latencyMs + 'ms') : '')) + '</div></div>';
+    }
+    return '<div class="media-test-output err">' + esc(wsRes.error || t('搜索失败', 'Search failed')) + '</div>';
+  }
+
+  function encodeAudioBufferToWav(audioBuffer) {
+    var srcRate = audioBuffer.sampleRate || 48000;
+    var dstRate = 16000;
+    var ch0 = audioBuffer.getChannelData(0);
+    var ratio = srcRate / dstRate;
+    var dstLen = Math.max(1, Math.round(ch0.length / ratio));
+    var out = new Int16Array(dstLen);
+    for (var i = 0; i < dstLen; i++) {
+      var idx = Math.min(ch0.length - 1, Math.floor(i * ratio));
+      var s = Math.max(-1, Math.min(1, ch0[idx]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    var buf = new ArrayBuffer(44 + out.length * 2);
+    var v = new DataView(buf);
+    var ws = function (off, str) { for (var j = 0; j < str.length; j++) v.setUint8(off + j, str.charCodeAt(j)); };
+    ws(0, 'RIFF'); v.setUint32(4, 36 + out.length * 2, true); ws(8, 'WAVE');
+    ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, dstRate, true); v.setUint32(28, dstRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    ws(36, 'data'); v.setUint32(40, out.length * 2, true);
+    var off = 44;
+    for (var k = 0; k < out.length; k++) { v.setInt16(off, out[k], true); off += 2; }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(new Error(t('读取音频失败', 'Failed to read audio'))); };
+      reader.readAsDataURL(blob);
+    });
   }
 
   function renderMediaTestBadge(kind) {
@@ -3600,6 +5716,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var stt = mc.stt || {};
     var tts = mc.tts || {};
     var img = mc.imageGen || {};
+    var vid = mc.videoGen || {};
     var ws = mc.webSearch || {};
     var providers = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
     var advMap = state.mediaAdvOpen || {};
@@ -3637,16 +5754,19 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var sttProv = findProv(stt.providerId);
     var ttsProv = findProv(tts.providerId);
     var imgProv = findProv(img.providerId);
+    var vidProv = findProv(vid.providerId);
 
     var rvCustom = (!rv.providerId && Boolean(rv.baseUrl || hasMediaKeyConfigured(rv))) || Boolean(advMap.realtimeVoice);
     var sttCustom = (!stt.providerId && Boolean(stt.baseUrl || hasMediaKeyConfigured(stt))) || Boolean(advMap.stt);
     var ttsCustom = (!tts.providerId && Boolean(tts.baseUrl || hasMediaKeyConfigured(tts))) || Boolean(advMap.tts);
     var imgCustom = (!img.providerId && Boolean(img.baseUrl || hasMediaKeyConfigured(img))) || Boolean(advMap.imageGen);
+    var vidCustom = (!vid.providerId && Boolean(vid.baseUrl || hasMediaKeyConfigured(vid))) || Boolean(advMap.videoGen);
 
     var rvSelVal = rv.providerId || (rvCustom && !rvProv ? '' : '');
     var sttSelVal = stt.providerId || '';
     var ttsSelVal = tts.providerId || '';
     var imgSelVal = img.providerId || '';
+    var vidSelVal = vid.providerId || '';
 
     var voicesCache = state.mediaVoicesCache || {};
     var ttsCacheKey = tts.providerId || (mediaProviderSupportsFish(ttsProv, tts) ? 'fish' : (tts.provider || 'default'));
@@ -3665,41 +5785,109 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       return true;
     });
 
+    var savedIdSet = {};
+    fetchedVoices.forEach(function (v) {
+      if (v && v.id) savedIdSet[String(v.id)] = true;
+      if (v && v.referenceId) savedIdSet[String(v.referenceId)] = true;
+    });
+
+    var previewCandidates = Array.isArray(state.ttsFetchedPreview) ? state.ttsFetchedPreview : null;
+    var previewSelMap = state.ttsFetchSelectedIds || {};
+    var selectedAddCount = 0;
+    if (previewCandidates) {
+      previewCandidates.forEach(function (v) {
+        if (v && v.id && !savedIdSet[String(v.id)] && previewSelMap[String(v.id)]) selectedAddCount++;
+      });
+    }
+
+    var previewPanelHtml = previewCandidates
+      ? '<div class="media-fetch-preview">' +
+        '<div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px">' +
+        '<strong style="font-size:12px">' + esc(t('获取结果预览（共 ' + previewCandidates.length + ' 个，勾选后确认添加，不会覆盖旧列表）', 'Fetched preview (' + previewCandidates.length + ' found — confirm to append, existing list is preserved)')) + '</strong>' +
+        '<div class="row" style="gap:6px">' +
+        '<button type="button" class="btn btn-secondary btn-xs" id="ttsPreviewSelectAllBtn">' + esc(t('全选未添加', 'Select New')) + '</button>' +
+        '<button type="button" class="btn btn-secondary btn-xs" id="ttsPreviewClearBtn">' + esc(t('取消勾选', 'Clear')) + '</button>' +
+        '</div></div>' +
+        (previewCandidates.length > 0
+          ? '<div data-keep-scroll="tts-fetch-list" style="display:flex;flex-direction:column;gap:5px;max-height:200px;overflow-y:auto">' + previewCandidates.slice(0, 40).map(function (v) {
+              var vid = String(v.id || v.referenceId || '');
+              var already = Boolean(savedIdSet[vid]);
+              var checked = !already && Boolean(previewSelMap[vid]);
+              var langStr = (v.languages && v.languages.length > 0) ? v.languages.join(',') : '';
+              var isP = state.ttsPlayingVoiceId === vid;
+              var isL = state.ttsLoadingVoiceId === vid;
+              return '<div class="media-fetch-item">' +
+                '<label><input type="checkbox" data-tts-preview-chk="' + esc(vid) + '"' + (already ? ' disabled' : (checked ? ' checked' : '')) + ' />' +
+                '<span class="media-fetch-item-text">' +
+                '<span class="media-fetch-item-name">' + esc(v.name || vid) + (already ? ' <span class="badge badge-success" style="font-size:9px;padding:0 4px">' + esc(t('已在列表', 'Saved')) + '</span>' : '') + '</span>' +
+                '<span class="media-fetch-item-meta">' + esc(vid.slice(0, 16) + (langStr ? (' · ' + langStr) : '')) + '</span>' +
+                '</span></label>' +
+                '<button type="button" class="media-voice-play-btn' + (isP ? ' playing' : '') + (isL ? ' loading' : '') + '" data-play-tts-voice="' + esc(vid) + '" data-play-tts-name="' + esc(v.name || vid) + '" data-play-tts-url="' + esc(v.previewUrl || '') + '" title="' + esc(isP ? t('停止试听', 'Stop') : t('试听此音色', 'Preview voice')) + '">' + (isL ? '&#8230;' : (isP ? '&#9632;' : '&#9654;')) + '</button>' +
+                '</div>';
+            }).join('') + '</div>'
+          : '<div style="font-size:11.5px;color:var(--text-muted)">' + esc(t('当前语言/关键词下未找到音色', 'No voices found for selected language/query')) + '</div>') +
+        '<div class="row" style="justify-content:flex-end;gap:6px;margin-top:8px">' +
+        '<button type="button" class="btn btn-secondary btn-xs" id="ttsPreviewCancelBtn">' + esc(t('取消', 'Cancel')) + '</button>' +
+        '<button type="button" class="btn btn-xs" id="ttsPreviewConfirmBtn"' + (selectedAddCount === 0 ? ' disabled' : '') + '>' + esc(t('确认添加到列表 (+' + selectedAddCount + ')', 'Add Selected (+' + selectedAddCount + ')')) + '</button>' +
+        '</div></div>'
+      : '';
+
+    var curVoiceObj = curVoiceVal ? fetchedVoices.find(function (v) { return v && (v.id === curVoiceVal || v.referenceId === curVoiceVal); }) : null;
+    var isManageMode = Boolean(state.ttsEditVoicesMode);
     var voicePanelHtml = (fetchedVoices.length > 0 || isFishTts)
-      ? '<div class="media-voice-panel">' +
+      ? '<div class="media-voice-panel' + (isManageMode ? ' media-voice-manage-active' : '') + '">' +
         '<div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between">' +
-        '<div class="row" style="gap:5px">' +
+        '<div class="row" style="gap:5px;align-items:center">' +
+        '<span style="font-size:11.5px;color:var(--text-secondary);font-weight:600">' + esc(t('已保存音色 (' + fetchedVoices.length + ')', 'Saved Voices (' + fetchedVoices.length + ')')) + '</span>' +
         (isFishTts
           ? '<button type="button" class="mq-filter-tab' + (state.ttsVoiceScope === 'all' ? ' active' : '') + '" data-tts-voice-scope="all">' + esc(t('全部', 'All')) + '</button>' +
-            '<button type="button" class="mq-filter-tab' + (state.ttsVoiceScope === 'self' ? ' active' : '') + '" data-tts-voice-scope="self">' + esc(t('我的音色', 'My Voices')) + '</button>'
-          : '<span style="font-size:11.5px;color:var(--text-secondary);font-weight:600">' + esc(t('可用音色', 'Available Voices')) + ' (' + fetchedVoices.length + ')</span>') +
+            '<button type="button" class="mq-filter-tab' + (state.ttsVoiceScope === 'self' ? ' active' : '') + '" data-tts-voice-scope="self">' + esc(t('我的音色', 'Mine')) + '</button>'
+          : '') +
+        (fetchedVoices.length > 0
+          ? '<button type="button" class="btn btn-secondary btn-xs" id="ttsToggleManageVoicesBtn" style="height:22px;padding:0 8px;font-size:11px">' + esc(isManageMode ? t('完成', 'Done') : t('管理列表', 'Manage')) + '</button>'
+          : '') +
         '</div>' +
-        (fetchedVoices.length > 4 ? '<input class="input" id="ttsVoiceSearchInput" style="width:140px;height:24px;font-size:11px;border-radius:7px;padding:0 8px" value="' + esc(state.ttsVoiceQuery || '') + '" placeholder="' + esc(t('筛选音色...', 'Filter voices...')) + '" />' : '') +
+        (fetchedVoices.length > 4 ? '<input class="input" id="ttsVoiceSearchInput" style="width:130px;height:24px;font-size:11px;border-radius:7px;padding:0 8px" value="' + esc(state.ttsVoiceQuery || '') + '" placeholder="' + esc(t('筛选已保存...', 'Filter saved...')) + '" />' : '') +
         '</div>' +
         (visibleVoices.length > 0
-          ? '<div class="media-voice-grid">' + visibleVoices.slice(0, 36).map(function (v) {
+          ? '<div class="media-voice-grid" data-keep-scroll="tts-voice-grid">' + visibleVoices.slice(0, 60).map(function (v) {
+              var vid = String(v.referenceId || v.id || '');
+              var vname = String(v.name || vid);
               var isSel = curVoiceVal && (curVoiceVal === v.id || curVoiceVal === v.referenceId);
-              return '<button type="button" class="media-voice-chip' + (isSel ? ' active' : '') + '" data-pick-tts-voice="' + esc(v.id) + '" title="' + esc(v.description || v.id) + '">' +
-                '<span class="media-voice-chip-name">' + esc(v.name || v.id) + (v.isSelf ? ' <span class="badge badge-info" style="font-size:9px;padding:0 4px">' + esc(t('我的', 'Mine')) + '</span>' : '') + '</span>' +
-                '<span class="media-voice-chip-meta">' + esc(String(v.id).slice(0, 16) + (v.languages && v.languages[0] ? (' · ' + v.languages[0]) : '')) + '</span>' +
-                '</button>';
+              var isPlay = state.ttsPlayingVoiceId === vid;
+              var isLoad = state.ttsLoadingVoiceId === vid;
+              return '<div class="media-voice-chip' + (isSel ? ' active' : '') + '" data-pick-tts-voice="' + esc(vid) + '" role="button" tabindex="0" title="' + esc(v.description || vid) + '">' +
+                '<div class="media-voice-chip-head">' +
+                '<span class="media-voice-chip-name">' + esc(vname) + '</span>' +
+                '<span class="media-voice-chip-actions">' +
+                '<button type="button" class="media-voice-play-btn' + (isPlay ? ' playing' : '') + (isLoad ? ' loading' : '') + '" data-play-tts-voice="' + esc(vid) + '" data-play-tts-name="' + esc(vname) + '" data-play-tts-url="' + esc(v.previewUrl || '') + '" title="' + esc(isPlay ? t('停止试听', 'Stop') : t('试听', 'Preview')) + '">' + (isLoad ? '&#8230;' : (isPlay ? '&#9632;' : '&#9654;')) + '</button>' +
+                (isManageMode ? '<button type="button" class="media-voice-del-btn" data-remove-tts-voice="' + esc(vid) + '" data-remove-tts-name="' + esc(vname) + '" title="' + esc(t('从列表移除', 'Remove')) + '">&times;</button>' : '') +
+                '</span></div>' +
+                '<span class="media-voice-chip-meta">' + esc(vid.slice(0, 14) + (v.languages && v.languages[0] ? (' · ' + v.languages[0]) : '')) + '</span>' +
+                '</div>';
             }).join('') + '</div>'
-          : '<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">' + esc(fetchedVoices.length > 0 ? t('无匹配音色', 'No matching voices') : t('点击上方「一键获取音色」从 Fish Audio 同步你的音色与公共热门音色。', 'Click "Fetch Voices" above to sync your voices & popular voices from Fish Audio.')) + '</div>') +
+          : '<div style="font-size:11.5px;color:var(--text-muted);margin-top:6px">' + esc(fetchedVoices.length > 0 ? t('无匹配音色', 'No matching voices') : t('暂无已保存音色，请在上方选择语言后点击「获取音色」。', 'No saved voices yet — choose a language above and click Fetch Voices.')) + '</div>') +
         '</div>'
       : '';
+
+    var ttsAudioHtml = '<div id="ttsAudioSlot">' + renderTtsAudioSlotHtml() + '</div>';
+    var sttOutHtml = '<div id="sttResultSlot">' + renderSttResultHtml() + '</div>';
+    var imgOutHtml = '<div id="imgResultSlot">' + renderImgResultHtml() + '</div>';
+    var vidOutHtml = '<div id="vidResultSlot">' + renderVidResultHtml() + '</div>';
+    var wsOutHtml = '<div id="wsResultSlot">' + renderWsResultHtml() + '</div>';
 
     return (
       '<section data-page="media">' +
       '<div class="page-header">' +
       '<div><h1 class="page-title">' + esc(t('语音与媒体', 'Voice & Media')) + '</h1><p class="page-sub">' + esc(t('直接从「模型与路由」统一服务商中选择语音、识别、生图与实时模型，无需重复填写密钥', 'Select providers & models configured in Models & Routing — no duplicate API keys needed')) + '</p></div>' +
-      '<button type="button" class="btn" id="saveMediaBtn">' + esc(t('保存配置', 'Save Settings')) + '</button>' +
+      '<button type="button" class="btn" id="saveMediaBtn">' + esc(t('保存配置', 'Save Settings') + (state.mediaDirty ? ' *' : '')) + '</button>' +
       '</div>' +
 
       '<div class="media-unified-banner">' +
       '<div class="row" style="gap:10px">' +
       renderProviderIcon('fishaudio', 20) +
-      '<div><div style="font-size:13px;font-weight:600">' + esc(t('已统一连接 ' + providers.length + ' 个服务商（支持 Fish Audio / OpenAI / ElevenLabs / Deepgram / SiliconFlow / Groq）', providers.length + ' unified providers connected (Fish Audio / OpenAI / ElevenLabs / Deepgram / SiliconFlow / Groq)')) + '</div>' +
-      '<div style="font-size:11.5px;color:var(--text-muted)">' + esc(t('在「模型与路由」添加或修改密钥后，此处下拉选择即自动复用', 'Add or edit credentials once in Models & Routing and select them here')) + '</div></div>' +
+      '<div><div style="font-size:13px;font-weight:600">' + esc(t('已统一连接 ' + providers.length + ' 个服务商（支持 OpenRouter / Fish Audio / OpenAI / ElevenLabs / Deepgram / SiliconFlow / Groq）', providers.length + ' unified providers connected (OpenRouter / Fish Audio / OpenAI / ElevenLabs / Deepgram / SiliconFlow / Groq)')) + '</div>' +
+      '<div style="font-size:11.5px;color:var(--text-muted)">' + esc(t('在「模型与路由」添加或修改密钥后，此处下拉选择即自动复用（含对话、图像、语音与视频）', 'Add or edit credentials once in Models & Routing and select them here (Chat, Image, Voice & Video)')) + '</div></div>' +
       '</div>' +
       '<button type="button" class="btn btn-secondary btn-sm" id="goModelsFromMediaBtn">' + esc(t('管理服务商 / 添加 Fish Audio', 'Manage Providers / Add Fish Audio')) + '</button>' +
       '</div>' +
@@ -3726,12 +5914,15 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<input class="input" id="mcRvVoice" style="width:104px;height:34px;flex-shrink:0" value="' + esc(rv.voice || 'alloy') + '" placeholder="alloy" title="' + esc(t('音色', 'Voice')) + '" />' +
       '</div></div>' +
       renderLinkedStrip(rvProv, rv) +
+      ((!rvProv && !rv.baseUrl && !rv.url)
+        ? '<div class="media-info-strip" style="margin-top:8px">' + esc(t('未单独配置 Realtime WebSocket 时，语音通话将自动走下方 STT + 对话模型 + TTS 组合链路。', 'When no standalone Realtime WebSocket is set, voice calls automatically use the STT + LLM + TTS pipeline below.')) + '</div>'
+        : '') +
       renderAdvToggle('realtimeVoice', rvCustom) +
       '<div id="mediaAdv_realtimeVoice" class="' + (rvCustom ? '' : 'hidden') + '" style="margin-top:8px">' +
       '<div class="field-group"><label class="field-label">' + esc(t('WebSocket / API 地址', 'Base / WS URL')) + '</label><input class="input mono" id="mcRvUrl" value="' + esc(rv.baseUrl || rv.url || rv.websocketUrl || '') + '" placeholder="wss://api.openai.com/v1/realtime" /></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcRvKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(rv, 'sk-...')) + '" /></div>' +
       '</div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('realtimeVoice') + '<button type="button" class="btn btn-secondary btn-xs" data-test-media="realtimeVoice">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('realtimeVoice') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="realtimeVoice">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
       '</div>' +
 
       /* Card 2: STT */
@@ -3754,17 +5945,27 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<input class="input" id="mcSttLang" style="width:92px;height:34px;flex-shrink:0" value="' + esc(stt.language || 'auto') + '" placeholder="auto" title="' + esc(t('识别语言', 'Language')) + '" />' +
       '</div></div>' +
       renderLinkedStrip(sttProv, stt) +
+      '<div class="media-test-box">' +
+      '<div class="media-test-box-title"><span>' + esc(t('实测语音识别', 'Live Transcription Test')) + '</span></div>' +
+      '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-secondary btn-xs media-rec-btn' + (state.sttRecording ? ' recording' : '') + '" id="sttRecordBtn">' + esc(state.sttRecording ? t('停止并识别 (' + state.sttRecSeconds + 's)', 'Stop & Transcribe (' + state.sttRecSeconds + 's)') : t('录音识别', 'Record Audio')) + '</button>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="sttUploadBtn">' + esc(t('上传音频', 'Upload Audio')) + '</button>' +
+      '<input type="file" id="sttTestFileInput" accept="audio/*" class="hidden" data-no-enhance="1" />' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="sttAutoLoopBtn">' + esc(t('合成联动测试', 'TTS Loopback Test')) + '</button>' +
+      '</div>' +
+      sttOutHtml +
+      '</div>' +
       renderAdvToggle('stt', sttCustom) +
       '<div id="mediaAdv_stt" class="' + (sttCustom ? '' : 'hidden') + '" style="margin-top:8px">' +
       '<div class="row"><div class="field-group" style="width:140px"><label class="field-label">' + esc(t('协议类型', 'Protocol')) + '</label><select class="select" id="mcSttProvider">' +
-      ['host-native', 'openai', 'openai-codex', 'fish', 'groq', 'deepgram', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((stt.provider || 'host-native') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+      ['host-native', 'openrouter', 'openai', 'openai-codex', 'fish', 'groq', 'deepgram', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((stt.provider || 'host-native') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
       '</select></div><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcSttUrl" value="' + esc(stt.baseUrl || stt.endpoint || '') + '" placeholder="https://api.openai.com/v1" /></div></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcSttKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(stt, 'sk-...')) + '" /></div>' +
       '</div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('stt') + '<button type="button" class="btn btn-secondary btn-xs" data-test-media="stt">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('stt') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="stt">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
       '</div>' +
 
-      /* Card 3: TTS + 1-Click Voice Fetching */
+      /* Card 3: TTS + Language-filtered Fetch + Confirm-to-Append + Live Audition */
       '<div class="card">' +
       '<div class="row" style="margin-bottom:12px"><strong>' + esc(t('3. 语音合成 (TTS)', '3. Text-to-Speech (TTS)')) + '</strong>' + (isFishTts ? '<span class="badge badge-info">Fish Audio</span>' : '') + '<span class="spacer"></span>' + switchHtml('mcTtsEnabled', Boolean(tts.enabled !== false)) + '</div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('模型与语速', 'Model & Speed')) + '</label>' +
@@ -3784,21 +5985,36 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<input class="input" id="mcTtsSpeed" type="number" step="0.1" min="0.5" max="2.5" style="width:76px;height:34px;flex-shrink:0" value="' + esc(String(tts.speed != null ? tts.speed : 1.0)) + '" title="' + esc(t('语速', 'Speed')) + '" />' +
       '</div></div>' +
       renderLinkedStrip(ttsProv, tts) +
-      '<div class="field-group"><label class="field-label">' + esc(isFishTts ? t('音色 (Fish Audio reference_id)', 'Voice (Fish Audio reference_id)') : t('音色 (Voice)', 'Voice')) + '</label>' +
-      '<div class="row" style="gap:8px;flex-wrap:nowrap">' +
-      '<input class="input mono" id="mcTtsVoice" style="flex:1;min-width:0;height:34px" value="' + esc(curVoiceVal || (isFishTts ? '' : 'alloy')) + '" placeholder="' + esc(isFishTts ? t('点击右侧一键获取或粘贴 reference_id', 'Click Fetch Voices or paste reference_id') : 'alloy') + '" />' +
-      '<button type="button" class="btn btn-secondary btn-sm" style="gap:5px;flex-shrink:0;height:34px" id="fetchTtsVoicesBtn">' + REFRESH_SVG + '<span>' + esc(t('一键获取音色', 'Fetch Voices')) + '</span></button>' +
+      '<div class="field-group"><label class="field-label">' + esc(isFishTts ? t('当前默认音色 (Fish Audio reference_id)', 'Default Voice (Fish Audio reference_id)') : t('当前默认音色 (Voice)', 'Default Voice')) + '<span id="ttsSelectedVoiceBadge" class="media-voice-active-pill' + (curVoiceObj ? '' : ' hidden') + '">' + esc(curVoiceObj ? curVoiceObj.name : '') + '</span></label>' +
+      '<input class="input mono" id="mcTtsVoice" style="width:100%;height:34px" value="' + esc(curVoiceVal || (isFishTts ? '' : 'alloy')) + '" placeholder="' + esc(isFishTts ? t('粘贴 reference_id 或从下方列表点选', 'Paste reference_id or pick from saved list below') : 'alloy') + '" />' +
+      '<div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:8px">' +
+      '<select class="select" id="ttsFetchLangSelect" style="width:108px;height:32px;flex-shrink:0" title="' + esc(t('获取音色语言', 'Voice language')) + '">' +
+      [['zh', t('中文', 'Chinese')], ['en', t('英文', 'English')], ['ja', t('日语', 'Japanese')], ['ko', t('韩语', 'Korean')], ['', t('全部语言', 'All')]].map(function (opt) {
+        return '<option value="' + opt[0] + '"' + (String(state.ttsFetchLang) === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';
+      }).join('') +
+      '</select>' +
+      '<input class="input" id="ttsFetchQueryInput" style="flex:1;min-width:0;height:32px;font-size:12px" value="' + esc(state.ttsFetchQuery || '') + '" placeholder="' + esc(t('关键词筛选（可选）', 'Keyword filter (optional)')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" style="gap:5px;flex-shrink:0;height:32px" id="fetchTtsVoicesBtn">' + REFRESH_SVG + '<span>' + esc(t('一键获取音色', 'Fetch Voices')) + '</span></button>' +
       '</div>' +
+      previewPanelHtml +
       voicePanelHtml +
+      '</div>' +
+      '<div class="media-test-box">' +
+      '<div class="media-test-box-title"><span>' + esc(t('音色试听测试', 'Voice Synthesis Preview')) + '</span></div>' +
+      '<div class="row" style="gap:6px;flex-wrap:nowrap">' +
+      '<input class="input" id="ttsTestText" style="flex:1;min-width:0;height:32px;font-size:12px" value="' + esc(state.ttsTestText || '') + '" placeholder="' + esc(t('输入试听文本...', 'Enter preview text...')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;height:32px" id="ttsPlayCurrentBtn">' + esc(t('试听当前音色', 'Preview Voice')) + '</button>' +
+      '</div>' +
+      ttsAudioHtml +
       '</div>' +
       renderAdvToggle('tts', ttsCustom) +
       '<div id="mediaAdv_tts" class="' + (ttsCustom ? '' : 'hidden') + '" style="margin-top:8px">' +
       '<div class="row"><div class="field-group" style="width:140px"><label class="field-label">' + esc(t('协议类型', 'Protocol')) + '</label><select class="select" id="mcTtsProvider">' +
-      ['host-native', 'openai', 'openai-codex', 'fish', 'elevenlabs', 'edge', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((tts.provider || 'host-native') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+      ['host-native', 'openrouter', 'openai', 'openai-codex', 'fish', 'elevenlabs', 'edge', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((tts.provider || 'host-native') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
       '</select></div><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcTtsUrl" value="' + esc(tts.baseUrl || tts.endpoint || '') + '" placeholder="https://api.fish.audio/v1" /></div></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcTtsKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(tts, 'sk-...')) + '" /></div>' +
       '</div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('tts') + '<button type="button" class="btn btn-secondary btn-xs" data-test-media="tts">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('tts') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="tts">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
       '</div>' +
 
       /* Card 4: Image Gen */
@@ -3819,28 +6035,99 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       }) +
       '</div>' +
       renderLinkedStrip(imgProv, img) +
+      '<div class="media-test-box">' +
+      '<div class="media-test-box-title"><span>' + esc(t('实测生成图片', 'Live Image Generation Test')) + '</span></div>' +
+      '<div class="row" style="gap:6px;flex-wrap:nowrap">' +
+      '<input class="input" id="imgTestPrompt" style="flex:1;min-width:0;height:32px;font-size:12px" value="' + esc(state.imgTestPrompt || '') + '" placeholder="' + esc(t('输入图片描述...', 'Enter image prompt...')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;height:32px" id="imgGenTestBtn">' + esc(t('生成测试图', 'Generate')) + '</button>' +
+      '</div>' +
+      imgOutHtml +
+      '</div>' +
       renderAdvToggle('imageGen', imgCustom) +
       '<div id="mediaAdv_imageGen" class="' + (imgCustom ? '' : 'hidden') + '" style="margin-top:8px">' +
       '<div class="row"><div class="field-group" style="width:140px"><label class="field-label">' + esc(t('协议类型', 'Protocol')) + '</label><select class="select" id="mcImgProvider">' +
-      ['openai', 'openai-codex', 'demo', 'fal', 'replicate', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((img.provider || 'openai') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+      ['openrouter', 'openai', 'openai-codex', 'demo', 'fal', 'replicate', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((img.provider || 'openai') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
       '</select></div><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcImgUrl" value="' + esc(img.baseUrl || '') + '" placeholder="https://api.openai.com/v1" /></div></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcImgKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(img, 'sk-...')) + '" /></div>' +
       '</div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('imageGen') + '<button type="button" class="btn btn-secondary btn-xs" data-test-media="imageGen">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('imageGen') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="imageGen">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
       '</div>' +
 
-      /* Card 5: Web Search */
+      /* Card 5: Video Gen */
       '<div class="card">' +
-      '<div class="row" style="margin-bottom:12px"><strong>' + esc(t('5. 联网搜索 (Web Search)', '5. Web Search')) + '</strong><span class="spacer"></span>' + switchHtml('mcWsEnabled', Boolean(ws.enabled)) + '</div>' +
+      '<div class="row" style="margin-bottom:12px"><strong>' + esc(t('5. 视频生成 (Video Gen)', '5. Video Generation')) + '</strong><span class="badge badge-info">OpenRouter</span><span class="spacer"></span>' + switchHtml('mcVidEnabled', Boolean(vid.enabled)) + '</div>' +
+      '<div class="field-group"><label class="field-label">' + esc(t('模型（支持 OpenRouter Veo / Seedance / Sora / Kling 等）', 'Model (OpenRouter Veo / Seedance / Sora / Kling)')) + '</label>' +
+      renderMediaModelPickerTriggerHtml({
+        modality: 'video',
+        providerId: vidSelVal,
+        model: vid.model || 'bytedance/seedance-2.6-flash',
+        providerInputId: 'mcVidProviderId',
+        modelInputId: 'mcVidModel',
+        triggerId: 'mcVidModelPickerBtn',
+        triggerDataAttr: 'data-media-picker-key',
+        triggerDataVal: 'videoGen',
+        builtinLabel: t('OpenRouter / 手动配置', 'OpenRouter / Manual'),
+        wrapStyle: 'width:100%'
+      }) +
+      '</div>' +
+      renderLinkedStrip(vidProv, vid) +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">' +
+      '<div class="field-group" style="flex:1;min-width:90px;margin:0"><label class="field-label">' + esc(t('分辨率', 'Resolution')) + '</label><select class="select" id="mcVidResolution">' +
+      ['720p', '1080p', '480p'].map(function (r) { return '<option value="' + r + '"' + ((vid.resolution || '720p') === r ? ' selected' : '') + '>' + r + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div class="field-group" style="flex:1;min-width:90px;margin:0"><label class="field-label">' + esc(t('画幅', 'Aspect')) + '</label><select class="select" id="mcVidAspect">' +
+      ['16:9', '9:16', '1:1', '4:3', '21:9'].map(function (ar) { return '<option value="' + ar + '"' + ((vid.aspectRatio || '16:9') === ar ? ' selected' : '') + '>' + ar + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div class="field-group" style="width:82px;margin:0"><label class="field-label">' + esc(t('时长(s)', 'Sec')) + '</label><input class="input" id="mcVidDuration" type="number" min="1" max="30" value="' + esc(String(vid.duration || 5)) + '" /></div>' +
+      '</div>' +
+      '<div class="media-test-box" style="margin-top:10px">' +
+      '<div class="media-test-box-title"><span>' + esc(t('实测生成视频', 'Live Video Generation Test')) + '</span></div>' +
+      '<div class="row" style="gap:6px;flex-wrap:nowrap">' +
+      '<input class="input" id="vidTestPrompt" style="flex:1;min-width:0;height:32px;font-size:12px" value="' + esc(state.vidTestPrompt || '') + '" placeholder="' + esc(t('输入视频描述...', 'Enter video prompt...')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;height:32px" id="vidGenTestBtn">' + esc(t('生成测试视频', 'Generate')) + '</button>' +
+      '</div>' +
+      vidOutHtml +
+      '</div>' +
+      renderAdvToggle('videoGen', vidCustom) +
+      '<div id="mediaAdv_videoGen" class="' + (vidCustom ? '' : 'hidden') + '" style="margin-top:8px">' +
+      '<div class="row"><div class="field-group" style="width:140px"><label class="field-label">' + esc(t('协议类型', 'Protocol')) + '</label><select class="select" id="mcVidProvider">' +
+      ['openrouter', 'openai', 'custom'].map(function (p) { return '<option value="' + p + '"' + ((vid.provider || 'openrouter') === p ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+      '</select></div><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcVidUrl" value="' + esc(vid.baseUrl || '') + '" placeholder="https://openrouter.ai/api/v1" /></div></div>' +
+      '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcVidKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(vid, 'sk-or-v1-...')) + '" /></div>' +
+      '</div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('videoGen') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="videoGen">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '</div>' +
+
+      /* Card 6: Web Search */
+      '<div class="card">' +
+      '<div class="row" style="margin-bottom:12px"><strong>' + esc(t('6. 联网搜索 (Web Search)', '6. Web Search')) + '</strong><span class="spacer"></span>' + switchHtml('mcWsEnabled', Boolean(ws.enabled)) + '</div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('搜索引擎', 'Provider')) + '</label>' +
       '<select class="select" id="mcWsProvider">' +
-      ['tavily', 'brave', 'serper', 'duckduckgo'].map(function (p) {
-        return '<option value="' + p + '"' + ((ws.provider || 'tavily') === p ? ' selected' : '') + '>' + p + '</option>';
+      [
+        ['deepseek-tools', 'DeepSeek Tools'],
+        ['responses-search', 'Responses Search (Magpie / OpenAI)'],
+        ['tavily', 'tavily'],
+        ['brave', 'brave'],
+        ['serper', 'serper'],
+        ['duckduckgo', 'duckduckgo']
+      ].map(function (entry) {
+        var p = entry[0], lbl = entry[1];
+        return '<option value="' + p + '"' + ((ws.provider || 'tavily') === p ? ' selected' : '') + '>' + esc(lbl) + '</option>';
       }).join('') +
       '</select></div>' +
+      '<div class="row"><div class="field-group" style="flex:1"><label class="field-label">' + esc(t('接口地址', 'Base URL')) + '</label><input class="input mono" id="mcWsUrl" value="' + esc(ws.baseUrl || ws.endpoint || '') + '" placeholder="https://api.deepseek.com" /></div>' +
+      '<div class="field-group" style="width:160px"><label class="field-label">' + esc(t('模型（可选）', 'Model (optional)')) + '</label><input class="input mono" id="mcWsModel" value="' + esc(ws.model || '') + '" placeholder="grok/grok-4.7" /></div></div>' +
       '<div class="field-group"><label class="field-label">API Key</label><input class="input" id="mcWsKey" type="password" value="" autocomplete="new-password" placeholder="' + esc(keyPh(ws, 'tvly-...')) + '" /></div>' +
       '<div class="field-group"><label class="field-label">' + esc(t('最大返回条数', 'Max Results')) + '</label><input class="input" id="mcWsMax" type="number" min="1" max="20" value="' + esc(String(ws.maxResults || 5)) + '" /></div>' +
-      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('webSearch') + '<button type="button" class="btn btn-secondary btn-xs" data-test-media="webSearch">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
+      '<div class="media-test-box">' +
+      '<div class="media-test-box-title"><span>' + esc(t('实测联网搜索', 'Live Web Search Test')) + '</span></div>' +
+      '<div class="row" style="gap:6px;flex-wrap:nowrap">' +
+      '<input class="input" id="wsTestQuery" style="flex:1;min-width:0;height:32px;font-size:12px" value="' + esc(state.wsTestQuery || '') + '" placeholder="' + esc(t('输入搜索词...', 'Enter query...')) + '" />' +
+      '<button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0;height:32px" id="wsRunTestBtn">' + esc(t('测试搜索', 'Search')) + '</button>' +
+      '</div>' +
+      wsOutHtml +
+      '</div>' +
+      '<div class="row" style="justify-content:space-between;margin-top:10px">' + renderMediaTestBadge('webSearch') + '<span class="spacer"></span><button type="button" class="btn btn-secondary btn-xs" data-test-media="webSearch">' + esc(t('测试连通', 'Test Connection')) + '</button></div>' +
       '</div>' +
       '</div>' +
       '</section>'
@@ -3894,9 +6181,22 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         baseUrl: val('mcImgUrl'),
         model: val('mcImgModel')
       },
+      videoGen: {
+        enabled: chk('mcVidEnabled'),
+        providerId: provVal('mcVidProviderId'),
+        provider: val('mcVidProvider') || 'openrouter',
+        baseUrl: val('mcVidUrl'),
+        model: val('mcVidModel'),
+        resolution: val('mcVidResolution') || '720p',
+        aspectRatio: val('mcVidAspect') || '16:9',
+        duration: Number(val('mcVidDuration') || 5)
+      },
       webSearch: {
         enabled: chk('mcWsEnabled'),
         provider: val('mcWsProvider'),
+        baseUrl: val('mcWsUrl'),
+        endpoint: val('mcWsUrl'),
+        model: val('mcWsModel'),
         maxResults: Number(val('mcWsMax') || 5)
       }
     };
@@ -3907,6 +6207,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     if (val('mcSttKey')) payload.stt.apiKey = val('mcSttKey');
     if (val('mcTtsKey')) payload.tts.apiKey = val('mcTtsKey');
     if (val('mcImgKey')) payload.imageGen.apiKey = val('mcImgKey');
+    if (val('mcVidKey')) payload.videoGen.apiKey = val('mcVidKey');
     if (val('mcWsKey')) payload.webSearch.apiKey = val('mcWsKey');
     return payload;
   }
@@ -3979,11 +6280,345 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       };
     }
 
+    var langSelEl = document.getElementById('ttsFetchLangSelect');
+    if (langSelEl) {
+      langSelEl.onchange = function () { state.ttsFetchLang = langSelEl.value; };
+    }
+    var fqEl = document.getElementById('ttsFetchQueryInput');
+    if (fqEl) {
+      fqEl.oninput = function () { state.ttsFetchQuery = fqEl.value; };
+    }
+    var ttsTxtEl = document.getElementById('ttsTestText');
+    if (ttsTxtEl) {
+      ttsTxtEl.oninput = function () { state.ttsTestText = ttsTxtEl.value; };
+    }
+    var imgPrEl = document.getElementById('imgTestPrompt');
+    if (imgPrEl) {
+      imgPrEl.oninput = function () { state.imgTestPrompt = imgPrEl.value; };
+    }
+    var wsQEl = document.getElementById('wsTestQuery');
+    if (wsQEl) {
+      wsQEl.oninput = function () { state.wsTestQuery = wsQEl.value; };
+    }
+
+    var getTtsCacheKeyNow = function (payload) {
+      var ttsCur = (state.mediaConfig && state.mediaConfig.tts) || {};
+      return payload.tts.providerId || (mediaProviderSupportsFish(null, ttsCur) ? 'fish' : (payload.tts.provider || 'default'));
+    };
+
+    var markMediaDirty = function () {
+      state.mediaDirty = true;
+      var sb = document.getElementById('saveMediaBtn');
+      if (sb) sb.textContent = t('保存配置', 'Save Settings') + ' *';
+    };
+
+    var syncTtsPlayButtons = function () {
+      var btns = document.querySelectorAll('[data-play-tts-voice]');
+      for (var bi = 0; bi < btns.length; bi++) {
+        var bvid = btns[bi].getAttribute('data-play-tts-voice') || '';
+        var isP = Boolean(state.ttsPlayingVoiceId && state.ttsPlayingVoiceId === bvid);
+        var isL = Boolean(state.ttsLoadingVoiceId && state.ttsLoadingVoiceId === bvid);
+        btns[bi].classList.toggle('playing', isP);
+        btns[bi].classList.toggle('loading', isL);
+        btns[bi].innerHTML = isL ? '&#8230;' : (isP ? '&#9632;' : '&#9654;');
+        btns[bi].setAttribute('title', isP ? t('停止试听', 'Stop') : (isL ? t('合成中...', 'Synthesizing...') : t('试听', 'Preview')));
+      }
+      var curBtn = document.getElementById('ttsPlayCurrentBtn');
+      if (curBtn) {
+        if (state.ttsLoadingVoiceId) {
+          curBtn.disabled = true;
+          curBtn.textContent = t('合成中...', 'Synthesizing...');
+        } else {
+          curBtn.disabled = false;
+          curBtn.textContent = t('试听当前音色', 'Preview Voice');
+        }
+      }
+    };
+
+    var updateTtsAudioSlot = function (shouldAutoPlay) {
+      var slot = document.getElementById('ttsAudioSlot');
+      if (!slot) return;
+      slot.innerHTML = renderTtsAudioSlotHtml();
+      var el = document.getElementById('ttsPreviewAudioEl');
+      if (!el) return;
+      el.onplay = function () {
+        if (state.ttsAudioPreview && state.ttsAudioPreview.voiceId) {
+          state.ttsPlayingVoiceId = state.ttsAudioPreview.voiceId;
+          syncTtsPlayButtons();
+        }
+      };
+      el.onpause = function () {
+        if (!el.ended) {
+          state.ttsPlayingVoiceId = '';
+          syncTtsPlayButtons();
+        }
+      };
+      el.onended = function () {
+        state.ttsPlayingVoiceId = '';
+        syncTtsPlayButtons();
+      };
+      if (shouldAutoPlay) {
+        try {
+          var p = el.play();
+          if (p && p.catch) p.catch(function () {});
+        } catch (ep) {}
+      }
+    };
+
+    var updateSttResultSlot = function () {
+      var slot = document.getElementById('sttResultSlot');
+      if (slot) slot.innerHTML = renderSttResultHtml();
+    };
+
+    var updateImgResultSlot = function () {
+      var slot = document.getElementById('imgResultSlot');
+      if (slot) slot.innerHTML = renderImgResultHtml();
+    };
+
+    var updateVidResultSlot = function () {
+      var slot = document.getElementById('vidResultSlot');
+      if (slot) slot.innerHTML = renderVidResultHtml();
+    };
+
+    var vidPrEl = document.getElementById('vidTestPrompt');
+    if (vidPrEl) {
+      vidPrEl.oninput = function () { state.vidTestPrompt = vidPrEl.value; };
+    }
+
+    var vidGenBtn = document.getElementById('vidGenTestBtn');
+    if (vidGenBtn) {
+      vidGenBtn.onclick = async function () {
+        if (vidGenBtn.disabled) return;
+        var allPayload = collectMediaPayloadFromDom();
+        var prompt = (document.getElementById('vidTestPrompt') && document.getElementById('vidTestPrompt').value.trim()) || state.vidTestPrompt || '阳光洒在海面上的缓慢航拍镜头';
+        state.vidTestPrompt = prompt;
+        vidGenBtn.disabled = true;
+        vidGenBtn.textContent = t('生成中...', 'Generating...');
+        state.vidTestResult = { loading: true };
+        updateVidResultSlot();
+        try {
+          var res = await api('/media-config/test-video', {
+            method: 'POST',
+            body: JSON.stringify({
+              prompt: prompt,
+              duration: allPayload.videoGen && allPayload.videoGen.duration,
+              resolution: allPayload.videoGen && allPayload.videoGen.resolution,
+              aspectRatio: allPayload.videoGen && allPayload.videoGen.aspectRatio,
+              config: allPayload.videoGen || {}
+            })
+          });
+          state.vidTestResult = res;
+        } catch (err) {
+          state.vidTestResult = { ok: false, error: (err && err.message) || t('视频生成失败', 'Video generation failed') };
+        } finally {
+          var btnNow = document.getElementById('vidGenTestBtn');
+          if (btnNow) { btnNow.disabled = false; btnNow.textContent = t('生成测试视频', 'Generate'); }
+          updateVidResultSlot();
+        }
+      };
+    }
+
+    var updateWsResultSlot = function () {
+      var slot = document.getElementById('wsResultSlot');
+      if (slot) slot.innerHTML = renderWsResultHtml();
+    };
+
+    var stopActiveTtsAudio = function () {
+      var el = document.getElementById('ttsPreviewAudioEl');
+      if (el) {
+        try { el.pause(); el.currentTime = 0; } catch (e) {}
+      }
+      state.ttsPlayingVoiceId = '';
+    };
+
+    var playVoicePreview = async function (voiceId, voiceName, directPreviewUrl) {
+      var allPayload = collectMediaPayloadFromDom();
+      var txt = (document.getElementById('ttsTestText') && document.getElementById('ttsTestText').value.trim()) || state.ttsTestText || '你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。';
+      state.ttsTestText = txt;
+
+      // Toggle stop if clicking currently playing voice
+      if (voiceId && state.ttsPlayingVoiceId === voiceId && !state.ttsLoadingVoiceId) {
+        stopActiveTtsAudio();
+        syncTtsPlayButtons();
+        return;
+      }
+      // Ignore duplicate clicks while the same voice is already synthesizing
+      if (voiceId && state.ttsLoadingVoiceId === voiceId) {
+        return;
+      }
+
+      stopActiveTtsAudio();
+      if (state._ttsAbortCtrl) {
+        try { state._ttsAbortCtrl.abort(); } catch (ea) {}
+      }
+      var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+      state._ttsAbortCtrl = ctrl;
+      var seq = (state._ttsPreviewSeq = (state._ttsPreviewSeq || 0) + 1);
+
+      if (directPreviewUrl && !voiceId) {
+        state.ttsLoadingVoiceId = '';
+        state.ttsPlayingVoiceId = '';
+        state.ttsAudioPreview = { src: directPreviewUrl, label: voiceName || t('样本试听', 'Sample'), voiceId: '' };
+        updateTtsAudioSlot(true);
+        syncTtsPlayButtons();
+        return;
+      }
+
+      state._ttsPreviewCache = state._ttsPreviewCache || {};
+      var cacheKey = [allPayload.tts.providerId || '', allPayload.tts.model || '', allPayload.tts.speed || 1, voiceId || '', txt].join('|');
+      if (state._ttsPreviewCache[cacheKey]) {
+        state.ttsLoadingVoiceId = '';
+        state.ttsAudioPreview = Object.assign({}, state._ttsPreviewCache[cacheKey], { voiceId: voiceId || '' });
+        state.ttsPlayingVoiceId = voiceId || '';
+        updateTtsAudioSlot(true);
+        syncTtsPlayButtons();
+        return;
+      }
+
+      state.ttsLoadingVoiceId = voiceId || '__default__';
+      state.ttsAudioPreview = { loading: true, label: voiceName || voiceId || t('默认音色', 'Default') };
+      updateTtsAudioSlot(false);
+      syncTtsPlayButtons();
+      try {
+        var res = await api('/media-config/test-tts', {
+          method: 'POST',
+          signal: ctrl ? ctrl.signal : undefined,
+          body: JSON.stringify({
+            text: txt,
+            voice: voiceId || undefined,
+            referenceId: voiceId || undefined,
+            config: allPayload.tts || {}
+          })
+        });
+        if (seq !== state._ttsPreviewSeq) return;
+        if (res && res.ok && res.audioBase64) {
+          var ct = res.contentType || 'audio/mpeg';
+          var entry = {
+            src: 'data:' + ct + ';base64,' + res.audioBase64,
+            label: (voiceName || voiceId || res.voice || t('默认音色', 'Default')) + (res.model ? (' · ' + res.model) : ''),
+            latencyMs: res.latencyMs,
+            bytes: res.bytes
+          };
+          state._ttsPreviewCache[cacheKey] = entry;
+          state.ttsLoadingVoiceId = '';
+          state.ttsPlayingVoiceId = voiceId || '';
+          state.ttsAudioPreview = Object.assign({}, entry, { voiceId: voiceId || '' });
+          updateTtsAudioSlot(true);
+        } else if (directPreviewUrl) {
+          state.ttsLoadingVoiceId = '';
+          state.ttsPlayingVoiceId = voiceId || '';
+          state.ttsAudioPreview = {
+            src: directPreviewUrl,
+            label: (voiceName || voiceId) + t('（官方样本）', ' (sample)'),
+            voiceId: voiceId || ''
+          };
+          updateTtsAudioSlot(true);
+        } else {
+          state.ttsLoadingVoiceId = '';
+          state.ttsPlayingVoiceId = '';
+          state.ttsAudioPreview = { error: (res && res.error) || t('试听合成失败', 'Preview synthesis failed') };
+          updateTtsAudioSlot(false);
+        }
+      } catch (err) {
+        if (seq !== state._ttsPreviewSeq) return;
+        if (err && err.name === 'AbortError') return;
+        state.ttsLoadingVoiceId = '';
+        if (directPreviewUrl) {
+          state.ttsPlayingVoiceId = voiceId || '';
+          state.ttsAudioPreview = { src: directPreviewUrl, label: (voiceName || voiceId) + t('（官方样本）', ' (sample)'), voiceId: voiceId || '' };
+          updateTtsAudioSlot(true);
+        } else {
+          state.ttsPlayingVoiceId = '';
+          state.ttsAudioPreview = { error: (err && err.message) || t('试听合成失败', 'Preview synthesis failed') };
+          updateTtsAudioSlot(false);
+        }
+      } finally {
+        if (seq === state._ttsPreviewSeq) {
+          state.ttsLoadingVoiceId = '';
+          if (state._ttsAbortCtrl === ctrl) state._ttsAbortCtrl = null;
+          syncTtsPlayButtons();
+        }
+      }
+    };
+
+    var ttsPlayCurBtn = document.getElementById('ttsPlayCurrentBtn');
+    if (ttsPlayCurBtn) {
+      ttsPlayCurBtn.onclick = function () {
+        var vEl = document.getElementById('mcTtsVoice');
+        var vid = vEl ? vEl.value.trim() : '';
+        var voicesCache = state.mediaVoicesCache || {};
+        var allP = collectMediaPayloadFromDom();
+        var ck = getTtsCacheKeyNow(allP);
+        var entry = voicesCache[ck] || voicesCache.fish || null;
+        var matched = entry && Array.isArray(entry.voices) ? entry.voices.find(function (v) { return v.id === vid || v.referenceId === vid; }) : null;
+        playVoicePreview(vid, matched ? matched.name : (vid || t('当前音色', 'Current voice')), '');
+      };
+    }
+
+    var toggleManageBtn = document.getElementById('ttsToggleManageVoicesBtn');
+    if (toggleManageBtn) {
+      toggleManageBtn.onclick = function () {
+        state.ttsEditVoicesMode = !state.ttsEditVoicesMode;
+        render();
+      };
+    }
+
+    var playBtns = document.querySelectorAll('[data-play-tts-voice]');
+    for (var plIdx = 0; plIdx < playBtns.length; plIdx++) {
+      playBtns[plIdx].onclick = function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        var vid = this.getAttribute('data-play-tts-voice') || '';
+        var vname = this.getAttribute('data-play-tts-name') || vid;
+        var purl = this.getAttribute('data-play-tts-url') || '';
+        playVoicePreview(vid, vname, purl);
+      };
+    }
+
+    var delBtns = document.querySelectorAll('[data-remove-tts-voice]');
+    for (var dlIdx = 0; dlIdx < delBtns.length; dlIdx++) {
+      delBtns[dlIdx].onclick = async function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        var vid = this.getAttribute('data-remove-tts-voice') || '';
+        var vname = this.getAttribute('data-remove-tts-name') || vid;
+        if (!vid) return;
+        if (!window.confirm(t('确定从已保存列表中移除音色「' + vname + '」吗？', 'Remove voice "' + vname + '" from saved list?'))) {
+          return;
+        }
+        var allPayload = collectMediaPayloadFromDom();
+        var ck = getTtsCacheKeyNow(allPayload);
+        try {
+          var resp = await api('/media-config/voices/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              cacheKey: ck,
+              providerId: allPayload.tts.providerId || undefined,
+              provider: allPayload.tts.provider || 'fish',
+              mode: 'remove',
+              voiceId: vid
+            })
+          });
+          state.mediaVoicesCache = state.mediaVoicesCache || {};
+          state.mediaVoicesCache[resp.cacheKey || ck] = { cacheKey: resp.cacheKey || ck, provider: allPayload.tts.provider || 'fish', voices: resp.voices || [], fetchedAtMs: resp.fetchedAtMs || Date.now() };
+          if ((allPayload.tts.provider || '').toLowerCase() === 'fish') {
+            state.mediaVoicesCache.fish = state.mediaVoicesCache[resp.cacheKey || ck];
+          }
+          toast(t('已移除音色：' + vname, 'Removed: ' + vname), 'info');
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('移除失败', 'Remove failed'), 'danger');
+        }
+      };
+    }
+
     var fetchVoicesBtn = document.getElementById('fetchTtsVoicesBtn');
     if (fetchVoicesBtn) {
       fetchVoicesBtn.onclick = async function () {
         fetchVoicesBtn.disabled = true;
         var allPayload = collectMediaPayloadFromDom();
+        var langVal = document.getElementById('ttsFetchLangSelect') ? document.getElementById('ttsFetchLangSelect').value : (state.ttsFetchLang || 'zh');
+        var qVal = document.getElementById('ttsFetchQueryInput') ? document.getElementById('ttsFetchQueryInput').value.trim() : (state.ttsFetchQuery || '');
+        state.ttsFetchLang = langVal;
+        state.ttsFetchQuery = qVal;
         try {
           var res = await api('/media-config/voices/fetch', {
             method: 'POST',
@@ -3992,24 +6627,113 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
               provider: allPayload.tts.provider || undefined,
               baseUrl: allPayload.tts.baseUrl || undefined,
               apiKey: allPayload.tts.apiKey || undefined,
-              scope: state.ttsVoiceScope || 'all',
-              query: state.ttsVoiceQuery || undefined
+              scope: 'popular',
+              language: langVal || undefined,
+              query: qVal || undefined,
+              sortBy: 'task_count',
+              commit: false
             })
           });
-          state.mediaVoicesCache = state.mediaVoicesCache || {};
-          state.mediaVoicesCache[res.cacheKey || allPayload.tts.providerId || 'default'] = {
-            cacheKey: res.cacheKey,
-            provider: res.provider,
-            voices: res.voices || [],
-            fetchedAtMs: res.fetchedAtMs || Date.now()
-          };
+          state.ttsFetchedPreview = Array.isArray(res.voices) ? res.voices : [];
+          state.ttsFetchSelectedIds = {};
           state.mediaConfig.tts = Object.assign({}, state.mediaConfig.tts || {}, allPayload.tts);
-          toast(t('已获取音色: ', 'Fetched voices: ') + ((res.voices && res.voices.length) || 0), 'success');
+          toast(t('已获取 ' + state.ttsFetchedPreview.length + ' 个候选音色，请勾选后确认添加', 'Fetched ' + state.ttsFetchedPreview.length + ' candidates — select to append'), 'success');
           render();
         } catch (err) {
           toast((err && err.message) || t('获取音色失败', 'Failed to fetch voices'), 'danger');
         } finally {
           fetchVoicesBtn.disabled = false;
+        }
+      };
+    }
+
+    var syncPreviewConfirmBtn = function () {
+      var btn = document.getElementById('ttsPreviewConfirmBtn');
+      if (!btn) return;
+      var selMap = state.ttsFetchSelectedIds || {};
+      var allChks = document.querySelectorAll('[data-tts-preview-chk]');
+      var cnt = 0;
+      for (var ci = 0; ci < allChks.length; ci++) {
+        if (!allChks[ci].disabled && selMap[allChks[ci].getAttribute('data-tts-preview-chk') || '']) cnt++;
+      }
+      btn.disabled = cnt === 0;
+      btn.textContent = t('确认添加到列表 (+' + cnt + ')', 'Add Selected (+' + cnt + ')');
+    };
+
+    var previewChks = document.querySelectorAll('[data-tts-preview-chk]');
+    for (var pc = 0; pc < previewChks.length; pc++) {
+      previewChks[pc].onchange = function () {
+        var vid = this.getAttribute('data-tts-preview-chk') || '';
+        state.ttsFetchSelectedIds = state.ttsFetchSelectedIds || {};
+        state.ttsFetchSelectedIds[vid] = this.checked;
+        syncPreviewConfirmBtn();
+      };
+    }
+
+    var selAllBtn = document.getElementById('ttsPreviewSelectAllBtn');
+    if (selAllBtn) {
+      selAllBtn.onclick = function () {
+        state.ttsFetchSelectedIds = {};
+        var allChks = document.querySelectorAll('[data-tts-preview-chk]');
+        for (var ci = 0; ci < allChks.length; ci++) {
+          if (!allChks[ci].disabled) {
+            allChks[ci].checked = true;
+            state.ttsFetchSelectedIds[allChks[ci].getAttribute('data-tts-preview-chk') || ''] = true;
+          }
+        }
+        syncPreviewConfirmBtn();
+      };
+    }
+
+    var clrAllBtn = document.getElementById('ttsPreviewClearBtn');
+    if (clrAllBtn) {
+      clrAllBtn.onclick = function () {
+        state.ttsFetchSelectedIds = {};
+        var allChks = document.querySelectorAll('[data-tts-preview-chk]');
+        for (var ci = 0; ci < allChks.length; ci++) {
+          if (!allChks[ci].disabled) allChks[ci].checked = false;
+        }
+        syncPreviewConfirmBtn();
+      };
+    }
+
+    var cancelPrevBtn = document.getElementById('ttsPreviewCancelBtn');
+    if (cancelPrevBtn) {
+      cancelPrevBtn.onclick = function () { state.ttsFetchedPreview = null; state.ttsFetchSelectedIds = {}; render(); };
+    }
+
+    var confirmPrevBtn = document.getElementById('ttsPreviewConfirmBtn');
+    if (confirmPrevBtn) {
+      confirmPrevBtn.onclick = async function () {
+        var selMap = state.ttsFetchSelectedIds || {};
+        var chosen = (state.ttsFetchedPreview || []).filter(function (v) { return Boolean(selMap[String(v.id || v.referenceId || '')]); });
+        if (chosen.length === 0) return;
+        confirmPrevBtn.disabled = true;
+        var allPayload = collectMediaPayloadFromDom();
+        var ck = getTtsCacheKeyNow(allPayload);
+        try {
+          var resp = await api('/media-config/voices/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              cacheKey: ck,
+              providerId: allPayload.tts.providerId || undefined,
+              provider: allPayload.tts.provider || 'fish',
+              mode: 'merge',
+              voices: chosen
+            })
+          });
+          state.mediaVoicesCache = state.mediaVoicesCache || {};
+          state.mediaVoicesCache[resp.cacheKey || ck] = { cacheKey: resp.cacheKey || ck, provider: allPayload.tts.provider || 'fish', voices: resp.voices || [], fetchedAtMs: resp.fetchedAtMs || Date.now() };
+          if ((allPayload.tts.provider || '').toLowerCase() === 'fish') {
+            state.mediaVoicesCache.fish = state.mediaVoicesCache[resp.cacheKey || ck];
+          }
+          state.ttsFetchedPreview = null;
+          state.ttsFetchSelectedIds = {};
+          toast(t('已新增 ' + (resp.addedCount || chosen.length) + ' 个音色（当前共 ' + (resp.totalCount || 0) + ' 个）', 'Added ' + (resp.addedCount || chosen.length) + ' voices (total ' + (resp.totalCount || 0) + ')'), 'success');
+          render();
+        } catch (err) {
+          toast((err && err.message) || t('添加音色失败', 'Failed to save voices'), 'danger');
+          confirmPrevBtn.disabled = false;
         }
       };
     }
@@ -4036,8 +6760,15 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     for (var pv = 0; pv < pickVoiceBtns.length; pv++) {
       pickVoiceBtns[pv].onclick = function () {
         var vid = this.getAttribute('data-pick-tts-voice') || '';
+        var nameEl = this.querySelector('.media-voice-chip-name');
+        var vname = nameEl ? nameEl.textContent.trim() : vid;
         var inp = document.getElementById('mcTtsVoice');
         if (inp) inp.value = vid;
+        var badge = document.getElementById('ttsSelectedVoiceBadge');
+        if (badge) {
+          badge.textContent = vname;
+          badge.classList.toggle('hidden', !vname);
+        }
         state.mediaConfig = state.mediaConfig || {};
         state.mediaConfig.tts = state.mediaConfig.tts || {};
         state.mediaConfig.tts.voice = vid;
@@ -4045,7 +6776,211 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         for (var s = 0; s < pickVoiceBtns.length; s++) {
           pickVoiceBtns[s].classList.toggle('active', pickVoiceBtns[s].getAttribute('data-pick-tts-voice') === vid);
         }
-        toast(t('已选择音色，点击右上角「保存配置」生效', 'Voice selected — click Save Settings to apply'), 'info');
+        markMediaDirty();
+      };
+    }
+
+    var setSttBusy = function (busy) {
+      var up = document.getElementById('sttUploadBtn');
+      var lp = document.getElementById('sttAutoLoopBtn');
+      if (up) up.disabled = busy;
+      if (lp) lp.disabled = busy;
+    };
+
+    var submitSttBlob = async function (blob, filename) {
+      var allPayload = collectMediaPayloadFromDom();
+      state.sttTestResult = { loading: true, message: t('正在转码并识别音频...', 'Transcribing audio...') };
+      setSttBusy(true);
+      updateSttResultSlot();
+      try {
+        var sendBlob = blob;
+        var sendName = filename || 'recording.wav';
+        if (String(blob.type || '').indexOf('wav') === -1 && typeof (window.AudioContext || window.webkitAudioContext) === 'function') {
+          try {
+            var AC = window.AudioContext || window.webkitAudioContext;
+            var actx = new AC();
+            var ab = await blob.arrayBuffer();
+            var decoded = await actx.decodeAudioData(ab);
+            sendBlob = encodeAudioBufferToWav(decoded);
+            sendName = 'recording.wav';
+            try { actx.close(); } catch (ec) {}
+          } catch (ed) {
+            // fallback to original blob
+          }
+        }
+        var dataUrl = await blobToBase64(sendBlob);
+        var res = await api('/media-config/test-stt', {
+          method: 'POST',
+          body: JSON.stringify({
+            audioBase64: dataUrl,
+            mimeType: sendBlob.type || 'audio/wav',
+            filename: sendName,
+            config: allPayload.stt || {}
+          })
+        });
+        state.sttTestResult = res;
+      } catch (err) {
+        state.sttTestResult = { ok: false, error: (err && err.message) || t('识别失败', 'Transcription failed') };
+      } finally {
+        setSttBusy(false);
+        updateSttResultSlot();
+      }
+    };
+
+    var sttRecBtn = document.getElementById('sttRecordBtn');
+    if (sttRecBtn) {
+      sttRecBtn.onclick = async function () {
+        if (state.sttRecording && state._sttRecorder) {
+          try { state._sttRecorder.stop(); } catch (e) {}
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          toast(t('当前页面无法访问麦克风（非 HTTPS/localhost 环境），请使用「上传音频」或「合成联动测试」', 'Microphone unavailable in this context (use HTTPS/localhost), or use Upload / TTS Loopback'), 'warning');
+          return;
+        }
+        try {
+          var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          var chunks = [];
+          var recorder = new MediaRecorder(stream);
+          state._sttRecorder = recorder;
+          state.sttRecording = true;
+          state.sttRecSeconds = 0;
+          var btnNow = document.getElementById('sttRecordBtn');
+          if (btnNow) { btnNow.classList.add('recording'); btnNow.textContent = t('停止并识别 (0s)', 'Stop & Transcribe (0s)'); }
+          if (state._sttRecTimer) clearInterval(state._sttRecTimer);
+          state._sttRecTimer = setInterval(function () {
+            state.sttRecSeconds = (state.sttRecSeconds || 0) + 1;
+            var btn = document.getElementById('sttRecordBtn');
+            if (btn && state.sttRecording) btn.textContent = t('停止并识别 (' + state.sttRecSeconds + 's)', 'Stop & Transcribe (' + state.sttRecSeconds + 's)');
+          }, 1000);
+          recorder.ondataavailable = function (ev) { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+          recorder.onstop = function () {
+            state.sttRecording = false;
+            if (state._sttRecTimer) { clearInterval(state._sttRecTimer); state._sttRecTimer = null; }
+            var btnEnd = document.getElementById('sttRecordBtn');
+            if (btnEnd) { btnEnd.classList.remove('recording'); btnEnd.textContent = t('录音识别', 'Record Audio'); }
+            try { stream.getTracks().forEach(function (tr) { tr.stop(); }); } catch (e) {}
+            var blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+            state._sttRecorder = null;
+            if (blob.size > 0) submitSttBlob(blob, 'mic.webm');
+          };
+          recorder.start();
+        } catch (err) {
+          state.sttRecording = false;
+          var btnErr = document.getElementById('sttRecordBtn');
+          if (btnErr) { btnErr.classList.remove('recording'); btnErr.textContent = t('录音识别', 'Record Audio'); }
+          toast((err && err.message) || t('无法启动录音', 'Failed to start recording'), 'danger');
+        }
+      };
+    }
+
+    var sttUploadBtn = document.getElementById('sttUploadBtn');
+    var sttFileInput = document.getElementById('sttTestFileInput');
+    if (sttUploadBtn && sttFileInput) {
+      sttUploadBtn.onclick = function () { sttFileInput.click(); };
+      sttFileInput.onchange = function () {
+        var f = sttFileInput.files && sttFileInput.files[0];
+        if (!f) return;
+        submitSttBlob(f, f.name);
+        sttFileInput.value = '';
+      };
+    }
+
+    var sttAutoBtn = document.getElementById('sttAutoLoopBtn');
+    if (sttAutoBtn) {
+      sttAutoBtn.onclick = async function () {
+        var allPayload = collectMediaPayloadFromDom();
+        state.sttTestResult = { loading: true, message: t('正在用 TTS 合成测试句并送入 STT 识别...', 'Generating TTS sample and transcribing via STT...') };
+        setSttBusy(true);
+        updateSttResultSlot();
+        try {
+          var res = await api('/media-config/test-stt', {
+            method: 'POST',
+            body: JSON.stringify({
+              autoSampleText: '你好，这是一段语音识别测试。',
+              config: allPayload.stt || {}
+            })
+          });
+          state.sttTestResult = res;
+        } catch (err) {
+          state.sttTestResult = { ok: false, error: (err && err.message) || t('联动测试失败', 'Loopback test failed') };
+        } finally {
+          setSttBusy(false);
+          updateSttResultSlot();
+        }
+      };
+    }
+
+    var imgGenBtn = document.getElementById('imgGenTestBtn');
+    if (imgGenBtn) {
+      imgGenBtn.onclick = async function () {
+        if (imgGenBtn.disabled) return;
+        var allPayload = collectMediaPayloadFromDom();
+        var prompt = (document.getElementById('imgTestPrompt') && document.getElementById('imgTestPrompt').value.trim()) || state.imgTestPrompt || '一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节';
+        state.imgTestPrompt = prompt;
+        var elapsed = 0;
+        imgGenBtn.disabled = true;
+        imgGenBtn.textContent = t('生成中...', 'Generating...');
+        state.imgTestResult = { loading: true, elapsedSec: 0 };
+        updateImgResultSlot();
+        if (state._imgGenTimer) clearInterval(state._imgGenTimer);
+        state._imgGenTimer = setInterval(function () {
+          elapsed += 1;
+          if (state.imgTestResult && state.imgTestResult.loading) state.imgTestResult.elapsedSec = elapsed;
+          var msgEl = document.getElementById('imgGenLoadingMsg');
+          if (msgEl) msgEl.textContent = t('正在生成测试图片（' + elapsed + 's，通常需要 10-35 秒）...', 'Generating test image (' + elapsed + 's, typically 10-35s)...');
+        }, 1000);
+        try {
+          var res = await api('/media-config/test-image', {
+            method: 'POST',
+            body: JSON.stringify({ prompt: prompt, config: allPayload.imageGen || {} })
+          });
+          if (res && res.ok && res.imageBase64) {
+            state.imgTestResult = {
+              ok: true,
+              src: 'data:' + (res.mimeType || 'image/png') + ';base64,' + res.imageBase64,
+              model: res.model,
+              bytes: res.bytes,
+              latencyMs: res.latencyMs
+            };
+          } else {
+            state.imgTestResult = { ok: false, error: (res && res.error) || t('生图失败', 'Image generation failed') };
+          }
+        } catch (err) {
+          state.imgTestResult = { ok: false, error: (err && err.message) || t('生图失败', 'Image generation failed') };
+        } finally {
+          if (state._imgGenTimer) { clearInterval(state._imgGenTimer); state._imgGenTimer = null; }
+          var btnNow = document.getElementById('imgGenTestBtn');
+          if (btnNow) { btnNow.disabled = false; btnNow.textContent = t('生成测试图', 'Generate'); }
+          updateImgResultSlot();
+        }
+      };
+    }
+
+    var wsRunBtn = document.getElementById('wsRunTestBtn');
+    if (wsRunBtn) {
+      wsRunBtn.onclick = async function () {
+        if (wsRunBtn.disabled) return;
+        var allPayload = collectMediaPayloadFromDom();
+        var q = (document.getElementById('wsTestQuery') && document.getElementById('wsTestQuery').value.trim()) || state.wsTestQuery || '今日 AI 科技新闻';
+        state.wsTestQuery = q;
+        wsRunBtn.disabled = true;
+        wsRunBtn.textContent = t('搜索中...', 'Searching...');
+        state.wsTestResult = { loading: true };
+        updateWsResultSlot();
+        try {
+          var res = await api('/media-config/test-web-search', {
+            method: 'POST',
+            body: JSON.stringify({ query: q, config: allPayload.webSearch || {} })
+          });
+          state.wsTestResult = res;
+        } catch (err) {
+          state.wsTestResult = { ok: false, error: (err && err.message) || t('搜索失败', 'Search failed') };
+        } finally {
+          var btnNow = document.getElementById('wsRunTestBtn');
+          if (btnNow) { btnNow.disabled = false; btnNow.textContent = t('测试搜索', 'Search'); }
+          updateWsResultSlot();
+        }
       };
     }
 
@@ -4055,6 +6990,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       try {
         var resp = await api('/media-config', { method: 'PUT', body: JSON.stringify(payload) });
         state.mediaConfig = (resp && resp.config && typeof resp.config === 'object') ? resp.config : (resp || payload);
+        state.mediaDirty = false;
         toast(t('语音与媒体配置已保存', 'Media settings saved'), 'success');
         render();
       } catch (e) {

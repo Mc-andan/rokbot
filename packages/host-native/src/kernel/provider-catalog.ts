@@ -8,7 +8,7 @@ export type ProviderCategory = 'global' | 'cn' | 'aggregator' | 'local' | 'media
 export interface ProviderCatalogMediaModel {
   id: string;
   displayName: string;
-  modality: 'image' | 'stt' | 'tts' | 'realtime';
+  modality: 'image' | 'video' | 'stt' | 'tts' | 'realtime';
 }
 
 export interface CommonProviderPreset {
@@ -19,6 +19,8 @@ export interface CommonProviderPreset {
   iconKey: string;
   apiFormat: 'openai' | 'openai-responses' | 'anthropic';
   baseUrl: string;
+  extraEndpoints?: Record<string, string>;
+  defaultHeaders?: Record<string, string>;
   requiresKey: boolean;
   freeTier?: boolean;
   models: string[];
@@ -504,17 +506,39 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     iconKey: 'openrouter',
     apiFormat: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
+    extraEndpoints: {
+      openai: 'https://openrouter.ai/api/v1',
+      anthropic: 'https://openrouter.ai/api',
+      image: 'https://openrouter.ai/api/v1/chat/completions',
+      video: 'https://openrouter.ai/api/v1/videos',
+      tts: 'https://openrouter.ai/api/v1/audio/speech',
+      stt: 'https://openrouter.ai/api/v1/audio/transcriptions',
+    },
+    defaultHeaders: {
+      'HTTP-Referer': 'https://rokbot.dev',
+      'X-Title': 'RokBot',
+    },
     requiresKey: true,
     freeTier: true,
     models: [
-      'anthropic/claude-sonnet-4',
-      'openai/gpt-4.1',
-      'deepseek/deepseek-r1:free',
-      'google/gemini-2.5-flash-exp:free',
+      'openrouter/free',
+      'google/gemma-4-26b-a4b-it:free',
+      'anthropic/claude-sonnet-4.6',
+      'openai/gpt-5.4',
+    ],
+    mediaModels: [
+      { id: 'google/gemini-2.5-flash-image', displayName: 'Nano Banana (Gemini Image)', modality: 'image' },
+      { id: 'black-forest-labs/flux.2-pro', displayName: 'FLUX.2 Pro', modality: 'image' },
+      { id: 'bytedance/seedance-2.6-flash', displayName: 'Seedance 2.6 Flash', modality: 'video' },
+      { id: 'google/veo-3.1', displayName: 'Google Veo 3.1', modality: 'video' },
+      { id: 'resembleai/chatterbox-multilingual', displayName: 'Chatterbox Multilingual', modality: 'tts' },
+      { id: 'mistralai/voxtral-mini-tts-2603', displayName: 'Voxtral Mini TTS', modality: 'tts' },
+      { id: 'openai/whisper-large-v3', displayName: 'Whisper Large v3', modality: 'stt' },
+      { id: 'mistralai/voxtral-small-transcribe-3-1', displayName: 'Voxtral Transcribe 3.1', modality: 'stt' },
     ],
     badge: 'Aggregator',
-    description: 'Unified API across 300+ models including free :free endpoints.',
-    descriptionZh: '统一聚合 300+ 模型，包含大量 :free 免费节点。',
+    description: 'Unified API across 800+ text, image, voice (TTS/STT) and video models with :free tiers.',
+    descriptionZh: '统一聚合 800+ 对话、图像、语音 (TTS/STT) 与视频模型，含 :free 免费节点，支持 OpenAI / Anthropic 双协议。',
     websiteUrl: 'https://openrouter.ai',
     docsUrl: 'https://openrouter.ai/keys',
   },
@@ -727,7 +751,8 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
 ];
 
 export function findCommonProviderById(id: string): CommonProviderPreset | undefined {
-  return COMMON_PROVIDER_CATALOG.find((p) => p.id === id);
+  const normalized = id === 'openrouter' ? 'openrouter-free' : id;
+  return COMMON_PROVIDER_CATALOG.find((p) => p.id === normalized);
 }
 
 export function findCommonProviderByBaseUrl(baseUrl?: string | null): CommonProviderPreset | undefined {

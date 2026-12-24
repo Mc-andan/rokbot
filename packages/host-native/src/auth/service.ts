@@ -53,6 +53,7 @@ export interface PairRequest {
   pairingKey?: string;
   password?: string;
   username?: string;
+  reuseDeviceId?: string;
 }
 
 export interface PairResult {
@@ -379,7 +380,13 @@ export class AuthService {
         ? req.clientDeviceId.trim()
         : uuid();
 
-    const existingDevice = this.db.findDeviceByInstall(resolvedPlatform, clientDeviceId, user.id);
+    let existingDevice = this.db.findDeviceByInstall(resolvedPlatform, clientDeviceId, user.id);
+    if (!existingDevice && typeof req.reuseDeviceId === 'string' && req.reuseDeviceId.trim()) {
+      const candidate = this.db.getDeviceById(req.reuseDeviceId.trim());
+      if (candidate && candidate.userId === user.id && candidate.platform === resolvedPlatform) {
+        existingDevice = candidate;
+      }
+    }
     const maxDevices = this.opts.maxDevices ?? 64;
     if (!existingDevice && this.db.countActiveDevices() >= maxDevices) {
       throw new HttpError(409, 'device limit reached');

@@ -718,13 +718,14 @@ export class HostDatabase {
       this.db
         .prepare(
           `UPDATE devices
-           SET device_name = ?, client_kind = ?, bundle_id = ?, app_version = ?, token_hash = ?,
+           SET device_name = ?, client_kind = ?, client_device_id = ?, bundle_id = ?, app_version = ?, token_hash = ?,
                admin_trusted = ?, push_capable = ?, push_config_json = ?, revoked_at_ms = NULL, last_seen_at_ms = ?
            WHERE id = ?`,
         )
         .run(
           dev.deviceName,
           dev.clientKind,
+          dev.clientDeviceId,
           dev.bundleId,
           dev.appVersion,
           dev.tokenHash,
@@ -769,6 +770,16 @@ export class HostDatabase {
     this.db.prepare('UPDATE devices SET revoked_at_ms = ? WHERE id = ?').run(Date.now(), deviceId);
   }
 
+  deleteDevice(deviceId: string): boolean {
+    const res = this.db.prepare('DELETE FROM devices WHERE id = ?').run(deviceId);
+    return res.changes > 0;
+  }
+
+  deleteRevokedDevices(): number {
+    const res = this.db.prepare('DELETE FROM devices WHERE revoked_at_ms IS NOT NULL').run();
+    return res.changes;
+  }
+
   revokeOtherDevices(userId: string, exceptDeviceId: string | null): number {
     const now = Date.now();
     const res = exceptDeviceId
@@ -790,8 +801,8 @@ export class HostDatabase {
 
   listDevices(userId?: string): DeviceRow[] {
     const rows = userId
-      ? (this.db.prepare('SELECT * FROM devices WHERE user_id = ? ORDER BY created_at_ms DESC').all(userId) as Record<string, unknown>[])
-      : (this.db.prepare('SELECT * FROM devices ORDER BY created_at_ms DESC').all() as Record<string, unknown>[]);
+      ? (this.db.prepare('SELECT * FROM devices WHERE user_id = ? ORDER BY last_seen_at_ms DESC, created_at_ms DESC').all(userId) as Record<string, unknown>[])
+      : (this.db.prepare('SELECT * FROM devices ORDER BY last_seen_at_ms DESC, created_at_ms DESC').all() as Record<string, unknown>[]);
     return rows.map((r) => this.mapDevice(r));
   }
 

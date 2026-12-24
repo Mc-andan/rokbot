@@ -588,12 +588,32 @@ export function buildAgyMountShimScript(
   var BASE = ${safePrefix};
   var DEFAULT_LANG = ${safeLang};
 
-  // Seed default language cookie if unset
+  // Seed default language cookie and sync RokBot theme/lang query params + live postMessage updates
   try {
-    if (!/(?:^|;\\s*)agy_lang=(?:en|zh)\\b/.test(document.cookie || '')) {
-      document.cookie = 'agy_lang=' + DEFAULT_LANG + '; Path=' + BASE + '; SameSite=Lax; Max-Age=31536000';
-      document.cookie = 'agy_lang=' + DEFAULT_LANG + '; Path=/; SameSite=Lax; Max-Age=31536000';
+    var initParams = new URL(location.href).searchParams;
+    var initTheme = initParams.get('theme');
+    if (initTheme === 'dark' || initTheme === 'light') {
+      document.documentElement.dataset.theme = initTheme;
+      document.documentElement.classList.toggle('dark', initTheme === 'dark');
     }
+    var initLang = initParams.get('lang');
+    var effectiveLang = (initLang === 'en' || initLang === 'zh') ? initLang : DEFAULT_LANG;
+    if (initLang === 'en' || initLang === 'zh' || !/(?:^|;\\s*)agy_lang=(?:en|zh)\\b/.test(document.cookie || '')) {
+      document.cookie = 'agy_lang=' + effectiveLang + '; Path=' + BASE + '; SameSite=Lax; Max-Age=31536000';
+      document.cookie = 'agy_lang=' + effectiveLang + '; Path=/; SameSite=Lax; Max-Age=31536000';
+    }
+    window.addEventListener('message', function (ev) {
+      var d = ev && ev.data;
+      if (!d || d.type !== 'rokbot:theme') return;
+      if (d.theme === 'dark' || d.theme === 'light') {
+        document.documentElement.dataset.theme = d.theme;
+        document.documentElement.classList.toggle('dark', d.theme === 'dark');
+      }
+      if (d.lang === 'en' || d.lang === 'zh') {
+        document.cookie = 'agy_lang=' + d.lang + '; Path=' + BASE + '; SameSite=Lax; Max-Age=31536000';
+        document.cookie = 'agy_lang=' + d.lang + '; Path=/; SameSite=Lax; Max-Age=31536000';
+      }
+    });
   } catch (e) {}
 
   // Save unbound/native history methods BEFORE wrapping so we can strip/restore BASE cleanly.
@@ -1424,8 +1444,8 @@ export class AgyRemoteEventBridge {
     private readonly runtime?: AgyRuntimeContext,
   ) {
     if (this.runtime) {
-      this.runtime.tunnelHub.setTaskDoneHandler((_userId, _machineId, info) => {
-        this.broadcastTaskDone(info);
+      this.runtime.tunnelHub.setTaskDoneHandler((_userId, machineId, info) => {
+        this.broadcastTaskDone(info, machineId);
       });
     }
   }
@@ -1527,9 +1547,13 @@ export class AgyRemoteEventBridge {
     this.req = req;
   }
 
-  private broadcastTaskDone(info: { id?: string; title?: string; elapsedSec?: number }): void {
+  private broadcastTaskDone(info: { id?: string; title?: string; elapsedSec?: number }, machineId?: string): void {
     const title = '反重力 · 任务完成';
     const body = info.title ? `${info.title}${info.elapsedSec ? ` (${info.elapsedSec}s)` : ''}` : 'Antigravity 对话任务已完成';
+    const qs = new URLSearchParams();
+    if (info.id) qs.set('c', info.id);
+    if (machineId) qs.set('machine', machineId);
+    const deepLink = `rokbot://plugins/agy-remote${qs.toString() ? `?${qs.toString()}` : ''}`;
     const now = Date.now();
     const users = this.db.db.prepare('SELECT id FROM users').all() as Array<{ id: string }>;
     for (const u of users) {
@@ -1538,19 +1562,37 @@ export class AgyRemoteEventBridge {
         this.db.db
           .prepare(
             `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, read, created_at_ms)
-             VALUES (?, ?, ?, 'plugin', ?, ?, 'rokbot://plugins/agy-remote', 0, ?)`,
+             VALUES (?, ?, ?, 'plugin', ?, ?, ?, 0, ?)`,
           )
-          .run(id, u.id, 'main', title, body, now);
+          .run(id, u.id, 'agy-remote', title, body, deepLink, now);
       } catch {
         // tolerate schema variations in older DBs
+      }
+      try {
+        this.db.db
+          .prepare(
+            `INSERT INTO activity_inbox (id, user_id, agent_id, kind, title, body, status, payload_json, created_at_ms, updated_at_ms)
+             VALUES (?, ?, 'agy-remote', 'plugin-task', ?, ?, 'unread', ?, ?, ?)`,
+          )
+          .run(
+            `act-${id}`,
+            u.id,
+            title,
+            body,
+            JSON.stringify({ pluginId: 'agy-remote', conversationId: info.id, machineId, deepLink }),
+            now,
+            now,
+          );
+      } catch {
+        // tolerate schema variations if activity_inbox table is absent
       }
       this.bus.publishNotification(u.id, {
         id,
         type: 'plugin',
-        agentId: 'main',
+        agentId: 'agy-remote',
         title,
         body,
-        deepLink: 'rokbot://plugins/agy-remote',
+        deepLink,
         createdAt: new Date(now).toISOString(),
         read: false,
       });

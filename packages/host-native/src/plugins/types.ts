@@ -20,19 +20,36 @@ export type PluginSlotName =
   | 'chat.banner'
   | 'chat.header.actions'
   | 'chat.composer.actions'
+  | 'chat.message.actions'
   | 'botDetail.sections'
   | 'settings.panel'
-  | 'message.card';
+  | 'message.card'
+  | 'workspace.workbench'
+  | 'computer.node.card';
 
 export const PLUGIN_SLOTS: readonly PluginSlotName[] = [
   'home.banner',
   'chat.banner',
   'chat.header.actions',
   'chat.composer.actions',
+  'chat.message.actions',
   'botDetail.sections',
   'settings.panel',
   'message.card',
+  'workspace.workbench',
+  'computer.node.card',
 ] as const;
+
+export interface PluginWorkbenchTabDef {
+  id: string;
+  title: I18nText;
+  icon?: string;
+  renderMode: 'iframe' | 'native-component' | 'ports-grid';
+  componentId?: string;
+  entryUrl?: string;
+  keepAlive?: boolean;
+  order?: number;
+}
 
 export interface StatGridWidget {
   type: 'stat_grid';
@@ -174,6 +191,7 @@ export interface PluginManifest {
   ui?: {
     themeTokens?: Record<string, string>;
     slots?: PluginSlotDef[];
+    workbenchTabs?: PluginWorkbenchTabDef[];
     panelHtml?: string;
   };
   tools?: PluginToolDef[];
@@ -186,6 +204,13 @@ export interface PluginActionResult {
   toast?: I18nText;
   insertText?: string;
   openPanelUrl?: string;
+  openWorkbenchTab?: {
+    tabId: string;
+    pluginId?: string;
+    machineId?: string;
+    conversationId?: string;
+    prompt?: string;
+  };
   widget?: PluginWidgetPayload;
   data?: unknown;
 }
@@ -207,6 +232,7 @@ export interface PluginRuntimePayload {
   ok: true;
   themeTokens: Record<string, string>;
   slots: Record<PluginSlotName, PluginRuntimeSlotItem[]>;
+  workbenchTabs: Array<PluginWorkbenchTabDef & { pluginId: string; pluginName: I18nText }>;
   slashCommands: Array<PluginSlashCommandDef & { pluginId: string; pluginName: I18nText }>;
   tools: Array<PluginToolDef & { pluginId: string }>;
   plugins: InstalledPluginRecord[];
@@ -426,6 +452,27 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
           def.widget = validateWidgetPayload(sObj.widget, `manifest.ui.slots[${idx}].widget`);
         }
         return def;
+      });
+    }
+    if (uiObj.workbenchTabs !== undefined) {
+      if (!Array.isArray(uiObj.workbenchTabs)) {
+        throw badRequest('manifest.ui.workbenchTabs must be an array');
+      }
+      ui.workbenchTabs = uiObj.workbenchTabs.map((rawTab, idx) => {
+        const tObj = asObject(rawTab, `manifest.ui.workbenchTabs[${idx}]`);
+        const tabId = requireNonEmptyString(tObj.id, `manifest.ui.workbenchTabs[${idx}].id`, 64);
+        const title = parseI18nText(tObj.title, `manifest.ui.workbenchTabs[${idx}].title`, 120);
+        const renderMode = String(tObj.renderMode ?? 'iframe') as PluginWorkbenchTabDef['renderMode'];
+        if (renderMode !== 'iframe' && renderMode !== 'native-component' && renderMode !== 'ports-grid') {
+          throw badRequest(`manifest.ui.workbenchTabs[${idx}].renderMode invalid: ${renderMode}`);
+        }
+        const tab: PluginWorkbenchTabDef = { id: tabId, title, renderMode };
+        if (tObj.icon !== undefined) tab.icon = requireNonEmptyString(tObj.icon, `manifest.ui.workbenchTabs[${idx}].icon`, 40);
+        if (tObj.componentId !== undefined) tab.componentId = requireNonEmptyString(tObj.componentId, `manifest.ui.workbenchTabs[${idx}].componentId`, 80);
+        if (tObj.entryUrl !== undefined) tab.entryUrl = requireNonEmptyString(tObj.entryUrl, `manifest.ui.workbenchTabs[${idx}].entryUrl`, 240);
+        if (typeof tObj.keepAlive === 'boolean') tab.keepAlive = tObj.keepAlive;
+        if (typeof tObj.order === 'number' && Number.isFinite(tObj.order)) tab.order = tObj.order;
+        return tab;
       });
     }
     if (uiObj.panelHtml !== undefined) {

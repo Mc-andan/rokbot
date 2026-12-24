@@ -23,13 +23,39 @@ export type ModelProviderAuthType = z.infer<typeof ModelProviderAuthTypeSchema>;
 export const ModelOAuthStatusSchema = z.enum(['connected', 'expired', 'error']);
 export type ModelOAuthStatus = z.infer<typeof ModelOAuthStatusSchema>;
 
+export const ProviderApiKeyEntrySchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  apiKey: z.string().optional(),
+  keyPreview: z.string().optional(),
+  hasApiKey: z.boolean().optional(),
+  protocol: z.enum(['any', 'openai', 'openai-responses', 'anthropic']).optional(),
+  concurrencyLimit: z.number().int().nonnegative().optional(),
+  spendLimitUsd: z.number().nonnegative().optional(),
+  active: z.boolean().optional(),
+});
+export type ProviderApiKeyEntry = z.infer<typeof ProviderApiKeyEntrySchema>;
+
+export const ModelPricingPerMillionSchema = z.object({
+  input: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  cacheRead: z.number().nonnegative().optional(),
+  cacheWrite: z.number().nonnegative().optional(),
+  reasoning: z.number().nonnegative().optional(),
+  currency: z.enum(['USD', 'CNY']).optional(),
+  source: z.enum(['custom', 'openrouter', 'models.dev', 'builtin']).optional(),
+});
+export type ModelPricingPerMillion = z.infer<typeof ModelPricingPerMillionSchema>;
+
 export const ModelProviderSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   apiFormat: ApiFormatSchema,
   baseUrl: z.string().url(),
   apiKey: z.string().optional(),
+  keyPreview: z.string().optional(),
   hasApiKey: z.boolean().optional(),
+  apiKeys: z.array(ProviderApiKeyEntrySchema).optional(),
   authType: ModelProviderAuthTypeSchema.optional(),
   oauthProviderId: z.string().min(1).optional(),
   oauthAccountId: z.string().min(1).optional(),
@@ -41,6 +67,25 @@ export const ModelProviderSchema = z.object({
   websiteUrl: z.string().optional(),
   defaultContextWindowTokens: z.number().int().positive().optional(),
   defaultMaxOutputTokens: z.number().int().positive().optional(),
+  modelContextWindows: z.record(z.string(), z.number().int().positive()).optional(),
+  defaultSummaryThresholdTokens: z.number().int().positive().optional(),
+  modelSummaryThresholds: z.record(z.string(), z.number().int().positive()).optional(),
+  defaultMaxImagesPerRequest: z.number().int().positive().optional(),
+  modelMaxImagesPerRequest: z.record(z.string(), z.number().int().positive()).optional(),
+  enabledMediaModels: z.record(z.string(), z.array(z.string())).optional(),
+  fetchModelsList: z.boolean().optional(),
+  streamEnabled: z.boolean().optional(),
+  errorHandling: z.enum(['host', 'passthrough']).optional(),
+  iconKey: z.string().optional(),
+  iconDataUrl: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  extraEndpoints: z.record(z.string(), z.string()).optional(),
+  modelMaxOutputTokens: z.record(z.string(), z.number().int().positive()).optional(),
+  fallbackProfileId: z.string().optional(),
+  onlyViaRouting: z.boolean().optional(),
+  timeoutMs: z.number().int().positive().optional(),
+  modelPricing: z.record(z.string(), ModelPricingPerMillionSchema).optional(),
+  billingCurrency: z.enum(['USD', 'CNY']).optional(),
 });
 export type ModelProvider = z.infer<typeof ModelProviderSchema>;
 
@@ -54,6 +99,7 @@ export const ModelProfileSchema = z.object({
   contextWindowTokens: z.number().int().nonnegative().optional(),
   summaryThresholdTokens: z.number().int().nonnegative().optional(),
   contextMode: z.enum(['auto', 'manual']).optional(),
+  pricing: ModelPricingPerMillionSchema.optional(),
 });
 export type ModelProfile = z.infer<typeof ModelProfileSchema>;
 
@@ -258,6 +304,27 @@ export const SyncedModelEntrySchema = z.object({
   maxOutputTokens: z.number().int().positive().optional(),
   efforts: z.array(z.string()).optional(),
   inputModalities: z.array(z.string()).optional(),
+  outputModalities: z.array(z.string()).optional(),
+  supportedVoices: z.array(z.string()).optional(),
+  isFree: z.boolean().optional(),
+  vendor: z.string().optional(),
+  pricing: z
+    .object({
+      prompt: z.string().optional(),
+      completion: z.string().optional(),
+      request: z.string().optional(),
+      imageOutput: z.string().optional(),
+    })
+    .optional(),
+  costPerMillion: ModelPricingPerMillionSchema.optional(),
+  videoMeta: z
+    .object({
+      resolutions: z.array(z.string()).optional(),
+      aspectRatios: z.array(z.string()).optional(),
+      durations: z.array(z.number()).optional(),
+      generateAudio: z.boolean().optional(),
+    })
+    .optional(),
   family: z.string().optional(),
   source: z.enum(['live', 'builtin', 'manual', 'fallback']).optional(),
   hidden: z.boolean().optional(),

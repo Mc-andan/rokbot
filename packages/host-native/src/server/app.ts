@@ -31,12 +31,13 @@ import {
   HttpError,
   isHttpsRequest,
   notFound,
+  parseCookies,
   readBody,
   readJson,
   resolveAllowedCorsOrigin,
   sendJson,
 } from '../util/http.js';
-import { uuid } from '../util/ids.js';
+import { sha256Hex, TOKEN_RE, uuid } from '../util/ids.js';
 import { RateLimiter } from '../util/rate-limit.js';
 import { handleAdminApi } from './admin-routes.js';
 import { registerExternalOAuthResolver, unregisterExternalOAuthResolver } from './external-services.js';
@@ -473,6 +474,7 @@ export class HostServer {
     if (lastBindErr) throw lastBindErr;
     if (startScheduler) {
       recoverInterruptedRuns(this.db, this.bus, { ledger: this.kernel.pendingWorkLedger });
+      this.kernel.setAutoOnboardingEnabled(true);
       this.kernel.backgroundWatchdog.start();
       this.scheduler.start();
       this.kernel.proactive.start();
@@ -496,6 +498,7 @@ export class HostServer {
       clearInterval(this.maintenanceTimer);
       this.maintenanceTimer = null;
     }
+    this.kernel.setAutoOnboardingEnabled(false);
     this.scheduler.stop();
     this.kernel.proactive.stop();
     this.kernel.backgroundWatchdog.stop();
@@ -647,6 +650,12 @@ export class HostServer {
         const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
         const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
         this.rateLimiter.consumeOrThrow(`connect-login:${remoteIp}`, 30, 60_000, 'too many login attempts; retry later');
+        const cookies = parseCookies(req.headers.cookie);
+        const existingWebToken = cookies[WEB_COOKIE_NAME];
+        const existingWebDev =
+          existingWebToken && TOKEN_RE.test(existingWebToken)
+            ? this.db.getDeviceByTokenHash(sha256Hex(existingWebToken))
+            : null;
         const result = this.auth.login(
           {
             deviceName: String(body.deviceName ?? ''),
@@ -658,6 +667,7 @@ export class HostServer {
             pairingKey: typeof body.pairingKey === 'string' ? body.pairingKey : undefined,
             password: typeof body.password === 'string' ? body.password : undefined,
             username: typeof body.username === 'string' ? body.username : undefined,
+            reuseDeviceId: existingWebDev?.id,
           },
           publicOrigin,
           remoteIp,
@@ -1517,6 +1527,7 @@ export class HostServer {
         this.bus.subscribeEvents({
           res,
           userId: auth.user.id,
+          deviceId: auth.device?.id ?? null,
           role: auth.user.role,
           channelsQuery: url.searchParams.get('channels'),
           lastEventId,

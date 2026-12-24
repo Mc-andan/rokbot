@@ -222,7 +222,13 @@ export function sanitizeModelConfig(config: ModelRoutingConfig): SanitizedModelC
           ? true
           : p.authType === 'oauth'
             ? Boolean(p.oauthAccountId && p.oauthStatus !== 'expired')
-            : Boolean(p.apiKey && p.apiKey.length > 0),
+            : Boolean(
+                (p.apiKey && p.apiKey.length > 0) ||
+                  (Array.isArray(p.apiKeys) && p.apiKeys.some((k) => Boolean(k?.apiKey && k.apiKey.length > 0))),
+              ),
+      ...(p.keyPreview ? { keyPreview: p.keyPreview } : {}),
+      ...(p.iconKey !== undefined ? { iconKey: p.iconKey } : {}),
+      ...(p.extraEndpoints !== undefined ? { extraEndpoints: p.extraEndpoints } : {}),
       ...(p.authType !== undefined ? { authType: p.authType } : {}),
       ...(p.oauthProviderId !== undefined ? { oauthProviderId: p.oauthProviderId } : {}),
       ...(p.oauthAccountId !== undefined ? { oauthAccountId: p.oauthAccountId } : {}),
@@ -244,12 +250,14 @@ export function getPresetById(presetId: string): FreeModelPreset | undefined {
 interface ResolvedPreset {
   id: string;
   name: string;
+  iconKey?: string;
   apiFormat: 'openai' | 'openai-responses' | 'anthropic';
   baseUrl: string;
+  extraEndpoints?: Record<string, string>;
   requiresKey: boolean;
   models: string[];
   websiteUrl?: string;
-  mediaModels?: Array<{ id: string; displayName: string; modality: 'image' | 'stt' | 'tts' | 'realtime' }>;
+  mediaModels?: Array<{ id: string; displayName: string; modality: 'image' | 'video' | 'stt' | 'tts' | 'realtime' }>;
 }
 
 function resolveAnyPreset(db: HostDatabase, presetId: string): ResolvedPreset | undefined {
@@ -258,8 +266,10 @@ function resolveAnyPreset(db: HostDatabase, presetId: string): ResolvedPreset | 
     return {
       id: common.id,
       name: common.nameZh || common.name,
+      iconKey: common.iconKey,
       apiFormat: common.apiFormat,
       baseUrl: common.baseUrl,
+      ...(common.extraEndpoints ? { extraEndpoints: { ...common.extraEndpoints } } : {}),
       requiresKey: common.requiresKey,
       models: [...common.models],
       websiteUrl: common.websiteUrl,
@@ -366,13 +376,39 @@ export function quickConnectPreset(db: HostDatabase, body: QuickConnectBody): Qu
   }>((cur) => {
     const existingProvider = cur.providers.find((p) => p.id === providerId);
     const effectiveKey = incomingKey || existingProvider?.apiKey || '';
+    const mergedEndpoints =
+      preset.extraEndpoints || existingProvider?.extraEndpoints
+        ? { ...(preset.extraEndpoints ?? {}), ...(existingProvider?.extraEndpoints ?? {}) }
+        : undefined;
+    const nextApiKeys =
+      existingProvider?.apiKeys && existingProvider.apiKeys.length > 0
+        ? existingProvider.apiKeys.map((k, idx) =>
+            incomingKey && (k.active || idx === 0) ? { ...k, apiKey: incomingKey, active: true } : k,
+          )
+        : effectiveKey
+          ? [
+              {
+                id: 'key-primary',
+                apiKey: effectiveKey,
+                protocol: 'any' as const,
+                active: true,
+              },
+            ]
+          : undefined;
     const nextProvider: ModelProvider = {
+      ...(existingProvider ?? {}),
       id: providerId,
       name: providerName,
       apiFormat: preset.apiFormat,
       baseUrl: normalizedBaseUrl,
+      ...(preset.iconKey ? { iconKey: existingProvider?.iconKey || preset.iconKey } : {}),
+      ...(mergedEndpoints ? { extraEndpoints: mergedEndpoints } : {}),
       ...(preset.websiteUrl ? { websiteUrl: preset.websiteUrl } : {}),
       ...(effectiveKey ? { apiKey: effectiveKey } : {}),
+      ...(nextApiKeys ? { apiKeys: nextApiKeys } : {}),
+      fetchModelsList: existingProvider?.fetchModelsList ?? true,
+      streamEnabled: existingProvider?.streamEnabled ?? true,
+      errorHandling: existingProvider?.errorHandling ?? 'host',
     };
 
     const providers: ModelProvider[] = existingProvider

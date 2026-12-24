@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { BoxClientLike, BoxManager } from '../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
-import { generateMediaImage, runWebFetch, runWebSearch } from '../server/external-services.js';
+import { generateMediaImage, generateMediaVideo, runWebFetch, runWebSearch } from '../server/external-services.js';
 import type { HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
 import { mimeForFilename, readImageDimensions } from '../server/attachments.js';
@@ -30,6 +31,9 @@ const BOX_DISABLED_TOOLS = new Set([
   'await_shell',
   'box_read_file',
   'box_write_file',
+  'box_edit_file',
+  'box_glob',
+  'box_grep',
   'box_list_files',
   'box_mkdir',
   'box_screenshot',
@@ -39,8 +43,16 @@ const BOX_DISABLED_TOOLS = new Set([
   'CopyToBox',
   'CopyFromBox',
 ]);
-const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_mkdir']);
-const BOX_READ_ONLY_TOOLS = new Set(['box_list_files', 'box_read_file', 'box_screenshot', 'send_file', 'box_send_file']);
+const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_edit_file', 'box_mkdir']);
+const BOX_READ_ONLY_TOOLS = new Set([
+  'box_list_files',
+  'box_read_file',
+  'box_glob',
+  'box_grep',
+  'box_screenshot',
+  'send_file',
+  'box_send_file',
+]);
 
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
@@ -527,6 +539,21 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'GenerateVideo',
+    description: 'Generate a video from a text prompt using the configured video generation model (e.g. OpenRouter Veo / Seedance).',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        duration: { type: 'number' },
+        resolution: { type: 'string' },
+        aspectRatio: { type: 'string' },
+        generateAudio: { type: 'boolean' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
     name: 'SendToUser',
     description: 'Send a formatted message or visual card directly to the user in the current conversation.',
     parameters: {
@@ -824,6 +851,325 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       properties: {},
     },
   },
+  // Bot team management tools (local-state-tools.mjs parity)
+  {
+    name: 'ListAgents',
+    description: 'List all bots and group chats accessible to the current user (id, name, title, description, isGroup, memberIds).',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'CreateAgent',
+    description:
+      'Create a new teammate bot in RokBot for the user. Use this directly whenever the user asks to create a new bot/assistant in their workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Display name of the new bot.' },
+        title: { type: 'string', description: 'Optional short role/title.' },
+        description: { type: 'string', description: 'Optional task description or persona summary.' },
+        instructions: { type: 'string', description: 'Optional persistent system instructions for the bot.' },
+        avatarShape: { type: 'string', description: 'Optional avatar shape (blob, cloud, hex, heart, star, tile).' },
+        avatarColor: { type: 'string', description: 'Optional hex color for the avatar.' },
+        avatarStyle: { type: 'string', description: 'Optional avatar style.' },
+        kickstart: { type: 'boolean', description: 'Whether to start the new bot onboarding welcome turn automatically.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'UpdateAgent',
+    description: 'Update another accessible bot profile (name, title, description, instructions, avatar shape/color/style).',
+    parameters: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Target bot ID (from ListAgents).' },
+        name: { type: 'string' },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        instructions: { type: 'string' },
+        avatarShape: { type: 'string' },
+        avatarColor: { type: 'string' },
+        avatarStyle: { type: 'string' },
+      },
+      required: ['agentId'],
+    },
+  },
+  {
+    name: 'DeleteAgent',
+    description: 'Delete a non-primary bot owned by the current user. Refuses deleting the primary "main" bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        agentId: { type: 'string', description: 'Target bot ID to delete.' },
+      },
+      required: ['agentId'],
+    },
+  },
+  // Bot self-management tools
+  {
+    name: 'UpdateProfile',
+    description: 'Update this bot own profile (name, title, description, instructions, avatar shape/color/style, notification/sidebar settings).',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        instructions: { type: 'string' },
+        avatarShape: { type: 'string' },
+        avatarColor: { type: 'string' },
+        avatarStyle: { type: 'string' },
+        notifyOnUpdatesEnabled: { type: 'boolean' },
+        isHiddenFromSidebar: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'UpdateAvatar',
+    description: 'Set this bot avatar image from a PNG, JPEG, or WebP file on the box (/workspace or /home/box) or agent attachment storage.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute path to the image file.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'UpdateSkill',
+    description: 'Create or update a reusable skill saved directly on this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Existing skill ID to update; omit to create a new skill.' },
+        name: { type: 'string', description: 'Short skill name.' },
+        description: { type: 'string', description: 'Brief one-line summary shown in the skill catalog.' },
+        content: { type: 'string', description: 'Full markdown instructions for the skill.' },
+        body: { type: 'string', description: 'Alias for content.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'DeleteSkill',
+    description: 'Delete a skill belonging to this bot by its ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Skill ID to delete.' },
+      },
+      required: ['id'],
+    },
+  },
+  // Group chat orchestration tools (local-group-tools.mjs parity)
+  {
+    name: 'CreateGroupChat',
+    description: 'Create a group chat room with 1 to 6 accessible teammate bots.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Group chat name.' },
+        description: { type: 'string', description: 'Optional room purpose/topic.' },
+        memberAgentIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '1 to 6 non-group bot IDs from ListAgents.',
+        },
+      },
+      required: ['name', 'memberAgentIds'],
+    },
+  },
+  {
+    name: 'ListGroupBots',
+    description: 'List all group chats accessible to the current user along with their member bots.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'ReadGroupChat',
+    description: 'Read recent messages from a group chat room.',
+    parameters: {
+      type: 'object',
+      properties: {
+        groupId: { type: 'string', description: 'Group chat ID.' },
+        limit: { type: 'number', description: 'Max recent messages to return (default 20, max 50).' },
+      },
+      required: ['groupId'],
+    },
+  },
+  {
+    name: 'PostToGroupChat',
+    description: 'Post a message into a group chat room as this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        groupId: { type: 'string', description: 'Group chat ID.' },
+        message: { type: 'string', description: 'Message content to post.' },
+        triggerReplies: { type: 'boolean', description: 'Whether to wake group member bots to respond.' },
+      },
+      required: ['groupId', 'message'],
+    },
+  },
+  {
+    name: 'ManageGroupMembers',
+    description: 'Add, remove, or replace members of an accessible group chat (1 to 6 non-group bots).',
+    parameters: {
+      type: 'object',
+      properties: {
+        groupId: { type: 'string', description: 'Group chat ID.' },
+        action: { type: 'string', enum: ['add', 'remove', 'set'] },
+        memberAgentIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['groupId', 'action', 'memberAgentIds'],
+    },
+  },
+  // Notes, routines & host system tools (local-notes/routine/system-tools.mjs parity)
+  {
+    name: 'ListNotes',
+    description: 'List saved notes/documents for this conversation with previews and timestamps.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'ReadNote',
+    description: 'Read the full content of a saved note by docId or title.',
+    parameters: {
+      type: 'object',
+      properties: {
+        docId: { type: 'string' },
+        title: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'WriteNote',
+    description: 'Create or update a persistent note/document in this conversation library.',
+    parameters: {
+      type: 'object',
+      properties: {
+        docId: { type: 'string' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        format: { type: 'string' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'SearchNotes',
+    description: 'Search saved notes by keyword across titles and content.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        limit: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'DeleteNote',
+    description: 'Delete a saved note belonging to this conversation by docId.',
+    parameters: {
+      type: 'object',
+      properties: {
+        docId: { type: 'string' },
+      },
+      required: ['docId'],
+    },
+  },
+  {
+    name: 'DeleteRoutine',
+    description: 'Delete a scheduled routine/automation on this bot by ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'SetRoutineEnabled',
+    description: 'Pause or resume a scheduled routine/automation on this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id', 'enabled'],
+    },
+  },
+  {
+    name: 'InspectRoutineSchedule',
+    description: 'Inspect schedule, enabled state, next run time, and last run status for routines on this bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Optional single routine ID to inspect.' },
+      },
+    },
+  },
+  {
+    name: 'HostSystemInfo',
+    description: 'Return read-only, non-secret runtime metadata about this RokBot Host (platform, arch, uptime, box mode, timezone, active model).',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  // Precision code/file tools on the cloud computer (box)
+  {
+    name: 'box_edit_file',
+    description:
+      'Perform a surgical exact-string replacement inside an existing UTF-8 file on the box. Prefer this over box_write_file when editing existing files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute file path on the box.' },
+        oldString: { type: 'string', description: 'Exact existing text to replace.' },
+        newString: { type: 'string', description: 'Replacement text.' },
+        replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
+      },
+      required: ['path', 'oldString', 'newString'],
+    },
+  },
+  {
+    name: 'box_glob',
+    description: 'Find files matching a glob pattern under a directory on the box (e.g. "**/*.ts").',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Glob pattern relative to path.' },
+        path: { type: 'string', description: 'Base directory (default "/workspace").' },
+        maxResults: { type: 'number', description: 'Maximum paths to return (default 100, max 500).' },
+      },
+      required: ['pattern'],
+    },
+  },
+  {
+    name: 'box_grep',
+    description: 'Search file contents on the box using an extended regular expression.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Extended regex pattern to match.' },
+        path: { type: 'string', description: 'File or directory to search (default "/workspace").' },
+        glob: { type: 'string', description: 'Optional filename filter glob (e.g. "*.ts").' },
+        caseInsensitive: { type: 'boolean' },
+        maxResults: { type: 'number', description: 'Maximum matching lines to return (default 100, max 300).' },
+      },
+      required: ['pattern'],
+    },
+  },
 ];
 
 export const CUA_TOOL_PREFIX = 'plg_cua_driver_';
@@ -987,6 +1333,61 @@ export interface ToolRunnerHooks {
     visibility: string;
     updatedAtMs: number;
   }) => void;
+  createAgentFn?: (params: {
+    userId: string;
+    name: string;
+    title?: string;
+    description?: string;
+    instructions?: string;
+    avatarShape?: string;
+    avatarColor?: string;
+    avatarStyle?: string;
+    kickstart?: boolean;
+  }) => { ok: true; agent: Record<string, unknown> };
+  updateAgentFn?: (params: {
+    userId: string;
+    agentId: string;
+    name?: string;
+    title?: string;
+    description?: string;
+    instructions?: string;
+    avatarShape?: string;
+    avatarColor?: string;
+    avatarStyle?: string;
+    notifyOnUpdatesEnabled?: boolean;
+    isHiddenFromSidebar?: boolean;
+  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string };
+  deleteAgentFn?: (params: {
+    userId: string;
+    agentId: string;
+  }) => { ok: boolean; deleted?: boolean; error?: string };
+  updateAvatarFn?: (params: {
+    userId: string;
+    agentId: string;
+    imageBytes: Buffer;
+    mimeType: string;
+  }) => { ok: boolean; avatarVersion?: number; error?: string };
+  createGroupFn?: (params: {
+    userId: string;
+    name: string;
+    description?: string;
+    memberAgentIds: string[];
+  }) => { ok: boolean; group?: Record<string, unknown>; error?: string };
+  manageGroupMembersFn?: (params: {
+    userId: string;
+    groupId: string;
+    action: 'add' | 'remove' | 'set';
+    memberAgentIds: string[];
+  }) => { ok: boolean; memberIds?: string[]; error?: string };
+  postToGroupFn?: (params: {
+    fromAgentId: string;
+    userId: string;
+    groupId: string;
+    message: string;
+    triggerReplies?: boolean;
+  }) => { ok: boolean; entryId?: string; error?: string };
+  onSkillsChanged?: (agentId: string, ownerUserId: string) => void;
+  getModelSummaryLabel?: (agentId: string) => string;
   fetchImpl?: FetchLike;
 }
 
@@ -1019,9 +1420,12 @@ export function buildActionSignature(toolName: string, args: Record<string, unkn
   }
   if (
     toolName === 'box_write_file' ||
+    toolName === 'box_edit_file' ||
     toolName === 'box_mkdir' ||
     toolName === 'box_read_file' ||
-    toolName === 'box_list_files'
+    toolName === 'box_list_files' ||
+    toolName === 'box_glob' ||
+    toolName === 'box_grep'
   ) {
     const rawPath = String(args.path ?? '/workspace');
     const dir = path.posix.dirname(rawPath) || '/';
@@ -1659,6 +2063,440 @@ export class ToolRunner {
       return { output: { ok: true, snapshot } };
     }
 
+    if (toolName === 'ListAgents') {
+      const userRole = this.db.getUserById(userId)?.role ?? 'member';
+      const agents = this.db.listAgentRecordsForUser(userId, userRole);
+      return {
+        output: {
+          agents: agents.map((a) => ({
+            id: a.id,
+            name: a.name,
+            title: a.title,
+            description: a.description,
+            isGroup: a.isGroup,
+            isRunning: a.isRunning,
+            ...(a.isGroup ? { memberIds: this.db.getGroupMemberIds(a.id) } : {}),
+          })),
+        },
+      };
+    }
+
+    if (toolName === 'CreateAgent') {
+      const name = String(args.name ?? '').trim();
+      if (!name) return { output: { error: 'name is required' }, isError: true };
+      if (!this.hooks.createAgentFn) {
+        return { output: { error: 'Agent creation is not available on this host' }, isError: true };
+      }
+      const created = this.hooks.createAgentFn({
+        userId,
+        name: name.slice(0, 120),
+        ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
+        ...(typeof args.description === 'string' ? { description: args.description.trim() } : {}),
+        ...(typeof args.instructions === 'string' ? { instructions: args.instructions } : {}),
+        ...(typeof args.avatarShape === 'string' ? { avatarShape: args.avatarShape.trim() } : {}),
+        ...(typeof args.avatarColor === 'string' ? { avatarColor: args.avatarColor.trim() } : {}),
+        ...(typeof args.avatarStyle === 'string' ? { avatarStyle: args.avatarStyle.trim() } : {}),
+        ...(typeof args.kickstart === 'boolean' ? { kickstart: args.kickstart } : {}),
+      });
+      return {
+        output: {
+          ok: true,
+          id: String(created.agent.id ?? ''),
+          name: String(created.agent.name ?? name),
+          agent: created.agent,
+        },
+      };
+    }
+
+    if (toolName === 'UpdateAgent') {
+      const targetId = String(args.agentId ?? '').trim();
+      if (!targetId) return { output: { error: 'agentId is required' }, isError: true };
+      if (!this.hooks.updateAgentFn) {
+        return { output: { error: 'Agent updates are not available on this host' }, isError: true };
+      }
+      const res = this.hooks.updateAgentFn({
+        userId,
+        agentId: targetId,
+        ...(typeof args.name === 'string' ? { name: args.name.trim() } : {}),
+        ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
+        ...(typeof args.description === 'string' ? { description: args.description.trim() } : {}),
+        ...(typeof args.instructions === 'string' ? { instructions: args.instructions } : {}),
+        ...(typeof args.avatarShape === 'string' ? { avatarShape: args.avatarShape.trim() } : {}),
+        ...(typeof args.avatarColor === 'string' ? { avatarColor: args.avatarColor.trim() } : {}),
+        ...(typeof args.avatarStyle === 'string' ? { avatarStyle: args.avatarStyle.trim() } : {}),
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'DeleteAgent') {
+      const targetId = String(args.agentId ?? '').trim();
+      if (!targetId) return { output: { error: 'agentId is required' }, isError: true };
+      if (targetId === 'main') {
+        return { output: { error: 'Cannot delete the primary main bot' }, isError: true };
+      }
+      if (!this.hooks.deleteAgentFn) {
+        return { output: { error: 'Agent deletion is not available on this host' }, isError: true };
+      }
+      const res = this.hooks.deleteAgentFn({ userId, agentId: targetId });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'UpdateProfile') {
+      if (!this.hooks.updateAgentFn) {
+        return { output: { error: 'Profile updates are not available on this host' }, isError: true };
+      }
+      const res = this.hooks.updateAgentFn({
+        userId,
+        agentId,
+        ...(typeof args.name === 'string' ? { name: args.name.trim() } : {}),
+        ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
+        ...(typeof args.description === 'string' ? { description: args.description.trim() } : {}),
+        ...(typeof args.instructions === 'string' ? { instructions: args.instructions } : {}),
+        ...(typeof args.avatarShape === 'string' ? { avatarShape: args.avatarShape.trim() } : {}),
+        ...(typeof args.avatarColor === 'string' ? { avatarColor: args.avatarColor.trim() } : {}),
+        ...(typeof args.avatarStyle === 'string' ? { avatarStyle: args.avatarStyle.trim() } : {}),
+        ...(typeof args.notifyOnUpdatesEnabled === 'boolean'
+          ? { notifyOnUpdatesEnabled: args.notifyOnUpdatesEnabled }
+          : {}),
+        ...(typeof args.isHiddenFromSidebar === 'boolean'
+          ? { isHiddenFromSidebar: args.isHiddenFromSidebar }
+          : {}),
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'UpdateAvatar') {
+      const rawPath = String(args.path ?? '').trim();
+      if (!rawPath) return { output: { error: 'path is required' }, isError: true };
+      if (!this.hooks.updateAvatarFn) {
+        return { output: { error: 'Avatar updates are not available on this host' }, isError: true };
+      }
+      const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+      let bytes: Buffer | null = null;
+      const agentRoot = path.resolve(this.db.agentsDir, convId);
+      const resolvedLocal = path.resolve(rawPath);
+      if (
+        fs.existsSync(resolvedLocal) &&
+        resolvedLocal.startsWith((fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot) + path.sep)
+      ) {
+        bytes = fs.readFileSync(fs.realpathSync(resolvedLocal));
+      } else {
+        const client = await this.ensureBoxClient(convId, userId);
+        if (!client) {
+          return { output: { error: 'File not found in agent storage and box is unavailable' }, isError: true };
+        }
+        const chunk = await client.readFileChunk(rawPath, 0, MAX_AVATAR_BYTES + 1);
+        bytes = Buffer.from(chunk.data, 'base64');
+      }
+      if (!bytes || bytes.length === 0 || bytes.length > MAX_AVATAR_BYTES) {
+        return { output: { error: `Avatar image must be between 1 and ${MAX_AVATAR_BYTES} bytes` }, isError: true };
+      }
+      const isPng = bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      const isWebp =
+        bytes.length >= 12 &&
+        bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+      if (!isPng && !isJpeg && !isWebp) {
+        return { output: { error: 'Avatar file must be a valid PNG, JPEG, or WebP image' }, isError: true };
+      }
+      const mimeType = isPng ? 'image/png' : isJpeg ? 'image/jpeg' : 'image/webp';
+      const res = this.hooks.updateAvatarFn({ userId, agentId, imageBytes: bytes, mimeType });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'UpdateSkill') {
+      const skillId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : '';
+      const name = String(args.name ?? '').trim();
+      const description = typeof args.description === 'string' ? args.description.trim() : '';
+      const content = String(args.content ?? args.body ?? '');
+      if (!name) return { output: { error: 'name is required' }, isError: true };
+      const now = Date.now();
+      const existing = skillId
+        ? (this.db.db
+            .prepare('SELECT id, name, description, content FROM skills WHERE id = ? AND agent_id = ?')
+            .get(skillId, agentId) as { id: string; name: string; description: string; content: string } | undefined)
+        : undefined;
+      let savedId: string;
+      if (existing) {
+        savedId = existing.id;
+        this.db.db
+          .prepare('UPDATE skills SET name = ?, description = ?, content = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
+          .run(name, description || existing.description, content || existing.content, now, savedId, agentId);
+      } else {
+        savedId = skillId || `skill-${uuid().slice(0, 12)}`;
+        this.db.db
+          .prepare(
+            'INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)',
+          )
+          .run(savedId, agentId, name, description, content, userId, now, now);
+      }
+      const ownerId = this.db.getAgentRecord(agentId)?.ownerUserId ?? userId;
+      this.hooks.onSkillsChanged?.(agentId, ownerId);
+      return { output: { ok: true, updated: Boolean(existing), skill: { id: savedId, name, description } } };
+    }
+
+    if (toolName === 'DeleteSkill') {
+      const skillId = String(args.id ?? '').trim();
+      if (!skillId) return { output: { error: 'id is required' }, isError: true };
+      const info = this.db.db
+        .prepare('DELETE FROM skills WHERE id = ? AND agent_id = ?')
+        .run(skillId, agentId);
+      if (info.changes === 0) {
+        return { output: { error: `Skill not found on this bot: ${skillId}` }, isError: true };
+      }
+      const ownerId = this.db.getAgentRecord(agentId)?.ownerUserId ?? userId;
+      this.hooks.onSkillsChanged?.(agentId, ownerId);
+      return { output: { ok: true, deleted: true, id: skillId } };
+    }
+
+    if (toolName === 'CreateGroupChat') {
+      const name = String(args.name ?? '').trim();
+      const memberAgentIds = Array.isArray(args.memberAgentIds)
+        ? [...new Set(args.memberAgentIds.map((m) => String(m ?? '').trim()).filter(Boolean))]
+        : [];
+      if (!name) return { output: { error: 'name is required' }, isError: true };
+      if (memberAgentIds.length === 0 || memberAgentIds.length > 6) {
+        return { output: { error: 'memberAgentIds must contain 1 to 6 bot IDs' }, isError: true };
+      }
+      if (!this.hooks.createGroupFn) {
+        return { output: { error: 'Group creation is not available on this host' }, isError: true };
+      }
+      const res = this.hooks.createGroupFn({
+        userId,
+        name: name.slice(0, 120),
+        ...(typeof args.description === 'string' ? { description: args.description.trim() } : {}),
+        memberAgentIds,
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'ListGroupBots') {
+      const userRole = this.db.getUserById(userId)?.role ?? 'member';
+      const groups = this.db.listAgentRecordsForUser(userId, userRole).filter((a) => a.isGroup);
+      return {
+        output: {
+          groups: groups.map((g) => {
+            const memberIds = this.db.getGroupMemberIds(g.id);
+            const members = memberIds.map((id) => ({
+              id,
+              name: this.db.getAgentRecord(id)?.name ?? id,
+            }));
+            return { id: g.id, name: g.name, description: g.description, memberIds, members };
+          }),
+        },
+      };
+    }
+
+    if (toolName === 'ReadGroupChat') {
+      const groupId = String(args.groupId ?? '').trim();
+      if (!groupId) return { output: { error: 'groupId is required' }, isError: true };
+      const userRole = this.db.getUserById(userId)?.role ?? 'member';
+      const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+      if (!groupRec || !groupRec.isGroup) {
+        return { output: { error: `Group not found or inaccessible: ${groupId}` }, isError: true };
+      }
+      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(args.limit))) : 20;
+      const tail = this.db.getTranscriptTail(groupId, undefined, limit * 3).entries;
+      const messages = tail
+        .filter((e) => e.kind === 'message' || e.kind === 'send-message')
+        .slice(-limit)
+        .map((e) => {
+          const rec = e as {
+            id?: string;
+            role?: string;
+            content?: string;
+            author?: { id?: string; name?: string };
+            message?: { content?: string; text?: string };
+            timestampMs?: number;
+          };
+          const content =
+            e.kind === 'message'
+              ? String(rec.content ?? '')
+              : String(rec.message?.content ?? rec.message?.text ?? '');
+          const sender =
+            rec.author?.name ??
+            (e.kind === 'message' && rec.role === 'user' ? 'User' : groupRec.name);
+          return { id: rec.id, sender, content: content.slice(0, 2000), timestampMs: rec.timestampMs ?? 0 };
+        });
+      return { output: { groupId, name: groupRec.name, messages } };
+    }
+
+    if (toolName === 'PostToGroupChat') {
+      const groupId = String(args.groupId ?? '').trim();
+      const message = String(args.message ?? '').trim();
+      if (!groupId || !message) {
+        return { output: { error: 'groupId and message are required' }, isError: true };
+      }
+      if (!this.hooks.postToGroupFn) {
+        return { output: { error: 'Posting to group chats is not available on this host' }, isError: true };
+      }
+      const res = this.hooks.postToGroupFn({
+        fromAgentId: agentId,
+        userId,
+        groupId,
+        message,
+        triggerReplies: args.triggerReplies === true,
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'ManageGroupMembers') {
+      const groupId = String(args.groupId ?? '').trim();
+      const action = String(args.action ?? '').trim() as 'add' | 'remove' | 'set';
+      const memberAgentIds = Array.isArray(args.memberAgentIds)
+        ? [...new Set(args.memberAgentIds.map((m) => String(m ?? '').trim()).filter(Boolean))]
+        : [];
+      if (!groupId || !['add', 'remove', 'set'].includes(action)) {
+        return { output: { error: 'groupId and valid action (add|remove|set) are required' }, isError: true };
+      }
+      if (!this.hooks.manageGroupMembersFn) {
+        return { output: { error: 'Group management is not available on this host' }, isError: true };
+      }
+      const res = this.hooks.manageGroupMembersFn({ userId, groupId, action, memberAgentIds });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'ListNotes') {
+      const docs = this.db.listLibraryDocs(convId);
+      return {
+        output: {
+          notes: docs.map((d) => ({
+            id: d.id,
+            title: d.title,
+            format: d.format,
+            updatedAtMs: d.updatedAtMs,
+            preview: d.content.slice(0, 200),
+          })),
+        },
+      };
+    }
+
+    if (toolName === 'ReadNote') {
+      const docId = typeof args.docId === 'string' && args.docId.trim() ? args.docId.trim() : '';
+      const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : '';
+      const docs = this.db.listLibraryDocs(convId);
+      const found = docId
+        ? docs.find((d) => d.id === docId)
+        : title
+          ? docs.find((d) => d.title.toLowerCase() === title.toLowerCase())
+          : undefined;
+      if (!found) return { output: { error: 'note not found' }, isError: true };
+      return { output: { ok: true, note: found } };
+    }
+
+    if (toolName === 'WriteNote') {
+      const title = String(args.title ?? 'Note').trim() || 'Note';
+      const content = String(args.content ?? '');
+      const docId = typeof args.docId === 'string' && args.docId.trim() ? args.docId.trim() : undefined;
+      const format = typeof args.format === 'string' ? args.format : 'markdown';
+      const existing = docId ? this.db.getLibraryDoc(docId) : null;
+      const saved =
+        existing && existing.agentId === convId
+          ? this.db.updateLibraryDoc(existing.id, { title, content, format })!
+          : this.db.createLibraryDoc({ agentId: convId, userId, title, content, format });
+      return { output: { ok: true, note: saved } };
+    }
+
+    if (toolName === 'SearchNotes') {
+      const query = String(args.query ?? '').trim().toLowerCase();
+      if (!query) return { output: { matches: [] } };
+      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(args.limit))) : 15;
+      const matches = this.db
+        .listLibraryDocs(convId)
+        .filter((d) => d.title.toLowerCase().includes(query) || d.content.toLowerCase().includes(query))
+        .slice(0, limit)
+        .map((d) => {
+          const idx = d.content.toLowerCase().indexOf(query);
+          const snippet =
+            idx >= 0 ? d.content.slice(Math.max(0, idx - 60), idx + query.length + 140) : d.content.slice(0, 200);
+          return { id: d.id, title: d.title, format: d.format, snippet, updatedAtMs: d.updatedAtMs };
+        });
+      return { output: { query, matches } };
+    }
+
+    if (toolName === 'DeleteNote') {
+      const docId = String(args.docId ?? '').trim();
+      if (!docId) return { output: { error: 'docId is required' }, isError: true };
+      const existing = this.db.getLibraryDoc(docId);
+      if (!existing || existing.agentId !== convId) {
+        return { output: { error: 'note not found' }, isError: true };
+      }
+      const deleted = this.db.deleteLibraryDoc(docId);
+      return { output: { ok: deleted, deleted, id: docId } };
+    }
+
+    if (toolName === 'DeleteRoutine') {
+      const id = String(args.id ?? '').trim();
+      if (!id) return { output: { error: 'id is required' }, isError: true };
+      if (!this.hooks.scheduler) {
+        return { output: { error: 'Scheduler not configured' }, isError: true };
+      }
+      const deleted = this.hooks.scheduler.deleteAutomation(convId, id);
+      return { output: { ok: deleted, deleted, id }, isError: !deleted };
+    }
+
+    if (toolName === 'SetRoutineEnabled') {
+      const id = String(args.id ?? '').trim();
+      if (!id) return { output: { error: 'id is required' }, isError: true };
+      if (!this.hooks.scheduler) {
+        return { output: { error: 'Scheduler not configured' }, isError: true };
+      }
+      const updated = this.hooks.scheduler.updateAutomation(convId, id, { enabled: Boolean(args.enabled) });
+      return { output: { ok: true, routine: updated } };
+    }
+
+    if (toolName === 'InspectRoutineSchedule') {
+      const targetId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : '';
+      const list = this.hooks.scheduler
+        ? this.hooks.scheduler.listForAgent(convId)
+        : (this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(convId) as Array<Record<string, unknown>>);
+      const filtered = targetId
+        ? list.filter((r) => String((r as { id?: unknown }).id ?? '') === targetId)
+        : list;
+      return {
+        output: {
+          routines: filtered.map((r) => {
+            const rec = r as Record<string, unknown>;
+            const nextRunAtMs =
+              typeof rec.nextRunAtMs === 'number'
+                ? rec.nextRunAtMs
+                : typeof rec.next_run_at_ms === 'number'
+                  ? rec.next_run_at_ms
+                  : null;
+            return {
+              id: rec.id,
+              name: rec.name,
+              enabled: Boolean(rec.enabled),
+              triggerType: rec.triggerType ?? rec.trigger_type,
+              cron: rec.cron,
+              nextRunAtMs,
+              nextRunIso: nextRunAtMs ? new Date(nextRunAtMs).toISOString() : null,
+              lastRunAtMs: rec.lastRunAtMs ?? rec.last_run_at_ms ?? null,
+              lastStatus: rec.lastStatus ?? rec.last_status ?? null,
+            };
+          }),
+        },
+      };
+    }
+
+    if (toolName === 'HostSystemInfo') {
+      const settings = this.db.getHostSettings(userId);
+      const resolvedBox = this.boxManager.resolveBoxForAgent(convId, userId);
+      return {
+        output: {
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.version,
+          hostname: os.hostname(),
+          uptimeSec: Math.floor(process.uptime()),
+          boxMode: resolvedBox.mode,
+          timezone: settings.userTimeZone || 'Asia/Shanghai',
+          activeModel: this.hooks.getModelSummaryLabel?.(agentId) ?? 'default',
+        },
+      };
+    }
+
     if (toolName === 'ListRoutines' || toolName === 'list_routines') {
       if (this.hooks.scheduler) {
         return { output: { routines: this.hooks.scheduler.listForAgent(convId) } };
@@ -1761,6 +2599,26 @@ export class ToolRunner {
         },
         imageAttachment: att,
       };
+    }
+
+    if (toolName === 'GenerateVideo') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      const generated = await generateMediaVideo(this.db.dataDir, {
+        prompt,
+        duration: typeof args.duration === 'number' && args.duration > 0 ? Math.round(args.duration) : undefined,
+        resolution: typeof args.resolution === 'string' && args.resolution.trim() ? args.resolution.trim() : undefined,
+        aspectRatio: typeof args.aspectRatio === 'string' && args.aspectRatio.trim() ? args.aspectRatio.trim() : undefined,
+        generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
+        fetchImpl: this.hooks.fetchImpl,
+      });
+      if (!generated) {
+        return {
+          output: { error: 'No video generation model is configured in Voice & Media.' },
+          isError: true,
+        };
+      }
+      return { output: generated };
     }
 
     if (toolName === 'SendToUser') {
@@ -2584,6 +3442,9 @@ export class ToolRunner {
     if (
       toolName === 'box_read_file' ||
       toolName === 'box_write_file' ||
+      toolName === 'box_edit_file' ||
+      toolName === 'box_glob' ||
+      toolName === 'box_grep' ||
       toolName === 'box_list_files' ||
       toolName === 'box_mkdir' ||
       toolName === 'box_screenshot' ||
@@ -2636,6 +3497,99 @@ export class ToolRunner {
             final: true,
           });
           return { output: res };
+        }
+
+        if (toolName === 'box_edit_file') {
+          const filePath = String(args.path ?? '').trim();
+          const oldString = String(args.oldString ?? '');
+          const newString = String(args.newString ?? '');
+          const replaceAll = args.replaceAll === true;
+          if (!filePath || !oldString) {
+            return { output: { error: 'path and non-empty oldString are required' }, isError: true };
+          }
+          const readRes = await client.readFileChunk(filePath, 0, 4 * 1024 * 1024);
+          const original = Buffer.from(readRes.data, 'base64').toString('utf8');
+          const occurrences = original.split(oldString).length - 1;
+          if (occurrences === 0) {
+            return { output: { error: `oldString not found in ${filePath}` }, isError: true };
+          }
+          if (!replaceAll && occurrences > 1) {
+            return {
+              output: { error: `oldString matched ${occurrences} times in ${filePath}; provide more context or set replaceAll=true` },
+              isError: true,
+            };
+          }
+          const updated = replaceAll
+            ? original.split(oldString).join(newString)
+            : original.replace(oldString, () => newString);
+          await client.writeFileChunk({
+            path: filePath,
+            offset: 0,
+            data: Buffer.from(updated, 'utf8').toString('base64'),
+            truncate: true,
+            mkdirs: false,
+            final: true,
+          });
+          return {
+            output: {
+              ok: true,
+              path: filePath,
+              replacements: replaceAll ? occurrences : 1,
+            },
+          };
+        }
+
+        if (toolName === 'box_glob') {
+          const pattern = String(args.pattern ?? '').trim();
+          const basePath = String(args.path ?? '/workspace').trim() || '/workspace';
+          const maxResults =
+            typeof args.maxResults === 'number' ? Math.max(1, Math.min(500, Math.floor(args.maxResults))) : 100;
+          if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
+          const py =
+            'import sys, pathlib, json; r = pathlib.Path(sys.argv[1]); pat = sys.argv[2]; lim = int(sys.argv[3]); ' +
+            'print(json.dumps(sorted(str(p) for p in r.glob(pat))[:lim]))';
+          const res = await client.exec({
+            cmd: ['python3', '-c', py, basePath, pattern, String(maxResults)],
+            timeoutMs: 15_000,
+          });
+          if (res.exitCode !== 0) {
+            return { output: { error: res.stderr || res.stdout || 'box_glob failed' }, isError: true };
+          }
+          let matches: string[] = [];
+          try {
+            matches = JSON.parse(res.stdout.trim()) as string[];
+          } catch {
+            matches = res.stdout.split('\n').filter(Boolean).slice(0, maxResults);
+          }
+          return { output: { ok: true, path: basePath, pattern, matches, truncated: matches.length >= maxResults } };
+        }
+
+        if (toolName === 'box_grep') {
+          const pattern = String(args.pattern ?? '');
+          const searchPath = String(args.path ?? '/workspace').trim() || '/workspace';
+          const glob = typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : '';
+          const caseInsensitive = args.caseInsensitive === true;
+          const maxResults =
+            typeof args.maxResults === 'number' ? Math.max(1, Math.min(300, Math.floor(args.maxResults))) : 100;
+          if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
+          const cmd = ['grep', '-rnE'];
+          if (caseInsensitive) cmd.push('-i');
+          if (glob) cmd.push(`--include=${glob}`);
+          cmd.push('--', pattern, searchPath);
+          const res = await client.exec({ cmd, timeoutMs: 15_000 });
+          if (res.exitCode !== 0 && res.exitCode !== 1) {
+            return { output: { error: res.stderr || res.stdout || 'box_grep failed' }, isError: true };
+          }
+          const lines = res.stdout ? res.stdout.split('\n').filter(Boolean) : [];
+          return {
+            output: {
+              ok: true,
+              pattern,
+              path: searchPath,
+              matches: lines.slice(0, maxResults),
+              truncated: lines.length > maxResults,
+            },
+          };
         }
 
         if (toolName === 'box_list_files') {

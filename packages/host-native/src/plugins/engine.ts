@@ -643,16 +643,28 @@ export class PluginEngine {
       'chat.banner': [],
       'chat.header.actions': [],
       'chat.composer.actions': [],
+      'chat.message.actions': [],
       'botDetail.sections': [],
       'settings.panel': [],
       'message.card': [],
+      'workspace.workbench': [],
+      'computer.node.card': [],
     };
+    const workbenchTabs: PluginRuntimePayload['workbenchTabs'] = [];
     const slashCommands: PluginRuntimePayload['slashCommands'] = [];
     const tools: PluginRuntimePayload['tools'] = [];
 
     for (const plugin of enabledPlugins) {
       if (plugin.manifest?.ui?.themeTokens) {
         Object.assign(themeTokens, plugin.manifest.ui.themeTokens);
+      }
+
+      for (const tab of plugin.manifest?.ui?.workbenchTabs ?? []) {
+        workbenchTabs.push({
+          ...tab,
+          pluginId: plugin.id,
+          pluginName: plugin.nameI18n,
+        });
       }
 
       const hydratedSlots = this.hydrateSlotDefs(plugin, agentId);
@@ -687,10 +699,13 @@ export class PluginEngine {
       }
     }
 
+    workbenchTabs.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+
     return {
       ok: true,
       themeTokens,
       slots,
+      workbenchTabs,
       slashCommands,
       tools,
       plugins: enabledPlugins,
@@ -798,6 +813,49 @@ export class PluginEngine {
       return {
         output: res,
         isError: !res.ok,
+      };
+    }
+
+    if (toolName === 'plugin_agy_remote_list_machines') {
+      const health = await fetchAgyHealth(match.plugin.config, this.agyRuntime, _userId);
+      return {
+        output: { ok: health.online, machines: health.machines ?? [] },
+      };
+    }
+
+    if (toolName === 'plugin_agy_remote_list_ports') {
+      const machineId = typeof args.machineId === 'string' && args.machineId.trim() ? args.machineId.trim() : null;
+      const portsRes = await discoverAgyLanPorts(match.plugin.config, this.agyRuntime, _userId, machineId);
+      return {
+        output: {
+          ok: portsRes.ok,
+          ports: portsRes.ports.map((p) => ({
+            ...p,
+            proxiedUrl: `${AGY_REMOTE_MOUNT_PREFIX}${p.url}`,
+          })),
+        },
+        isError: !portsRes.ok,
+      };
+    }
+
+    if (toolName === 'plugin_agy_remote_handoff') {
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+      const machineId = typeof args.machineId === 'string' && args.machineId.trim() ? args.machineId.trim() : undefined;
+      const conversationId = typeof args.conversationId === 'string' && args.conversationId.trim() ? args.conversationId.trim() : undefined;
+      const qs = new URLSearchParams();
+      if (conversationId) qs.set('c', conversationId);
+      if (machineId) qs.set('machine', machineId);
+      const deepLink = `rokbot://plugins/agy-remote${qs.toString() ? `?${qs.toString()}` : ''}`;
+      const health = await fetchAgyHealth(match.plugin.config, this.agyRuntime, _userId);
+      return {
+        output: {
+          ok: true,
+          deepLink,
+          prompt,
+          machineId,
+          conversationId,
+          machines: health.machines ?? [],
+        },
       };
     }
 
@@ -953,9 +1011,29 @@ export class PluginEngine {
     const machineId = typeof payload.machineId === 'string' && payload.machineId.trim() ? payload.machineId.trim() : null;
     const actionId = input.actionId?.trim() || '';
 
+    if (pluginId === 'coding-workbench') {
+      const prompt = typeof payload.text === 'string' ? payload.text : typeof payload.prompt === 'string' ? payload.prompt : undefined;
+      return {
+        ok: true,
+        toast: {
+          zh: '已在工作区打开编码工作台',
+          en: 'Opened Coding Workbench in workspace',
+        },
+        openWorkbenchTab: {
+          tabId: 'coding-workbench',
+          pluginId: 'coding-workbench',
+          ...(prompt ? { prompt } : {}),
+        },
+      };
+    }
+
     if (pluginId === AGY_REMOTE_PLUGIN_ID) {
       if (actionId === 'open-remote' || !actionId) {
         const ticketRes = this.issueUiTicket(pluginId, userId ?? 'action');
+        const conversationId =
+          typeof payload.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : undefined;
         const url = machineId ? `${ticketRes.url}&machine=${encodeURIComponent(machineId)}` : ticketRes.url;
         return {
           ok: true,
@@ -964,7 +1042,29 @@ export class PluginEngine {
             en: 'Opening Antigravity Remote via RokBot tunnel…',
           },
           openPanelUrl: url,
+          openWorkbenchTab: {
+            tabId: AGY_REMOTE_PLUGIN_ID,
+            pluginId: AGY_REMOTE_PLUGIN_ID,
+            ...(machineId ? { machineId } : {}),
+            ...(conversationId ? { conversationId } : {}),
+          },
           data: { url, ticket: ticketRes.ticket },
+        };
+      }
+      if (actionId === 'handoff-message') {
+        const prompt = typeof payload.text === 'string' ? payload.text : typeof payload.prompt === 'string' ? payload.prompt : undefined;
+        return {
+          ok: true,
+          toast: {
+            zh: '已切换到 Antigravity 远程',
+            en: 'Switched to Antigravity Remote',
+          },
+          openWorkbenchTab: {
+            tabId: AGY_REMOTE_PLUGIN_ID,
+            pluginId: AGY_REMOTE_PLUGIN_ID,
+            ...(machineId ? { machineId } : {}),
+            ...(prompt ? { prompt } : {}),
+          },
         };
       }
       if (actionId === 'toggle-caffeinate') {

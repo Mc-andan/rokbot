@@ -2,6 +2,7 @@ import type {
   EffortLevel,
   ModelCatalogSyncResult,
   ModelModality,
+  ModelPricingPerMillion,
   ModelProfile,
   ModelProvider,
   ModelRoutingConfig,
@@ -11,6 +12,14 @@ import type {
   ScenarioRoute,
   SyncedModelEntry,
 } from '@rokbot/protocol';
+import {
+  exportUsagePricesFile,
+  getModelsDevCatalogMeta,
+  resolveModelPricing,
+  resolveModelReference,
+  setModelsDevCacheDir,
+  syncModelsDevCatalog,
+} from './model-pricing.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import {
@@ -21,8 +30,10 @@ import {
   extractModelFamily,
   inferModelContextWindow,
   inferModelDisplayName,
+  isOpenRouterBaseUrl,
   mergeBuiltinMediaModels,
   parseCodexModelsPayload,
+  parseOpenRouterModelsPayload,
 } from './model-catalog.js';
 import type { MagpiePluginHost } from './magpie-plugin-host.js';
 import type { ModelOAuthManager } from './oauth-providers.js';
@@ -57,6 +68,57 @@ export const MAX_OBSERVED_CEILINGS = 256;
 export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_ADAPTATIONS = 256;
 const OBSERVED_CEILINGS_SCOPE = 'model_observed_ceilings';
+
+export function maskApiKeyPreview(key?: string): string | undefined {
+  if (!key || typeof key !== 'string') return undefined;
+  const trimmed = key.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 8) return '****';
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+export function resolveActiveProviderCredentials(provCfg: ModelProvider): {
+  apiKey?: string;
+  apiFormat: 'openai' | 'openai-responses' | 'anthropic';
+  baseUrl: string;
+  headers?: Record<string, string>;
+  activeKeyId?: string;
+} {
+  const keys = Array.isArray(provCfg.apiKeys) ? provCfg.apiKeys : [];
+  const activeEntry =
+    keys.find((k) => k && k.active !== false && typeof k.apiKey === 'string' && k.apiKey.trim().length > 0) ??
+    keys.find((k) => k && typeof k.apiKey === 'string' && k.apiKey.trim().length > 0);
+  const apiKey = (activeEntry?.apiKey?.trim() || provCfg.apiKey?.trim() || undefined);
+  const isOR = isOpenRouterBaseUrl(provCfg.baseUrl) || isOpenRouterBaseUrl(provCfg.extraEndpoints?.openai);
+  const proto = activeEntry?.protocol && activeEntry.protocol !== 'any' ? activeEntry.protocol : undefined;
+  let apiFormat: 'openai' | 'openai-responses' | 'anthropic' = provCfg.apiFormat;
+  let baseUrl = provCfg.baseUrl;
+  if (proto === 'anthropic') {
+    apiFormat = 'anthropic';
+    baseUrl = provCfg.extraEndpoints?.anthropic || (isOR ? 'https://openrouter.ai/api' : provCfg.baseUrl);
+  } else if (proto === 'openai-responses') {
+    apiFormat = 'openai-responses';
+    baseUrl = provCfg.extraEndpoints?.['openai-responses'] || provCfg.baseUrl;
+  } else if (proto === 'openai') {
+    apiFormat = 'openai';
+    baseUrl = provCfg.extraEndpoints?.openai || provCfg.baseUrl;
+  }
+  const mergedHeaders: Record<string, string> = {};
+  if (isOR || isOpenRouterBaseUrl(baseUrl)) {
+    mergedHeaders['HTTP-Referer'] = 'https://rokbot.dev';
+    mergedHeaders['X-Title'] = 'RokBot';
+  }
+  if (provCfg.headers) {
+    Object.assign(mergedHeaders, provCfg.headers);
+  }
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    apiFormat,
+    baseUrl,
+    ...(Object.keys(mergedHeaders).length > 0 ? { headers: mergedHeaders } : {}),
+    ...(activeEntry?.id ? { activeKeyId: activeEntry.id } : {}),
+  };
+}
 
 interface ObservedCeilingEntry {
   contextWindowTokens: number;
@@ -123,6 +185,52 @@ export class ModelRouter {
   ) {
     this.oauthManager = opts.oauthManager;
     this.magpiePlugins = opts.magpiePlugins;
+    if (this.db.dataDir) {
+      setModelsDevCacheDir(this.db.dataDir);
+      if (process.env.ROKBOT_DISABLE_MODELS_DEV_SYNC !== '1' && process.env.NODE_ENV !== 'test') {
+        void syncModelsDevCatalog(this.db.dataDir, { fetchImpl: opts.fetchImpl as typeof fetch | undefined })
+          .then((res) => {
+            if (res.ok) {
+              this.refreshExportedUsagePrices();
+            }
+          })
+          .catch(() => {});
+      }
+      this.refreshExportedUsagePrices();
+    }
+  }
+
+  refreshExportedUsagePrices(): void {
+    try {
+      const { config } = this.db.getModelConfigRow();
+      const rawSynced = this.db.getJsonScope<Record<string, { models?: SyncedModelEntry[] }>>('model_catalog_synced_v2', {});
+      exportUsagePricesFile(this.db.dataDir, config, rawSynced);
+    } catch {
+      // ignore if DB not yet initialized or closed
+    }
+  }
+
+  getPricingForModel(
+    modelId: string,
+    opts: { providerId?: string; profileId?: string } = {},
+  ): ModelPricingPerMillion | undefined {
+    const { config } = this.db.getModelConfigRow();
+    const profile = opts.profileId
+      ? config.profiles.find((p) => p.id === opts.profileId)
+      : config.profiles.find((p) => p.model === modelId && (!opts.providerId || p.providerId === opts.providerId));
+    const provider = config.providers.find((p) => p.id === (opts.providerId ?? profile?.providerId));
+    const rawSynced = this.db.getJsonScope<Record<string, { models?: SyncedModelEntry[] }>>('model_catalog_synced_v2', {});
+    return resolveModelPricing(modelId, {
+      profilePricing: profile?.pricing,
+      dataDir: this.db.dataDir,
+      providerId: provider?.id,
+      provider,
+      syncedCatalogs: rawSynced,
+    });
+  }
+
+  getPricingCatalogMeta() {
+    return getModelsDevCatalogMeta(this.db.dataDir);
   }
 
   setOAuthManager(oauthManager: ModelOAuthManager): void {
@@ -177,6 +285,8 @@ export class ModelRouter {
 
   getPublicResponse(canConfigureModel: boolean) {
     const row = this.db.getModelConfigRow();
+    const rawSynced = this.db.getJsonScope<Record<string, { models?: SyncedModelEntry[] }>>('model_catalog_synced_v2', {});
+    const provById = new Map(row.config.providers.map((p) => [p.id, p]));
     const publicConfig = {
       version: 1 as const,
       providers: row.config.providers.map((p) => {
@@ -187,18 +297,58 @@ export class ModelRouter {
             : acct.status
           : p.oauthStatus;
         const oauthExpiresAtMs = acct?.expiresAtMs ?? p.oauthExpiresAtMs;
+        const activeCred = resolveActiveProviderCredentials(p);
         const hasKey =
           p.baseUrl === 'demo://local'
             ? true
             : p.authType === 'oauth'
               ? this.isOAuthProviderConnected(p)
-              : Boolean(p.apiKey && p.apiKey.length > 0);
+              : Boolean(activeCred.apiKey && activeCred.apiKey.length > 0);
+        const redactedApiKeys = Array.isArray(p.apiKeys)
+          ? p.apiKeys.map((k) => ({
+              id: k.id,
+              ...(k.label ? { label: k.label } : {}),
+              hasApiKey: Boolean(k.apiKey && k.apiKey.trim().length > 0),
+              ...(maskApiKeyPreview(k.apiKey) ? { keyPreview: maskApiKeyPreview(k.apiKey) } : {}),
+              protocol: k.protocol ?? 'any',
+              ...(k.concurrencyLimit !== undefined ? { concurrencyLimit: k.concurrencyLimit } : {}),
+              ...(k.spendLimitUsd !== undefined ? { spendLimitUsd: k.spendLimitUsd } : {}),
+              active: k.active !== false,
+            }))
+          : undefined;
+        const keyPreview = p.authType === 'oauth' || p.baseUrl === 'demo://local' ? undefined : maskApiKeyPreview(activeCred.apiKey);
         return {
           id: p.id,
           name: p.name,
           apiFormat: p.apiFormat,
           baseUrl: p.baseUrl,
           hasApiKey: hasKey,
+          ...(keyPreview ? { keyPreview } : {}),
+          ...(redactedApiKeys && redactedApiKeys.length > 0 ? { apiKeys: redactedApiKeys } : {}),
+          ...(p.enabled !== undefined ? { enabled: p.enabled } : {}),
+          ...(p.planType !== undefined ? { planType: p.planType } : {}),
+          ...(p.websiteUrl !== undefined ? { websiteUrl: p.websiteUrl } : {}),
+          ...(p.defaultContextWindowTokens !== undefined ? { defaultContextWindowTokens: p.defaultContextWindowTokens } : {}),
+          ...(p.defaultMaxOutputTokens !== undefined ? { defaultMaxOutputTokens: p.defaultMaxOutputTokens } : {}),
+          ...(p.modelContextWindows !== undefined ? { modelContextWindows: p.modelContextWindows } : {}),
+          ...(p.defaultSummaryThresholdTokens !== undefined ? { defaultSummaryThresholdTokens: p.defaultSummaryThresholdTokens } : {}),
+          ...(p.modelSummaryThresholds !== undefined ? { modelSummaryThresholds: p.modelSummaryThresholds } : {}),
+          ...(p.defaultMaxImagesPerRequest !== undefined ? { defaultMaxImagesPerRequest: p.defaultMaxImagesPerRequest } : {}),
+          ...(p.modelMaxImagesPerRequest !== undefined ? { modelMaxImagesPerRequest: p.modelMaxImagesPerRequest } : {}),
+          ...(p.enabledMediaModels !== undefined ? { enabledMediaModels: p.enabledMediaModels } : {}),
+          ...(p.fetchModelsList !== undefined ? { fetchModelsList: p.fetchModelsList } : {}),
+          ...(p.streamEnabled !== undefined ? { streamEnabled: p.streamEnabled } : {}),
+          ...(p.errorHandling !== undefined ? { errorHandling: p.errorHandling } : {}),
+          ...(p.iconKey !== undefined ? { iconKey: p.iconKey } : {}),
+          ...(p.iconDataUrl !== undefined ? { iconDataUrl: p.iconDataUrl } : {}),
+          ...(p.headers !== undefined ? { headers: p.headers } : {}),
+          ...(p.extraEndpoints !== undefined ? { extraEndpoints: p.extraEndpoints } : {}),
+          ...(p.modelMaxOutputTokens !== undefined ? { modelMaxOutputTokens: p.modelMaxOutputTokens } : {}),
+          ...(p.fallbackProfileId !== undefined ? { fallbackProfileId: p.fallbackProfileId } : {}),
+          ...(p.onlyViaRouting !== undefined ? { onlyViaRouting: p.onlyViaRouting } : {}),
+          ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
+          ...(p.modelPricing !== undefined ? { modelPricing: p.modelPricing } : {}),
+          ...(p.billingCurrency !== undefined ? { billingCurrency: p.billingCurrency } : {}),
           ...(p.authType !== undefined ? { authType: p.authType } : {}),
           ...(p.oauthProviderId !== undefined ? { oauthProviderId: p.oauthProviderId } : {}),
           ...(p.oauthAccountId !== undefined ? { oauthAccountId: p.oauthAccountId } : {}),
@@ -211,7 +361,20 @@ export class ModelRouter {
           ...(oauthExpiresAtMs !== undefined ? { oauthExpiresAtMs } : {}),
         };
       }),
-      profiles: row.config.profiles,
+      profiles: row.config.profiles.map((pr) => {
+        const prov = provById.get(pr.providerId);
+        const resolvedPricing = resolveModelPricing(pr.model, {
+          profilePricing: pr.pricing,
+          dataDir: this.db.dataDir,
+          providerId: pr.providerId,
+          provider: prov,
+          syncedCatalogs: rawSynced,
+        });
+        return {
+          ...pr,
+          ...(resolvedPricing ? { pricing: resolvedPricing } : {}),
+        };
+      }),
       defaultRoute: row.config.defaultRoute,
       botRoutes: row.config.botRoutes,
       scenarioRoutes: row.config.scenarioRoutes,
@@ -222,6 +385,7 @@ export class ModelRouter {
       configured: Boolean(row.config.defaultRoute),
       needsModel: this.needsModel(),
       routingMigrated: true,
+      pricingCatalogMeta: getModelsDevCatalogMeta(this.db.dataDir),
       reload: {
         revision: String(row.revision),
         status: row.status === 'ok' ? 'applied' : row.status,
@@ -298,13 +462,245 @@ export class ModelRouter {
       const websiteUrl =
         typeof p.websiteUrl === 'string' && p.websiteUrl.trim() ? p.websiteUrl.trim() : prev?.websiteUrl;
       const defaultContextWindowTokens =
-        typeof p.defaultContextWindowTokens === 'number' && p.defaultContextWindowTokens > 0
-          ? Math.round(p.defaultContextWindowTokens)
-          : prev?.defaultContextWindowTokens;
+        p.defaultContextWindowTokens === null || p.defaultContextWindowTokens === 0
+          ? undefined
+          : typeof p.defaultContextWindowTokens === 'number' && p.defaultContextWindowTokens > 0
+            ? Math.round(p.defaultContextWindowTokens)
+            : prev?.defaultContextWindowTokens;
       const defaultMaxOutputTokens =
-        typeof p.defaultMaxOutputTokens === 'number' && p.defaultMaxOutputTokens > 0
-          ? Math.round(p.defaultMaxOutputTokens)
-          : prev?.defaultMaxOutputTokens;
+        p.defaultMaxOutputTokens === null || p.defaultMaxOutputTokens === 0
+          ? undefined
+          : typeof p.defaultMaxOutputTokens === 'number' && p.defaultMaxOutputTokens > 0
+            ? Math.round(p.defaultMaxOutputTokens)
+            : prev?.defaultMaxOutputTokens;
+      const iconKey =
+        p.iconKey === null || p.iconKey === ''
+          ? undefined
+          : typeof p.iconKey === 'string' && p.iconKey.trim()
+            ? p.iconKey.trim().slice(0, 64)
+            : prev?.iconKey;
+      const iconDataUrl =
+        p.iconDataUrl === null || p.iconDataUrl === ''
+          ? undefined
+          : typeof p.iconDataUrl === 'string' && p.iconDataUrl.startsWith('data:image/') && p.iconDataUrl.length <= 65536
+            ? p.iconDataUrl
+            : prev?.iconDataUrl;
+      let headers: Record<string, string> | undefined = prev?.headers;
+      if (p.headers === null) {
+        headers = undefined;
+      } else if (p.headers && typeof p.headers === 'object' && !Array.isArray(p.headers)) {
+        const cleaned: Record<string, string> = {};
+        let count = 0;
+        for (const [hk, hv] of Object.entries(p.headers as Record<string, unknown>)) {
+          if (count >= 24) break;
+          const k = hk.trim();
+          const v = String(hv ?? '').trim();
+          if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) {
+            cleaned[k] = v;
+            count++;
+          }
+        }
+        headers = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+      let extraEndpoints: Record<string, string> | undefined = prev?.extraEndpoints;
+      if (p.extraEndpoints === null) {
+        extraEndpoints = undefined;
+      } else if (p.extraEndpoints && typeof p.extraEndpoints === 'object' && !Array.isArray(p.extraEndpoints)) {
+        const cleaned: Record<string, string> = {};
+        for (const [ek, ev] of Object.entries(p.extraEndpoints as Record<string, unknown>)) {
+          const k = ek.trim();
+          const v = String(ev ?? '').trim();
+          if (k && /^https?:\/\//i.test(v)) {
+            cleaned[k] = v;
+          }
+        }
+        extraEndpoints = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+      let modelMaxOutputTokens: Record<string, number> | undefined = prev?.modelMaxOutputTokens;
+      if (p.modelMaxOutputTokens === null) {
+        modelMaxOutputTokens = undefined;
+      } else if (p.modelMaxOutputTokens && typeof p.modelMaxOutputTokens === 'object' && !Array.isArray(p.modelMaxOutputTokens)) {
+        const cleaned: Record<string, number> = {};
+        for (const [mk, mv] of Object.entries(p.modelMaxOutputTokens as Record<string, unknown>)) {
+          const k = mk.trim();
+          const n = Number(mv);
+          if (k && Number.isFinite(n) && n > 0) cleaned[k] = Math.round(n);
+        }
+        modelMaxOutputTokens = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+      const fallbackProfileId =
+        p.fallbackProfileId === null || p.fallbackProfileId === ''
+          ? undefined
+          : typeof p.fallbackProfileId === 'string' && p.fallbackProfileId.trim()
+            ? p.fallbackProfileId.trim()
+            : prev?.fallbackProfileId;
+      const onlyViaRouting =
+        typeof p.onlyViaRouting === 'boolean' ? p.onlyViaRouting : prev?.onlyViaRouting;
+      const timeoutMs =
+        p.timeoutMs === null || p.timeoutMs === 0
+          ? undefined
+          : typeof p.timeoutMs === 'number' && Number.isFinite(p.timeoutMs) && p.timeoutMs > 0
+            ? Math.max(5_000, Math.min(600_000, Math.round(p.timeoutMs)))
+            : prev?.timeoutMs;
+
+      const parseNumRecord = (
+        incoming: unknown,
+        previous?: Record<string, number>,
+      ): Record<string, number> | undefined => {
+        if (incoming === null) return undefined;
+        if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+          const cleaned: Record<string, number> = {};
+          for (const [mk, mv] of Object.entries(incoming as Record<string, unknown>)) {
+            const k = mk.trim();
+            const n = Number(mv);
+            if (k && Number.isFinite(n) && n > 0) cleaned[k] = Math.round(n);
+          }
+          return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+        }
+        return previous;
+      };
+
+      const parsePricingRecord = (
+        incoming: unknown,
+        previous?: Record<string, ModelPricingPerMillion>,
+      ): Record<string, ModelPricingPerMillion> | undefined => {
+        if (incoming === null) return undefined;
+        if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+          const cleaned: Record<string, ModelPricingPerMillion> = {};
+          for (const [mk, mv] of Object.entries(incoming as Record<string, unknown>)) {
+            const k = mk.trim();
+            if (!k || !mv || typeof mv !== 'object' || Array.isArray(mv)) continue;
+            const po = mv as Record<string, unknown>;
+            const input = Number(po.input);
+            const output = Number(po.output);
+            if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) continue;
+            const cacheRead = typeof po.cacheRead === 'number' && Number.isFinite(po.cacheRead) && po.cacheRead >= 0 ? po.cacheRead : undefined;
+            const cacheWrite = typeof po.cacheWrite === 'number' && Number.isFinite(po.cacheWrite) && po.cacheWrite >= 0 ? po.cacheWrite : undefined;
+            const reasoning = typeof po.reasoning === 'number' && Number.isFinite(po.reasoning) && po.reasoning >= 0 ? po.reasoning : undefined;
+            const currency = po.currency === 'CNY' ? 'CNY' : po.currency === 'USD' ? 'USD' : undefined;
+            const source =
+              po.source === 'custom' || po.source === 'openrouter' || po.source === 'models.dev' || po.source === 'builtin'
+                ? po.source
+                : 'custom';
+            cleaned[k] = {
+              input,
+              output,
+              ...(cacheRead !== undefined ? { cacheRead } : {}),
+              ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+              ...(reasoning !== undefined ? { reasoning } : {}),
+              ...(currency ? { currency } : {}),
+              source,
+            };
+          }
+          return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+        }
+        return previous;
+      };
+      const modelPricing = parsePricingRecord(p.modelPricing, prev?.modelPricing);
+      const billingCurrency =
+        p.billingCurrency === 'CNY' || p.billingCurrency === 'USD' ? p.billingCurrency : prev?.billingCurrency;
+
+      const modelContextWindows = parseNumRecord(p.modelContextWindows, prev?.modelContextWindows);
+      const modelSummaryThresholds = parseNumRecord(p.modelSummaryThresholds, prev?.modelSummaryThresholds);
+      const modelMaxImagesPerRequest = parseNumRecord(p.modelMaxImagesPerRequest, prev?.modelMaxImagesPerRequest);
+      const defaultSummaryThresholdTokens =
+        p.defaultSummaryThresholdTokens === null || p.defaultSummaryThresholdTokens === 0
+          ? undefined
+          : typeof p.defaultSummaryThresholdTokens === 'number' && p.defaultSummaryThresholdTokens > 0
+            ? Math.round(p.defaultSummaryThresholdTokens)
+            : prev?.defaultSummaryThresholdTokens;
+      const defaultMaxImagesPerRequest =
+        p.defaultMaxImagesPerRequest === null || p.defaultMaxImagesPerRequest === 0
+          ? undefined
+          : typeof p.defaultMaxImagesPerRequest === 'number' && p.defaultMaxImagesPerRequest > 0
+            ? Math.round(p.defaultMaxImagesPerRequest)
+            : prev?.defaultMaxImagesPerRequest;
+      const fetchModelsList =
+        typeof p.fetchModelsList === 'boolean' ? p.fetchModelsList : prev?.fetchModelsList;
+      const streamEnabled =
+        typeof p.streamEnabled === 'boolean' ? p.streamEnabled : prev?.streamEnabled;
+      const errorHandling =
+        p.errorHandling === 'host' || p.errorHandling === 'passthrough'
+          ? p.errorHandling
+          : prev?.errorHandling;
+
+      let enabledMediaModels: Record<string, string[]> | undefined = prev?.enabledMediaModels;
+      if (p.enabledMediaModels === null) {
+        enabledMediaModels = undefined;
+      } else if (
+        p.enabledMediaModels &&
+        typeof p.enabledMediaModels === 'object' &&
+        !Array.isArray(p.enabledMediaModels)
+      ) {
+        const cleaned: Record<string, string[]> = {};
+        for (const [mod, arr] of Object.entries(p.enabledMediaModels as Record<string, unknown>)) {
+          if (Array.isArray(arr)) {
+            const ids = Array.from(
+              new Set(arr.map((x) => String(x ?? '').trim()).filter(Boolean)),
+            );
+            if (mod.trim()) cleaned[mod.trim()] = ids;
+          }
+        }
+        enabledMediaModels = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+
+      let apiKeys: ModelProvider['apiKeys'] = prev?.apiKeys;
+      let syncedTopApiKey = apiKey;
+      if (p.apiKeys === null) {
+        apiKeys = undefined;
+      } else if (Array.isArray(p.apiKeys)) {
+        const prevById = new Map((prev?.apiKeys ?? []).map((k) => [k.id, k]));
+        const nextKeys: NonNullable<ModelProvider['apiKeys']> = [];
+        for (const rawEntry of p.apiKeys) {
+          if (!rawEntry || typeof rawEntry !== 'object') continue;
+          const ke = rawEntry as Record<string, unknown>;
+          const kid = String(ke.id ?? '').trim() || `key-${nextKeys.length + 1}`;
+          const prevEntry = prevById.get(kid);
+          const rawSecret = typeof ke.apiKey === 'string' && ke.apiKey.trim().length > 0 ? ke.apiKey.trim() : undefined;
+          const keptSecret = rawSecret ?? prevEntry?.apiKey ?? (nextKeys.length === 0 && !prev?.apiKeys?.length ? prev?.apiKey : undefined);
+          const protoRaw = String(ke.protocol ?? prevEntry?.protocol ?? 'any');
+          const protocol = (['any', 'openai', 'openai-responses', 'anthropic'].includes(protoRaw)
+            ? protoRaw
+            : 'any') as 'any' | 'openai' | 'openai-responses' | 'anthropic';
+          const concurrencyLimit =
+            ke.concurrencyLimit === null || ke.concurrencyLimit === ''
+              ? undefined
+              : typeof ke.concurrencyLimit === 'number' && Number.isFinite(ke.concurrencyLimit) && ke.concurrencyLimit >= 0
+                ? Math.round(ke.concurrencyLimit)
+                : prevEntry?.concurrencyLimit;
+          const spendLimitUsd =
+            ke.spendLimitUsd === null || ke.spendLimitUsd === ''
+              ? undefined
+              : typeof ke.spendLimitUsd === 'number' && Number.isFinite(ke.spendLimitUsd) && ke.spendLimitUsd >= 0
+                ? ke.spendLimitUsd
+                : prevEntry?.spendLimitUsd;
+          const active = typeof ke.active === 'boolean' ? ke.active : (prevEntry?.active ?? false);
+          const label = typeof ke.label === 'string' && ke.label.trim() ? ke.label.trim() : prevEntry?.label;
+          nextKeys.push({
+            id: kid,
+            ...(label ? { label } : {}),
+            ...(keptSecret ? { apiKey: keptSecret } : {}),
+            protocol,
+            ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
+            ...(spendLimitUsd !== undefined ? { spendLimitUsd } : {}),
+            active,
+          });
+        }
+        if (nextKeys.length > 0) {
+          if (!nextKeys.some((k) => k.active)) {
+            nextKeys[0]!.active = true;
+          }
+          apiKeys = nextKeys;
+          const activeKeyEntry = nextKeys.find((k) => k.active && k.apiKey) ?? nextKeys.find((k) => k.apiKey);
+          if (activeKeyEntry?.apiKey) syncedTopApiKey = activeKeyEntry.apiKey;
+        } else {
+          apiKeys = undefined;
+        }
+      } else if (incomingKey && Array.isArray(prev?.apiKeys) && prev.apiKeys.length > 0) {
+        apiKeys = prev.apiKeys.map((k, idx) =>
+          k.active || idx === 0 ? { ...k, apiKey: incomingKey, active: true } : k,
+        );
+      }
 
       return {
         id,
@@ -316,7 +712,27 @@ export class ModelRouter {
         ...(websiteUrl ? { websiteUrl } : {}),
         ...(defaultContextWindowTokens ? { defaultContextWindowTokens } : {}),
         ...(defaultMaxOutputTokens ? { defaultMaxOutputTokens } : {}),
-        ...(apiKey ? { apiKey } : {}),
+        ...(modelContextWindows ? { modelContextWindows } : {}),
+        ...(defaultSummaryThresholdTokens ? { defaultSummaryThresholdTokens } : {}),
+        ...(modelSummaryThresholds ? { modelSummaryThresholds } : {}),
+        ...(defaultMaxImagesPerRequest ? { defaultMaxImagesPerRequest } : {}),
+        ...(modelMaxImagesPerRequest ? { modelMaxImagesPerRequest } : {}),
+        ...(enabledMediaModels ? { enabledMediaModels } : {}),
+        ...(fetchModelsList !== undefined ? { fetchModelsList } : {}),
+        ...(streamEnabled !== undefined ? { streamEnabled } : {}),
+        ...(errorHandling !== undefined ? { errorHandling } : {}),
+        ...(iconKey ? { iconKey } : {}),
+        ...(iconDataUrl ? { iconDataUrl } : {}),
+        ...(headers ? { headers } : {}),
+        ...(extraEndpoints ? { extraEndpoints } : {}),
+        ...(modelMaxOutputTokens ? { modelMaxOutputTokens } : {}),
+        ...(fallbackProfileId ? { fallbackProfileId } : {}),
+        ...(onlyViaRouting !== undefined ? { onlyViaRouting } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
+        ...(modelPricing ? { modelPricing } : {}),
+        ...(billingCurrency ? { billingCurrency } : {}),
+        ...(syncedTopApiKey ? { apiKey: syncedTopApiKey } : {}),
+        ...(apiKeys ? { apiKeys } : {}),
         ...(authType !== undefined ? { authType } : {}),
         ...(oauthProviderId !== undefined ? { oauthProviderId } : {}),
         ...(oauthAccountId !== undefined ? { oauthAccountId } : {}),
@@ -327,6 +743,31 @@ export class ModelRouter {
     });
 
     const providerIds = new Set(providers.map((p) => p.id));
+    const oldProfilesById = new Map(existing.profiles.map((pr) => [pr.id, pr]));
+    const parseProfilePricing = (rawP: unknown): ModelPricingPerMillion | undefined => {
+      if (rawP === null || rawP === undefined || typeof rawP !== 'object' || Array.isArray(rawP)) return undefined;
+      const po = rawP as Record<string, unknown>;
+      const input = Number(po.input);
+      const output = Number(po.output);
+      if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) return undefined;
+      const cacheRead = typeof po.cacheRead === 'number' && Number.isFinite(po.cacheRead) && po.cacheRead >= 0 ? po.cacheRead : undefined;
+      const cacheWrite = typeof po.cacheWrite === 'number' && Number.isFinite(po.cacheWrite) && po.cacheWrite >= 0 ? po.cacheWrite : undefined;
+      const reasoning = typeof po.reasoning === 'number' && Number.isFinite(po.reasoning) && po.reasoning >= 0 ? po.reasoning : undefined;
+      const currency = po.currency === 'CNY' ? 'CNY' : po.currency === 'USD' ? 'USD' : undefined;
+      const source =
+        po.source === 'custom' || po.source === 'openrouter' || po.source === 'models.dev' || po.source === 'builtin'
+          ? po.source
+          : 'custom';
+      return {
+        input,
+        output,
+        ...(cacheRead !== undefined ? { cacheRead } : {}),
+        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(currency ? { currency } : {}),
+        source,
+      };
+    };
     const profiles = raw.profiles.map((item) => {
       const pr = item as Record<string, unknown>;
       const id = String(pr.id ?? '').trim();
@@ -336,14 +777,21 @@ export class ModelRouter {
       if (!id || !providerIds.has(providerId) || !model) {
         throw new HttpError(400, `invalid profile entry: ${id || 'missing id'}`);
       }
+      const prevPr = oldProfilesById.get(id);
+      const contextMode = pr.contextMode === 'auto' || pr.contextMode === 'manual' ? pr.contextMode : prevPr?.contextMode;
+      const effortsMode = pr.effortsMode === 'auto' || pr.effortsMode === 'manual' ? pr.effortsMode : prevPr?.effortsMode;
+      const pricing = pr.pricing === null ? undefined : (parseProfilePricing(pr.pricing) ?? prevPr?.pricing);
       return {
         id,
         name,
         providerId,
         model,
         ...(Array.isArray(pr.efforts) ? { efforts: pr.efforts.map((e) => String(e) as EffortLevel) } : {}),
+        ...(effortsMode ? { effortsMode } : {}),
         ...(typeof pr.contextWindowTokens === 'number' ? { contextWindowTokens: pr.contextWindowTokens } : {}),
         ...(typeof pr.summaryThresholdTokens === 'number' ? { summaryThresholdTokens: pr.summaryThresholdTokens } : {}),
+        ...(contextMode ? { contextMode } : {}),
+        ...(pricing ? { pricing } : {}),
       };
     });
 
@@ -407,7 +855,96 @@ export class ModelRouter {
     this.routeCooldownUntil.clear();
     this.adaptationStates.clear();
     this.pinnedCandidate.clear();
+    this.refreshExportedUsagePrices();
     return this.getPublicResponse(true);
+  }
+
+  updateProfileQuick(
+    profileId: string,
+    patch: {
+      contextWindowTokens?: number | null;
+      summaryThresholdTokens?: number | null;
+      contextMode?: 'auto' | 'manual';
+      pricing?: ModelPricingPerMillion | null;
+      resetPricing?: boolean;
+      name?: string;
+    },
+  ): { profile: ModelProfile; response: ReturnType<ModelRouter['getPublicResponse']> } {
+    const { config } = this.db.getModelConfigRow();
+    const idx = config.profiles.findIndex((p) => p.id === profileId);
+    if (idx === -1) {
+      throw new HttpError(404, `profile not found: ${profileId}`);
+    }
+    const existing = config.profiles[idx]!;
+    const next: ModelProfile = { ...existing };
+
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      next.name = patch.name.trim().slice(0, 120);
+    }
+    if (patch.contextWindowTokens === null) {
+      delete next.contextWindowTokens;
+    } else if (typeof patch.contextWindowTokens === 'number' && Number.isFinite(patch.contextWindowTokens)) {
+      const v = Math.round(patch.contextWindowTokens);
+      if (v < 0 || v > 100_000_000) throw new HttpError(400, 'invalid contextWindowTokens');
+      next.contextWindowTokens = v;
+    }
+    if (patch.summaryThresholdTokens === null) {
+      delete next.summaryThresholdTokens;
+    } else if (typeof patch.summaryThresholdTokens === 'number' && Number.isFinite(patch.summaryThresholdTokens)) {
+      const v = Math.round(patch.summaryThresholdTokens);
+      if (v < 0 || v > 100_000_000) throw new HttpError(400, 'invalid summaryThresholdTokens');
+      next.summaryThresholdTokens = v;
+    }
+    // Keep summary threshold strictly below context window when both are positive
+    if (next.contextWindowTokens && next.contextWindowTokens > 0) {
+      if (next.summaryThresholdTokens && next.summaryThresholdTokens >= next.contextWindowTokens) {
+        next.summaryThresholdTokens = Math.max(1_024, Math.floor(next.contextWindowTokens * 0.75));
+      } else if (patch.contextWindowTokens !== undefined && patch.summaryThresholdTokens === undefined && !existing.summaryThresholdTokens) {
+        next.summaryThresholdTokens = Math.max(1_024, Math.floor(next.contextWindowTokens * 0.75));
+      }
+    }
+    if (patch.contextMode === 'auto' || patch.contextMode === 'manual') {
+      next.contextMode = patch.contextMode;
+    }
+    if (patch.resetPricing || patch.pricing === null) {
+      delete next.pricing;
+    } else if (patch.pricing && typeof patch.pricing === 'object') {
+      const input = Number(patch.pricing.input);
+      const output = Number(patch.pricing.output);
+      if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) {
+        throw new HttpError(400, 'invalid pricing');
+      }
+      const cacheRead =
+        typeof patch.pricing.cacheRead === 'number' && Number.isFinite(patch.pricing.cacheRead) && patch.pricing.cacheRead >= 0
+          ? patch.pricing.cacheRead
+          : undefined;
+      const cacheWrite =
+        typeof patch.pricing.cacheWrite === 'number' && Number.isFinite(patch.pricing.cacheWrite) && patch.pricing.cacheWrite >= 0
+          ? patch.pricing.cacheWrite
+          : undefined;
+      const currency = patch.pricing.currency === 'CNY' ? 'CNY' : 'USD';
+      next.pricing = {
+        input,
+        output,
+        ...(cacheRead !== undefined ? { cacheRead } : {}),
+        ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+        currency,
+        source: 'custom',
+      };
+    }
+
+    const nextProfiles = [...config.profiles];
+    nextProfiles[idx] = next;
+    const nextConfig: ModelRoutingConfig = { ...config, profiles: nextProfiles };
+    this.db.saveModelConfig(nextConfig, 'ok', null);
+    this.providerCooldownUntil.clear();
+    this.routeCooldownUntil.clear();
+    this.pinnedCandidate.clear();
+    this.refreshExportedUsagePrices();
+
+    const response = this.getPublicResponse(true);
+    const enriched = response.config.profiles.find((p) => p.id === profileId) ?? next;
+    return { profile: enriched, response };
   }
 
   reloadFromDb(opts?: { agentId?: string }): ReturnType<ModelRouter['getPublicResponse']> {
@@ -611,16 +1148,27 @@ export class ModelRouter {
     const now = Date.now();
     const healthy: ResolvedCandidate[] = [];
     const cooled: ResolvedCandidate[] = [];
-    for (const item of ordered) {
+    const disabledCands: ResolvedCandidate[] = [];
+    const seenProfileIds = new Set<string>();
+    const queue = [...ordered];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const item = queue[qi]!;
+      if (seenProfileIds.has(item.profileId)) continue;
+      seenProfileIds.add(item.profileId);
       const profile = config.profiles.find((p) => p.id === item.profileId);
       if (!profile) continue;
       const provCfg = config.providers.find((p) => p.id === profile.providerId);
       if (!provCfg) continue;
 
+      if (provCfg.fallbackProfileId && !seenProfileIds.has(provCfg.fallbackProfileId)) {
+        queue.push({ profileId: provCfg.fallbackProfileId, effort: 'default' });
+      }
+
+      const activeCred = resolveActiveProviderCredentials(provCfg);
       const useDemo =
         this.isDemoForced() ||
         provCfg.baseUrl === 'demo://local' ||
-        (!provCfg.apiKey && provCfg.authType !== 'oauth' && provCfg.id === 'prov-demo');
+        (!activeCred.apiKey && provCfg.authType !== 'oauth' && provCfg.id === 'prov-demo');
 
       const provider = useDemo
         ? new DemoLlmProvider(provCfg.id)
@@ -628,16 +1176,25 @@ export class ModelRouter {
             {
               id: provCfg.id,
               name: provCfg.name,
-              apiFormat: provCfg.apiFormat,
-              baseUrl: provCfg.baseUrl,
-              apiKey: provCfg.apiKey,
+              apiFormat: activeCred.apiFormat,
+              baseUrl: activeCred.baseUrl,
+              apiKey: activeCred.apiKey,
               authMode: provCfg.authType === 'oauth' ? 'oauth' : 'api-key',
+              ...(activeCred.headers ? { headers: activeCred.headers } : {}),
             },
             this.opts.fetchImpl,
           );
 
-      const baseCtx = profile.contextWindowTokens ?? 128_000;
-      const baseSummary = profile.summaryThresholdTokens ?? 96_000;
+      const baseCtx =
+        provCfg.modelContextWindows?.[profile.model] ??
+        profile.contextWindowTokens ??
+        provCfg.defaultContextWindowTokens ??
+        128_000;
+      const baseSummary =
+        provCfg.modelSummaryThresholds?.[profile.model] ??
+        profile.summaryThresholdTokens ??
+        provCfg.defaultSummaryThresholdTokens ??
+        Math.round(baseCtx * 0.75);
       const observed = this.getObservedContextCeiling(provCfg.apiFormat, provCfg.baseUrl, profile.model, now);
       const effectiveCtx = observed ? Math.min(baseCtx, observed.contextWindowTokens) : baseCtx;
       const effectiveSummary = observed
@@ -656,6 +1213,10 @@ export class ModelRouter {
         provider,
         providerConfig: provCfg,
       };
+      if (provCfg.enabled === false) {
+        disabledCands.push(cand);
+        continue;
+      }
       const provCoolUntil = this.providerCooldownUntil.get(provCfg.id) ?? 0;
       const routeCoolUntil = this.routeCooldownUntil.get(profile.id) ?? 0;
       if (Math.max(provCoolUntil, routeCoolUntil) > now) {
@@ -665,7 +1226,7 @@ export class ModelRouter {
       }
     }
 
-    const out = healthy.length > 0 ? [...healthy, ...cooled] : cooled;
+    const out = healthy.length > 0 ? [...healthy, ...cooled] : cooled.length > 0 ? cooled : disabledCands;
     const pinKey = `${agentId}:${scenario ?? 'chat'}`;
     const pinned = this.pinnedCandidate.get(pinKey);
     const primaryProfileId = ordered[0]?.profileId ?? '';
@@ -757,7 +1318,7 @@ export class ModelRouter {
             baseUrl: rt.baseUrl || provCfg.baseUrl,
             apiKey: rt.apiKey || meta.token,
             authMode: 'oauth',
-            headers: { ...(oauthHeaders ?? {}), ...rt.headers },
+            headers: { ...(oauthHeaders ?? {}), ...(provCfg.headers ?? {}), ...rt.headers },
           },
           rt.fetchImpl ?? this.opts.fetchImpl,
         );
@@ -775,7 +1336,7 @@ export class ModelRouter {
           baseUrl: provCfg.baseUrl,
           apiKey: meta.token,
           authMode: 'oauth',
-          ...(oauthHeaders ? { headers: oauthHeaders } : {}),
+          ...((oauthHeaders || provCfg.headers) ? { headers: { ...(oauthHeaders ?? {}), ...(provCfg.headers ?? {}) } } : {}),
         },
         fetchFn,
       );
@@ -807,13 +1368,32 @@ export class ModelRouter {
           if (!activeProvider) {
             activeProvider = await this.buildProviderForCandidate(cand, false);
           }
+          const effectiveMaxOutput =
+            req.maxOutputTokens ??
+            cand.providerConfig?.modelMaxOutputTokens?.[cand.model] ??
+            cand.providerConfig?.defaultMaxOutputTokens;
+          const effectiveIdleTimeout = req.idleTimeoutMs ?? cand.providerConfig?.timeoutMs;
+          const maxImagesLimit =
+            cand.providerConfig?.modelMaxImagesPerRequest?.[cand.model] ??
+            cand.providerConfig?.defaultMaxImagesPerRequest;
+          const effectiveMessages =
+            maxImagesLimit && maxImagesLimit > 0
+              ? req.messages.map((m) =>
+                  m.role === 'user' && m.images && m.images.length > maxImagesLimit
+                    ? { ...m, images: m.images.slice(-maxImagesLimit) }
+                    : m,
+                )
+              : req.messages;
           for await (const event of activeProvider.stream({
             ...req,
+            messages: effectiveMessages,
             model: cand.model,
             effort: strippedParams ? 'default' : cand.effort,
             ...(strippedParams ? { temperature: undefined } : {}),
             ...(cand.efforts ? { efforts: cand.efforts } : {}),
             ...(adaptation ? { providerAdaptation: adaptation } : {}),
+            ...(effectiveMaxOutput ? { maxOutputTokens: effectiveMaxOutput } : {}),
+            ...(effectiveIdleTimeout ? { idleTimeoutMs: effectiveIdleTimeout } : {}),
             promptCache: req.promptCache ?? true,
             statelessReasoning: req.statelessReasoning ?? true,
           })) {
@@ -1415,7 +1995,14 @@ export class ModelRouter {
         const shouldSeedTopLive = provProfiles.length === 0 || (isOAuth && !hasAnyMatchingLive);
         if (shouldSeedTopLive) {
           const usedIds = new Set(cfg.profiles.map((p) => p.id));
-          const toSeed = liveChat.slice(0, 6);
+          const isOpenRouterProv = isOpenRouterBaseUrl(baseUrl);
+          const toSeed = isOpenRouterProv
+            ? [
+                ...liveChat.filter((m) => m.id === 'openrouter/free'),
+                ...liveChat.filter((m) => m.id !== 'openrouter/free' && m.isFree).slice(0, 3),
+                ...liveChat.filter((m) => m.id !== 'openrouter/free' && !m.isFree).slice(0, 2),
+              ].slice(0, 6)
+            : liveChat.slice(0, 6);
           const created: ModelProfile[] = [];
           for (const entry of toSeed) {
             const safeSlug = entry.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'model';
@@ -1523,6 +2110,73 @@ export class ModelRouter {
         };
       }
       const fetchFn = this.opts.fetchImpl ?? (globalThis.fetch as FetchLike);
+      const isOpenRouter = isOpenRouterBaseUrl(baseUrl);
+      if (isOpenRouter) {
+        const cleanOrBase = baseUrl.replace(/\/+$/, '').replace(/\/models.*$/i, '');
+        const orHeaders: Record<string, string> = {
+          Accept: 'application/json',
+          'HTTP-Referer': 'https://rokbot.dev',
+          'X-Title': 'RokBot',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          ...(provider?.headers ?? {}),
+        };
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 15_000);
+        timer.unref?.();
+        let allJson: unknown;
+        let videoJson: unknown = null;
+        try {
+          const [allResp, vidResp] = await Promise.all([
+            fetchFn(`${cleanOrBase}/models?output_modalities=all`, {
+              method: 'GET',
+              headers: orHeaders,
+              signal: ac.signal,
+            }),
+            fetchFn(`${cleanOrBase}/videos/models`, {
+              method: 'GET',
+              headers: orHeaders,
+              signal: ac.signal,
+            }).catch(() => null),
+          ]);
+          if (!allResp.ok) {
+            const txt = await allResp.text().catch(() => '');
+            return {
+              ok: false,
+              providerId,
+              syncedAtMs,
+              addedCount: 0,
+              updatedCount: 0,
+              totalCount: 0,
+              modelIds: [],
+              error: `HTTP ${allResp.status}: ${txt.slice(0, 200)}`,
+            };
+          }
+          allJson = await allResp.json();
+          if (vidResp && vidResp.ok) {
+            videoJson = await vidResp.json().catch(() => null);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+        const orEntries = parseOpenRouterModelsPayload(allJson, videoJson);
+        const saved = persistSyncedEntries(orEntries, 'live', null);
+        const profilesUpdated = syncProfilesFromLive(saved.mergedWithBuiltins);
+        this.refreshExportedUsagePrices();
+        return {
+          ok: true,
+          providerId,
+          syncedAtMs,
+          addedCount: saved.addedCount,
+          updatedCount: saved.updatedCount,
+          totalCount: saved.mergedWithBuiltins.length,
+          modelIds: saved.modelIds,
+          models: saved.mergedWithBuiltins,
+          source: 'live',
+          counts: countModelsByModality(saved.mergedWithBuiltins),
+          profilesUpdated,
+          error: null,
+        };
+      }
       const url = (() => {
         const trimmed = baseUrl.replace(/\/+$/, '');
         if (isCodexBackend) {
@@ -1685,14 +2339,17 @@ export class ModelRouter {
             outputModalities,
             type: typeof obj.type === 'string' ? obj.type : undefined,
           });
+          const costPerMillion = modality === 'chat' ? resolveModelPricing(id) : undefined;
+          const refMaxOut = maxOut ?? resolveModelReference(id).maxOutputTokens;
           entries.push({
             id,
             displayName: inferModelDisplayName(id, rawDisplay),
             modality,
             contextWindowTokens: inferModelContextWindow(id, rawCtx),
-            ...(maxOut ? { maxOutputTokens: maxOut } : {}),
+            ...(refMaxOut ? { maxOutputTokens: refMaxOut } : {}),
             ...(efforts && efforts.length > 0 ? { efforts } : {}),
             ...(inputModalities && inputModalities.length > 0 ? { inputModalities } : {}),
+            ...(costPerMillion ? { costPerMillion } : {}),
             family: extractModelFamily(id),
             source: 'live',
           });
@@ -1706,6 +2363,7 @@ export class ModelRouter {
         isCodexBackend ? CODEX_CLIENT_VERSION : undefined,
       );
       const profilesUpdated = syncProfilesFromLive(saved.mergedWithBuiltins);
+      this.refreshExportedUsagePrices();
 
       return {
         ok: true,

@@ -98,6 +98,16 @@ export const READ_ONLY_CONCURRENT_TOOLS: ReadonlySet<string> = new Set([
   'read_library_doc',
   'box_screen_info',
   'box_list_windows',
+  'ListAgents',
+  'ListGroupBots',
+  'ReadGroupChat',
+  'ListNotes',
+  'ReadNote',
+  'SearchNotes',
+  'InspectRoutineSchedule',
+  'HostSystemInfo',
+  'box_glob',
+  'box_grep',
 ]);
 
 interface TrackedToolCall {

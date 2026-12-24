@@ -257,7 +257,28 @@ ${ADMIN_UI_PAGES_OPS_JS}
     closeAllCustomSelects();
     var root = document.getElementById('app');
     if (!root) return;
+    var samePage = Boolean(
+      state.authenticated &&
+      !state.setupWizardActive &&
+      state._lastRenderedPage === state.page
+    );
+    var savedWinX = 0;
+    var savedWinY = 0;
+    var savedSidebarTop = 0;
+    var savedKeepScroll = {};
+    if (samePage) {
+      savedWinX = window.scrollX || document.documentElement.scrollLeft || 0;
+      savedWinY = window.scrollY || document.documentElement.scrollTop || 0;
+      var sbEl = root.querySelector('.sidebar-nav');
+      if (sbEl) savedSidebarTop = sbEl.scrollTop || 0;
+      var ksEls = root.querySelectorAll('[data-keep-scroll]');
+      for (var ksi = 0; ksi < ksEls.length; ksi++) {
+        var ksKey = ksEls[ksi].getAttribute('data-keep-scroll');
+        if (ksKey) savedKeepScroll[ksKey] = ksEls[ksi].scrollTop || 0;
+      }
+    }
     if (!state.authenticated) {
+      state._lastRenderedPage = '';
       if (!state.initialized) {
         root.innerHTML = renderSetupWizard();
         bindSetupWizardEvents();
@@ -266,6 +287,7 @@ ${ADMIN_UI_PAGES_OPS_JS}
         bindLoginEvents();
       }
     } else if (state.setupWizardActive) {
+      state._lastRenderedPage = '';
       root.innerHTML = renderSetupWizard();
       bindSetupWizardEvents();
     } else {
@@ -275,6 +297,23 @@ ${ADMIN_UI_PAGES_OPS_JS}
     }
     enhanceCustomSelects(root);
     enhanceCustomFileInputs(root);
+    if (state.authenticated && !state.setupWizardActive) {
+      if (samePage) {
+        var sbAfter = root.querySelector('.sidebar-nav');
+        if (sbAfter) sbAfter.scrollTop = savedSidebarTop;
+        var ksAfter = root.querySelectorAll('[data-keep-scroll]');
+        for (var ksa = 0; ksa < ksAfter.length; ksa++) {
+          var keyAfter = ksAfter[ksa].getAttribute('data-keep-scroll');
+          if (keyAfter && Object.prototype.hasOwnProperty.call(savedKeepScroll, keyAfter)) {
+            ksAfter[ksa].scrollTop = savedKeepScroll[keyAfter];
+          }
+        }
+        window.scrollTo(savedWinX, savedWinY);
+      } else {
+        state._lastRenderedPage = state.page;
+        window.scrollTo(0, 0);
+      }
+    }
   }
 
   async function boot() {

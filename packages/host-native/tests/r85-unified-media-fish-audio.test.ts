@@ -171,7 +171,7 @@ describe('r85: unified Voice & Media provider selector, Fish Audio & 1-click voi
     const fetchRes = await fetch(`${host.url}/admin/api/media-config/voices/fetch`, {
       method: 'POST',
       headers: hdrs,
-      body: JSON.stringify({ providerId: 'prov-fish-audio', scope: 'all' }),
+      body: JSON.stringify({ providerId: 'prov-fish-audio', scope: 'all', commit: true }),
     });
     expect(fetchRes.status).toBe(200);
     const fetchJson = (await fetchRes.json()) as {

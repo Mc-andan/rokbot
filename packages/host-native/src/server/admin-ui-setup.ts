@@ -320,11 +320,11 @@ export const ADMIN_UI_SETUP_JS = `
         desc: t('在本机受控工作区目录内运行命令与文件操作。', 'Runs commands & files inside a scoped local workspace.')
       },
       {
-        id: 'remote',
+        id: 'local',
         icon: 'box',
         badge: t('隔离', 'Isolated'),
-        title: t('远程沙箱 (Remote Box)', 'Remote Sandbox'),
-        desc: t('将所有工具执行转发至独立的远程容器 / 虚拟机环境。', 'Routes tool execution to an isolated remote container/VM.')
+        title: t('本机 / 容器 Box (Local)', 'Local / Container Box'),
+        desc: t('连接本机内置或独立容器 boxd 沙箱，支持后续扩展 Instabox 与多节点。', 'Connects the built-in local or container boxd sandbox, extendable with Instabox & multi-node Boxes.')
       }
     ];
 
@@ -357,12 +357,12 @@ export const ADMIN_UI_SETUP_JS = `
         (_setupDraft.hostFullFs
           ? '<div class="danger-callout">' + RokBotSvg.icon('alert', 16) + '<div><strong>' + t('安全提示：', 'Security Notice: ') + '</strong>' + t('开启后 Bot 可读写当前系统用户有权访问的全部目录，请配合自动审批规则谨慎使用。', 'Bots will be able to access all files permitted by the OS user.') + '</div></div>'
           : '');
-    } else if (mode === 'remote') {
+    } else if (mode === 'local' || mode === 'remote') {
       extraHtml =
         '<div class="grid-2">' +
         '<div class="field-group">' +
-        '<label class="field-label">' + t('远程 Box Exec URL', 'Remote Box Exec URL') + '</label>' +
-        '<input class="input mono" id="setupBoxRemoteUrl" value="' + esc(_setupDraft.remoteExecUrl || '') + '" placeholder="http://10.0.0.2:8080/exec" />' +
+        '<label class="field-label">' + t('本机 / 容器 Box Exec URL', 'Box Exec URL') + '</label>' +
+        '<input class="input mono" id="setupBoxRemoteUrl" value="' + esc(_setupDraft.remoteExecUrl || '') + '" placeholder="http://box-native:1337" />' +
         '</div>' +
         '<div class="field-group">' +
         '<label class="field-label">' + t('访问令牌 (可选)', 'Access Token (optional)') + '</label>' +

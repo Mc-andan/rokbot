@@ -374,7 +374,8 @@ export const ADMIN_UI_CORE_JS = `
         opts.headers || {}
       ),
       method: opts.method || 'GET',
-      body: opts.body
+      body: opts.body,
+      signal: opts.signal
     });
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok) {
@@ -818,7 +819,7 @@ export const ADMIN_UI_CORE_JS = `
 
   function enhanceCustomFileInputs(container) {
     var scope = container || document;
-    var inputs = scope.querySelectorAll('input[type="file"]:not([data-rok-enhanced])');
+    var inputs = scope.querySelectorAll('input[type="file"]:not([data-rok-enhanced]):not([data-no-enhance]):not(.hidden)');
     for (var i = 0; i < inputs.length; i++) {
       (function (inp) {
         inp.setAttribute('data-rok-enhanced', '1');
@@ -881,6 +882,19 @@ export const ADMIN_UI_CORE_JS = `
     return true;
   }
 
+  function bindModalBackdropClose(backdrop, onClose) {
+    if (!backdrop || typeof onClose !== 'function') return;
+    var downOnBackdrop = false;
+    backdrop.onmousedown = function (e) {
+      downOnBackdrop = Boolean(e && e.target && e.target.id === 'modalBackdrop');
+    };
+    backdrop.onclick = function (e) {
+      var shouldClose = downOnBackdrop && Boolean(e && e.target && e.target.id === 'modalBackdrop');
+      downOnBackdrop = false;
+      if (shouldClose) onClose();
+    };
+  }
+
   function openModal(title, bodyHtml, onMount, opts) {
     closeAllCustomSelects();
     if (typeof closeModelPickerPopover === 'function') closeModelPickerPopover();
@@ -917,6 +931,9 @@ export const ADMIN_UI_CORE_JS = `
         state.modalEscHandler = null;
       }
       closeAllCustomSelects();
+      if (typeof modalOpts.onClose === 'function') {
+        try { modalOpts.onClose(); } catch (e) {}
+      }
       root.classList.add('hidden');
       root.innerHTML = '';
     };
@@ -933,9 +950,7 @@ export const ADMIN_UI_CORE_JS = `
     var closeBtn = document.getElementById('modalCloseBtn');
     if (closeBtn) closeBtn.onclick = close;
     var backdrop = document.getElementById('modalBackdrop');
-    if (backdrop) backdrop.onclick = function (e) {
-      if (e.target && e.target.id === 'modalBackdrop') close();
-    };
+    bindModalBackdropClose(backdrop, close);
     if (onMount) onMount(close);
   }
 
@@ -1084,7 +1099,9 @@ export const ADMIN_UI_CORE_JS = `
         '<span class="mono" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.model || it.key || 'unknown') + '</span>' +
         '</div>' +
         '<div class="share-track"><div class="share-fill" style="width:' + Math.max(2, pct) + '%;background:' + color + '"></div></div>' +
-        '<div style="text-align:right;font-size:12.5px;color:var(--text-secondary)"><strong>' + pct + '%</strong> · ' + fmtTokens(tok) + '</div>' +
+        '<div style="text-align:right;font-size:12.5px;color:var(--text-secondary)"><strong>' + pct + '%</strong> · ' + fmtTokens(tok) +
+        (it.cost != null && Number.isFinite(Number(it.cost)) ? (' · <span class="mono" style="color:var(--text-primary)">$' + (Number(it.cost) < 0.01 && Number(it.cost) > 0 ? Number(it.cost).toFixed(4) : Number(it.cost).toFixed(2)) + '</span>') : '') +
+        '</div>' +
         '</div>'
       );
     }).join('');
@@ -1193,6 +1210,9 @@ export const ADMIN_UI_CORE_JS = `
       else if (k === 'openai-codex') svgStr = map.openai || '';
     }
     if (svgStr) {
+      if (String(svgStr).indexOf('data:image/') === 0) {
+        return '<img class="mq-brand-svg" src="' + esc(svgStr) + '" width="' + px + '" height="' + px + '" alt="" style="width:' + px + 'px;height:' + px + 'px;border-radius:5px;object-fit:contain;flex-shrink:0" />';
+      }
       return '<span class="mq-brand-svg" style="width:' + px + 'px;height:' + px + 'px;font-size:' + px + 'px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--text-primary)">' + svgStr + '</span>';
     }
     return '<span class="mq-brand-svg" style="width:' + px + 'px;height:' + px + 'px;border-radius:5px;background:var(--bg-surface-2);color:var(--text-secondary);font-size:' + Math.max(9, Math.round(px * 0.5)) + 'px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">' + esc((k || 'AI').slice(0, 1).toUpperCase()) + '</span>';
@@ -1782,6 +1802,7 @@ export const ADMIN_UI_CORE_JS = `
         id: String(m.id),
         displayName: String(m.displayName || m.id),
         modality: m.modality || modality,
+        isFree: Boolean(m.isFree || String(m.id).toLowerCase().indexOf('-free') !== -1 || String(m.id).toLowerCase().indexOf(':free') !== -1),
         source: m.source || 'builtin'
       });
     };
@@ -1813,6 +1834,11 @@ export const ADMIN_UI_CORE_JS = `
         if (sm && sm.modality === modality && !sm.hidden) pushUnique(sm);
       });
     }
+    if (prov.enabledMediaModels && Array.isArray(prov.enabledMediaModels[modality])) {
+      var allowedSet = {};
+      prov.enabledMediaModels[modality].forEach(function (aid) { allowedSet[String(aid)] = true; });
+      out = out.filter(function (item) { return Boolean(allowedSet[item.id]); });
+    }
     return out;
   }
 
@@ -1827,7 +1853,7 @@ export const ADMIN_UI_CORE_JS = `
       var hit = modelId ? list.find(function (m) { return m.id === modelId; }) : null;
       var disp = hit ? hit.displayName : (modelId || prov.name);
       var bKey = resolveModelBrandKey(prov.name, prov.baseUrl, prov.oauthProviderId || '');
-      var isFree = String(modelId || '').toLowerCase().indexOf('-free') !== -1;
+      var isFree = Boolean((hit && hit.isFree) || String(modelId || '').toLowerCase().indexOf('-free') !== -1 || String(modelId || '').toLowerCase().indexOf(':free') !== -1);
       return (
         renderProviderIcon(bKey, 16) +
         '<span class="mp-trigger-name">' + esc(disp) + '</span>' +
@@ -2014,7 +2040,7 @@ export const ADMIN_UI_CORE_JS = `
           if (q && m.id.toLowerCase() === q) exactMatch = true;
           matchCount += 1;
           var isSel = selectedProvId === p.id && selectedModelId === m.id;
-          var isFree = m.id.toLowerCase().indexOf('-free') !== -1;
+          var isFree = Boolean(m.isFree || m.id.toLowerCase().indexOf('-free') !== -1 || m.id.toLowerCase().indexOf(':free') !== -1);
           var badgeHtml = isFree
             ? '<span class="mq-free-tag">' + esc(t('免费', 'Free')) + '</span>'
             : (p.authType === 'oauth' ? '<span class="mp-item-badge">OAuth</span>' : '');

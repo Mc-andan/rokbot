@@ -335,6 +335,8 @@ export class RpcRouter {
         const avatarShape = optStr(args, 'avatarShape', method) ?? organicShapeFor(name);
         const avatarColor = optStr(args, 'avatarColor', method) ?? organicColorFor(name);
         const avatarStyle = normalizeAvatarStyle(optStr(args, 'avatarStyle', method));
+        const isIntroductionSuppressed = optBool(args, 'isIntroductionSuppressed', method);
+        const isKickstartRequested = optBool(args, 'isKickstartRequested', method);
         const now = Date.now();
         const id = `bot-${uuid().slice(0, 12)}`;
         const rec: AgentRecord = {
@@ -375,6 +377,11 @@ export class RpcRouter {
           { activeAgentId: id, agent: summary },
           { ownerUserId: auth.user.id, agentId: id },
         );
+        if (isIntroductionSuppressed === true) {
+          this.deps.kernel.suppressOnboarding(id);
+        } else if (isKickstartRequested !== false) {
+          this.deps.kernel.scheduleOnboarding(id, auth.user.id, { force: isKickstartRequested === true });
+        }
         return { agent: summary, transcript: [] };
       }
 
@@ -427,6 +434,8 @@ export class RpcRouter {
           payload = BUILTIN_TEMPLATE_PRESETS[tplId]!;
         }
         const name = optStr(args, 'name', method) ?? (payload?.name ? String(payload.name) : `Bot (${tplId})`);
+        const isIntroductionSuppressed = optBool(args, 'isIntroductionSuppressed', method);
+        const isKickstartRequested = optBool(args, 'isKickstartRequested', method);
         const created = (await this.dispatch(
           'createAgent',
           {
@@ -437,6 +446,7 @@ export class RpcRouter {
             ...(payload?.avatarShape ? { avatarShape: String(payload.avatarShape) } : {}),
             ...(payload?.avatarColor ? { avatarColor: String(payload.avatarColor) } : {}),
             ...(payload?.avatarStyle ? { avatarStyle: String(payload.avatarStyle) } : {}),
+            isKickstartRequested: false,
           },
           auth,
           req,
@@ -451,6 +461,11 @@ export class RpcRouter {
               .prepare('INSERT INTO skills (id, agent_id, name, description, content, published_by_user_id, published, version, author_type, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, 0, 1, \'template\', ?, ?)')
               .run(skId, created.agent.id, String(srec.name ?? 'Skill'), String(srec.description ?? ''), String(srec.content ?? ''), auth.user.id, now, now);
           }
+        }
+        if (isIntroductionSuppressed === true) {
+          this.deps.kernel.suppressOnboarding(created.agent.id);
+        } else if (isKickstartRequested !== false) {
+          this.deps.kernel.scheduleOnboarding(created.agent.id, auth.user.id, { force: isKickstartRequested === true });
         }
         return created;
       }
@@ -557,6 +572,7 @@ export class RpcRouter {
         }
         const deletedIds = this.deps.db.deleteAgents(accessible);
         for (const id of deletedIds) {
+          this.deps.kernel.forgetOnboarding(id);
           this.deps.bus.publish('agent-deleted', { id }, { ownerUserId: auth.user.id });
         }
         this.deps.bus.publishAgentsSnapshot(auth.user.role === 'admin' ? undefined : auth.user.id);
@@ -1015,15 +1031,10 @@ export class RpcRouter {
       }
 
       case 'kickstartAgent': {
-        const id = str(args, 'id', method, { min: 1 });
+        const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
+        if (!id) throw badRequest(`${method}: args.id: must be non-empty string`);
         this.deps.auth.assertAgentAccess(auth, id);
-        this.deps.kernel.sendPrompt({
-          agentId: id,
-          userId: auth.user.id,
-          clientNonce: uuid(),
-          prompt: 'Continue',
-        });
-        return null;
+        return this.deps.kernel.scheduleOnboarding(id, auth.user.id, { force: true });
       }
 
       case 'startFreshConversation': {

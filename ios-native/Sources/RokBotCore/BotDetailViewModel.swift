@@ -96,7 +96,7 @@ public final class BotDetailViewModel {
     /// Runs `work`, surfaces a success toast (when provided) and always surfaces failures,
     /// so every Bot Detail action gives the user visible feedback.
     @discardableResult
-    private func perform<T>(success: String?, _ work: () async throws -> T) async -> T? {
+    private func perform<T>(success: String?, _ work: @MainActor () async throws -> T) async -> T? {
         do {
             let value = try await work()
             if let success { session.showToast(success) }

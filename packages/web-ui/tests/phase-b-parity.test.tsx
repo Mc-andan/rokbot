@@ -366,10 +366,11 @@ describe('Phase B Parity (Domain 5 + RokBotSwitch)', () => {
     expect(grid.className).toContain('justify-center');
     expect(screen.getByTestId('sidebar-agent-p1').className).toContain('max-w-[104px]');
 
-    // TypingDots micro-interaction when running
-    expect(screen.getByTestId('sidebar-typing-dots-r1')).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-typing-dots-p1')).toBeInTheDocument();
-    expect(screen.queryByTestId('sidebar-typing-dots-i1')).not.toBeInTheDocument();
+    // Working living state indicator on running/pinned-running bots (not idle)
+    expect(screen.getByTestId('sidebar-agent-r1').querySelector('[data-living-state="working"]')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-agent-p1').querySelector('[data-living-state="working"]')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-agent-i1').querySelector('[data-living-state="idle"]')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-agent-i1').querySelector('[data-living-state="working"]')).toBeNull();
 
     // '+' popover uses rok-spring-pop, does NOT close on mouseLeave, closes on click-outside and Escape
     await userEvent.click(screen.getByTestId('sidebar-new-btn'));

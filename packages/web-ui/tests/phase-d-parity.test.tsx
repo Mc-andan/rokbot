@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, AutomationSummary, LibraryFile, UsageReportResponse } from '@rokbot/protocol';
@@ -240,13 +240,15 @@ describe('Phase D Parity (Domain 7 — Bot Detail, Routines, Marketplace, Librar
 
     // Edit Bot Profile hydrated with voiceId='nova' & voiceSpeed=1.25
     await userEvent.click(screen.getByTestId('detail-edit-btn'));
-    const voiceSelect = screen.getByTestId('edit-profile-voice-select') as HTMLSelectElement;
-    const speedSelect = screen.getByTestId('edit-profile-speed-select') as HTMLSelectElement;
-    await waitFor(() => expect(voiceSelect.value).toBe('nova'));
-    expect(speedSelect.value).toBe('1.25');
+    const voiceSelect = screen.getByTestId('edit-profile-voice-select');
+    const speedSelect = screen.getByTestId('edit-profile-speed-select');
+    await waitFor(() => expect(voiceSelect).toHaveTextContent('Nova'));
+    expect(speedSelect).toHaveTextContent('1.25x');
 
-    await userEvent.selectOptions(voiceSelect, 'echo');
-    await userEvent.selectOptions(speedSelect, '1.5');
+    await userEvent.click(voiceSelect);
+    await userEvent.click(within(screen.getByTestId('edit-profile-voice-select-listbox')).getByRole('option', { name: 'Echo' }));
+    await userEvent.click(speedSelect);
+    await userEvent.click(within(screen.getByTestId('edit-profile-speed-select-listbox')).getByRole('option', { name: '1.5x' }));
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {

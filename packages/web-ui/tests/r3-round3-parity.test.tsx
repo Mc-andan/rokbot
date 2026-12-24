@@ -1,6 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOT_AVATAR_STYLES } from '@rokbot/design-tokens';
 import type { AgentSummary } from '@rokbot/protocol';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
@@ -187,7 +188,7 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
     useUiStore.setState({ newBotOpen: true });
     render(<NewBotDialog />);
 
-    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
+    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(BOT_AVATAR_STYLES.length);
     expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-bot-host-templates')).not.toBeInTheDocument();
     // Shape buttons display full RokBotLivingAvatar widgets rather than bare outlines

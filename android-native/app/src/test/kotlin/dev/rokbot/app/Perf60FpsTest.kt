@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -27,6 +28,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class Perf60FpsTest {
 
     @Test

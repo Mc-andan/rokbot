@@ -605,26 +605,13 @@ describe('Phase C Parity (Domain 6: Voice Call & Cloud Computer Box)', () => {
       expect(useRosterStore.getState().selectedAgentId).toBe('bot-1');
       expect(screen.getByTestId('voice-call-popup-modal')).toBeInTheDocument();
 
-      // End call -> injects optimistic voice-call receipt & shows feedback sheet
+      // End call -> injects optimistic voice-call receipt; feedback sheet stays disabled
       await userEvent.click(screen.getByTestId('voice-call-end-btn'));
       expect(useUiStore.getState().voiceCallAgentId).toBeNull();
       const entries = useChatStore.getState().entriesByAgent['bot-1'] ?? [];
       expect(entries.some((e) => e.kind === 'voice-call' && (e as { callId?: string }).callId === 'call-phase-c-1')).toBe(true);
 
-      // Feedback sheet comment & submit
-      expect(screen.getByTestId('voice-call-feedback-sheet')).toBeInTheDocument();
-      await userEvent.click(screen.getByTestId('voice-feedback-good-btn'));
-      await userEvent.type(screen.getByTestId('voice-feedback-comment-input'), 'Very clear audio');
-      await userEvent.click(screen.getByTestId('voice-feedback-submit-btn'));
-
-      await waitFor(() =>
-        expect(feedbackSpy).toHaveBeenCalledWith({
-          agentId: 'bot-1',
-          callId: 'call-phase-c-1',
-          rating: 'good',
-          comment: 'Very clear audio',
-        }),
-      );
+      // Post-call feedback sheet is intentionally disabled per user preference
       expect(screen.queryByTestId('voice-call-feedback-sheet')).not.toBeInTheDocument();
     } finally {
       (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;

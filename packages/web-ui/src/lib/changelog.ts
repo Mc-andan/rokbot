@@ -45,22 +45,22 @@ export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
     version: '0.1.19',
     date: '2026-12-24',
     highlightsZh: [
-      '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子；移动端恢复「Grok Bot 样式」选项。',
-      '修复云电脑（VNC）在多端连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder、保留 websockify 路径前导斜杠，并在 Android 端自动拉起未启动桌面。',
+      '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子，新增「Grok Bot 样式」外观选项。',
+      '修复云电脑（VNC）连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder 并保留 websockify 路径前导斜杠。',
     ],
     highlightsEn: [
-      'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and restored the "Grok Bot Style" option on mobile.',
-      'Fixed cloud computer (VNC) rendering and connection reliability: disabled incompatible WebCodecs VideoDecoder before noVNC boots, preserved leading slashes on websockify paths, and auto-booted absent/stopped desktops on Android.',
+      'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and added the "Grok Bot Style" appearance option.',
+      'Fixed cloud computer (VNC) rendering and connection reliability by disabling incompatible WebCodecs VideoDecoder before noVNC boots and preserving leading slashes on websockify paths.',
     ],
     items: [
       {
-        zh: '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子；移动端恢复「Grok Bot 样式」选项。',
-        en: 'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and restored the "Grok Bot Style" option on mobile.',
+        zh: '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子，新增「Grok Bot 样式」外观选项。',
+        en: 'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and added the "Grok Bot Style" appearance option.',
         platforms: ['all'],
       },
       {
-        zh: '修复云电脑（VNC）在多端连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder、保留 websockify 路径前导斜杠，并在 Android 端自动拉起未启动桌面。',
-        en: 'Fixed cloud computer (VNC) rendering and connection reliability: disabled incompatible WebCodecs VideoDecoder before noVNC boots, preserved leading slashes on websockify paths, and auto-booted absent/stopped desktops on Android.',
+        zh: '修复云电脑（VNC）连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder 并保留 websockify 路径前导斜杠。',
+        en: 'Fixed cloud computer (VNC) rendering and connection reliability by disabling incompatible WebCodecs VideoDecoder before noVNC boots and preserving leading slashes on websockify paths.',
         platforms: ['all'],
       },
     ],

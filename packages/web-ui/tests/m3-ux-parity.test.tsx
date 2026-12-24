@@ -216,10 +216,10 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
       />,
     );
 
-    // Sticky date divider & pill unread divider
+    // Date divider & pill unread divider
     const dateDivider = screen.getByTestId('chat-date-divider');
-    expect(dateDivider.className).toContain('sticky');
-    expect(dateDivider.className).toContain('top-[54px]');
+    expect(dateDivider.className).toContain('pointer-events-none');
+    expect(dateDivider.textContent?.trim().length).toBeGreaterThan(0);
     expect(screen.getByTestId('chat-unread-divider')).toHaveTextContent('NEW');
 
     // Small upward scroll (< 340px) pauses auto-follow without showing Jump pill prematurely
@@ -269,19 +269,16 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
       expect(screen.getByTestId('chat-new-arrivals-label')).toHaveTextContent('1 new message'),
     );
 
-    // Clicking Jump pill scrolls smoothly and hides pill when returning to bottom
-    scrollToIndexSpy.mockClear();
+    // Clicking Jump pill pins back to bottom and hides pill
     await userEvent.click(jumpBtn);
-    expect(scrollToIndexSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ behavior: 'smooth' }),
-    );
+    expect(mockScrollTop).toBe(700);
+    expect(screen.queryByTestId('chat-jump-to-bottom')).not.toBeInTheDocument();
 
-    // Scroll up again and send a message -> smooth scroll to bottom & pin auto-follow
+    // Scroll up again and send a message -> pins back to bottom & hides Jump pill
+    mockScrollTop = 200;
     fireEvent.wheel(scroller, { deltaY: -80 });
     fireEvent.scroll(scroller);
     await screen.findByTestId('chat-jump-to-bottom');
-
-    scrollToIndexSpy.mockClear();
     act(() => {
       useChatStore.setState((s) => ({
         userSentSeqByAgent: { ...s.userSentSeqByAgent, 'bot-scroll': 1 },
@@ -301,11 +298,7 @@ describe('Milestone M3c — Deep R3 UX Alignment', () => {
       }));
     });
 
-    await waitFor(() =>
-      expect(scrollToIndexSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ align: 'end', behavior: 'auto' }),
-      ),
-    );
+    await waitFor(() => expect(mockScrollTop).toBe(700));
     expect(screen.queryByTestId('chat-jump-to-bottom')).not.toBeInTheDocument();
   });
 

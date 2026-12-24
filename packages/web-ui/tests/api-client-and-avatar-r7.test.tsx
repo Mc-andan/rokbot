@@ -382,9 +382,6 @@ describe('LivingAvatar & avatar-shapes R7 parity', () => {
     });
     try {
       render(<MarkdownContent content="[Docs](https://example-docs.dev/guide)" />);
-      await waitFor(() => {
-        expect(screen.getByTestId('link-inline-favicon')).toBeInTheDocument();
-      });
       const link = screen.getByRole('link', { name: /Docs/i });
       fireEvent.mouseEnter(link);
       await waitFor(() => {
@@ -392,6 +389,7 @@ describe('LivingAvatar & avatar-shapes R7 parity', () => {
       });
       expect(screen.getByText('Example Docs Guide')).toBeInTheDocument();
       expect(screen.getByTestId('link-hover-favicon')).toBeInTheDocument();
+      expect(screen.getByTestId('link-inline-favicon')).toBeInTheDocument();
     } finally {
       previewSpy.mockRestore();
     }

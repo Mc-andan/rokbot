@@ -261,6 +261,7 @@ describe('Round 28: Colorful Usage & Context, Fluid Orb, Shapes & Silky Chat', (
     expect(screen.getByTestId('sidebar-group-pending')).toBeTruthy();
 
     // Active conversation clock skew: lastMessageAt in future must still classify as read
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const futureTs = Date.now() + 120_000;
     useRosterStore.getState().replaceAgents([
       {

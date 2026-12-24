@@ -108,7 +108,7 @@ describe('Web UI 60fps perf guards', () => {
     );
     expect(container.querySelector('.rok-living-breathe-idle')).toBeNull();
     expect(container.querySelector('.rok-orb-core-drift')).toBeNull();
-    expect(container.querySelector('.rok-orb-satellite')).toBeNull();
+    expect(container.querySelector('.rok-orb-satellite-active')).toBeNull();
 
     const active = render(
       <RokBotLivingAvatar id="work-bot" name="Work" size={40} livingState="working" avatarStyle="orb" />,

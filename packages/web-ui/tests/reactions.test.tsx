@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { BOT_AVATAR_STYLES } from '@rokbot/design-tokens';
 import {
   PICKER_REACTIONS,
   QUICK_REACTIONS,
@@ -248,7 +249,7 @@ describe('NewBotDialog flagship', () => {
     expect(screen.getByTestId('new-bot-avatar-preview')).toBeInTheDocument();
     expect(screen.getByTestId('new-bot-shapes').querySelectorAll('button')).toHaveLength(20);
     expect(screen.getByTestId('new-bot-colors').querySelectorAll('button')).toHaveLength(12);
-    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
+    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(BOT_AVATAR_STYLES.length);
     expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
     expect(screen.getByTestId('new-bot-style-orb')).toHaveAttribute('aria-pressed', 'true');
 

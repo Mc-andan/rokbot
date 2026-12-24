@@ -556,11 +556,11 @@ describe('Phase A Parity (Domains 2–4)', () => {
       />,
     );
 
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-m-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-m-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-mark-unread'));
     expect(useChatStore.getState().unreadDividerEntryIdByAgent['bot-1']).toBe('m-1');
 
-    fireEvent.contextMenu(screen.getByTestId('transcript-entry-m-1'));
+    fireEvent.contextMenu(screen.getByTestId('transcript-entry-m-1').querySelector('.rok-go-bubble')!);
     await userEvent.click(screen.getByTestId('message-action-fullscreen'));
     expect(screen.getByTestId('message-fullscreen-modal')).toBeInTheDocument();
 

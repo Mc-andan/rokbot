@@ -49,6 +49,36 @@ describe('local-cache & transport', () => {
           isGroup: false,
           memberIds: [],
         },
+        {
+          id: 'bot-large-avatar',
+          name: 'Bot Large',
+          title: '',
+          description: '',
+          role: 'assistant',
+          avatarDataUrl: `data:image/png;base64,${'A'.repeat(12_500)}`,
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          isActive: false,
+          isRunning: false,
+          isComposingMessage: false,
+          lastEntry: null,
+          lastMessageId: null,
+          lastMessagePreview: null,
+          lastMessagePreviewSource: null,
+          lastMessageAuthorId: null,
+          newestEntryId: null,
+          hasUnread: false,
+          unreadCount: 0,
+          lastViewedAt: 0,
+          lastActivityAt: 0,
+          awaitingUserResponse: null,
+          notificationsEnabled: false,
+          notifyOnUpdatesEnabled: true,
+          isHiddenFromSidebar: false,
+          origin: 'user',
+          isGroup: false,
+          memberIds: [],
+        },
       ],
       hostSettings: { pinnedAgentIds: ['bot-1'] },
     });
@@ -56,8 +86,9 @@ describe('local-cache & transport', () => {
     const snap = cache.readHomeSnapshot();
     expect(snap).not.toBeNull();
     expect(snap!.isStale7d).toBe(false);
-    // Inline avatarDataUrl stripped per UX_SPEC §9.1
-    expect(snap!.snapshot.agents[0]?.avatarDataUrl).toBeNull();
+    // Small inline avatarDataUrl (< 12 KB) preserved for instant cold-start; oversized stripped
+    expect(snap!.snapshot.agents[0]?.avatarDataUrl).toBe('data:image/png;base64,INLINE');
+    expect(snap!.snapshot.agents[1]?.avatarDataUrl).toBeNull();
 
     // Draft & section persistence
     cache.writeDraft('bot-1', { text: 'hello draft', attachments: [], updatedAt: Date.now() });

@@ -101,10 +101,11 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     spy.mockClear();
     const clearRes = await call('setAgentAvatarBytes', { id: agentId, pngBase64: '' });
     expect(clearRes.status).toBe(200);
-    expect(clearRes.body.avatarVersion).toBe(3);
+    expect(clearRes.body.avatarVersion).toBeNull();
     expect(clearRes.body.avatarUrl).toBeNull();
     expect(clearRes.body.avatarDataUrl).toBeNull();
     expect(server.db.getAgentRecord(agentId)?.avatarPath).toBeNull();
+    expect(server.db.getAgentRecord(agentId)?.avatarVersion).toBe(3);
 
     // SSE agent-upserted broadcast reflects cleared state immediately
     const upsertCall = spy.mock.calls.find((c) => c[0] === 'agent-upserted' && (c[1] as any)?.activeAgentId === agentId);
@@ -112,7 +113,7 @@ describe('Round 6: /avatars/:id, artistic AI avatars, voice transcript persisten
     const pushedAgent = (upsertCall![1] as any).agent;
     expect(pushedAgent.avatarUrl).toBeNull();
     expect(pushedAgent.avatarDataUrl).toBeNull();
-    expect(pushedAgent.avatarVersion).toBe(3);
+    expect(pushedAgent.avatarVersion).toBeNull();
 
     // GET /avatars/:id now returns 404
     const afterClearRes = await http('GET', `/avatars/${agentId}?v=3`);

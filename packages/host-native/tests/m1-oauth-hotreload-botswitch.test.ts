@@ -104,7 +104,7 @@ describe('Milestone M1: OAuth, Hot-Reload, Per-Bot Model Switching, Webhooks & F
 
     const { server, adminCookie, adminHeaders, adminToken, memberToken } = await setupServer({ fetchImpl: fetchMock });
 
-    // 1. Catalog returns all 6 Magpie-style OAuth providers
+    // 1. Catalog returns all 7 Magpie-style OAuth providers
     const catRes = await fetch(`${server.url}/admin/api/model/oauth/catalog`, { headers: { Cookie: adminCookie } });
     expect(catRes.status).toBe(200);
     const catJson = (await catRes.json()) as { catalog: Array<{ oauthProviderId: string }>; accounts: unknown[] };
@@ -113,6 +113,7 @@ describe('Milestone M1: OAuth, Hot-Reload, Per-Bot Model Switching, Webhooks & F
       'anthropic-claude',
       'google-gemini',
       'github-copilot',
+      'cursor',
       'qwen-portal',
       'custom-oauth',
     ]);

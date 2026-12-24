@@ -293,11 +293,26 @@ class OpenAiResponsesDecoder implements StreamDecoder {
   }
 }
 
+function extractChatGptAccountId(jwt?: string): string | null {
+  if (!jwt) return null;
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+    const authClaim = payload['https://api.openai.com/auth'] as Record<string, unknown> | undefined;
+    const id = authClaim?.chatgpt_account_id;
+    return typeof id === 'string' && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createOpenAiResponsesProvider(
   cfg: ProviderConfig,
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
 ): LlmProvider {
   const url = joinUrl(cfg.baseUrl, '/responses');
+  const isCodexOAuth = cfg.authMode === 'oauth' && cfg.baseUrl.includes('chatgpt.com/backend-api/codex');
 
   return {
     id: cfg.id,
@@ -309,7 +324,11 @@ export function createOpenAiResponsesProvider(
         input,
         stream: true,
       };
-      if (instructions !== undefined) {
+      if (isCodexOAuth) {
+        payload.store = false;
+        payload.instructions =
+          instructions && instructions.trim() ? instructions : 'You are a helpful AI assistant.';
+      } else if (instructions !== undefined) {
         payload.instructions = instructions;
       }
       if (req.tools && req.tools.length > 0) {
@@ -323,16 +342,25 @@ export function createOpenAiResponsesProvider(
       if (req.effort && req.effort !== 'default') {
         payload.reasoning = { effort: req.effort };
       }
-      if (req.maxOutputTokens !== undefined) {
+      if (!isCodexOAuth && req.maxOutputTokens !== undefined) {
         payload.max_output_tokens = req.maxOutputTokens;
       }
-      if (req.temperature !== undefined) {
+      if (!isCodexOAuth && req.temperature !== undefined) {
         payload.temperature = req.temperature;
       }
 
       const headers: Record<string, string> = {};
       if (cfg.apiKey) {
         headers.authorization = `Bearer ${cfg.apiKey}`;
+      }
+      if (isCodexOAuth) {
+        headers.originator = 'codex_cli_rs';
+        headers['OpenAI-Beta'] = 'responses=experimental';
+        headers.Accept = 'text/event-stream';
+        const acctId = extractChatGptAccountId(cfg.apiKey);
+        if (acctId) {
+          headers['ChatGPT-Account-Id'] = acctId;
+        }
       }
       if (cfg.headers) {
         Object.assign(headers, cfg.headers);

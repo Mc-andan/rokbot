@@ -75,6 +75,29 @@ export const ADMIN_STYLES = `
   box-sizing: border-box;
 }
 
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-muted);
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -193,10 +216,44 @@ button, input, select, textarea {
   animation: rok-breathe 3.2s ease-in-out infinite;
 }
 
+@keyframes rok-orb-core-drift {
+  0%, 100% { transform: translate(-4px, -3px) scale(0.96); opacity: 0.78; }
+  50% { transform: translate(5px, 4px) scale(1.06); opacity: 0.96; }
+}
+
+@keyframes rok-orbit-spin-rev {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
 .rok-logo-orbit {
   transform-box: fill-box;
   transform-origin: center;
   animation: rok-orbit-spin 12s linear infinite;
+}
+
+.rok-orb-core {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: rok-orb-core-drift 4.6s ease-in-out infinite;
+}
+
+.rok-orb-orbit {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: rok-orbit-spin 7.2s linear infinite;
+}
+
+.rok-orb-orbit-rev {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: rok-orbit-spin-rev 10.6s linear infinite;
+}
+
+.rok-orb-orbit-slow {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: rok-orbit-spin 14.2s linear infinite;
 }
 
 .rok-beacon {
@@ -232,6 +289,11 @@ button, input, select, textarea {
   align-items: center;
   gap: 8px;
   z-index: 10;
+}
+
+.auth-topbar .rok-select {
+  width: auto;
+  min-width: 126px;
 }
 
 .auth-card {
@@ -451,21 +513,36 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
+}
+
+.sidebar-controls #sbThemeBtn {
+  flex: 0 0 auto;
+}
+
+.sidebar-controls .rok-select {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .pill-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 5px 10px;
+  height: 32px;
+  line-height: 1;
+  padding: 0 11px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background-color: var(--bg-card);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .pill-btn:hover {
@@ -476,6 +553,354 @@ button, input, select, textarea {
   background-color: var(--accent);
   color: var(--accent-text);
   border-color: var(--accent);
+}
+
+/* Custom Select Dropdown (Zero Native Controls) */
+.rok-select {
+  position: relative;
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.rok-select-native {
+  position: absolute !important;
+  opacity: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  pointer-events: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+}
+
+.rok-select-btn {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--border);
+  background-color: var(--bg-surface-2);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.rok-select-btn:hover {
+  border-color: var(--text-muted);
+}
+
+.rok-select-btn:focus-visible,
+.rok-select-btn[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--accent);
+  background-color: var(--bg-card);
+}
+
+.rok-select-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rok-select.rok-select-pill .rok-select-btn {
+  height: 32px;
+  border-radius: 999px;
+  padding: 0 9px 0 12px;
+  font-size: 12px;
+  background-color: var(--bg-card);
+}
+
+.rok-select-label {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rok-select-chev {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rok-select-btn[aria-expanded="true"] .rok-select-chev {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+@keyframes rok-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.rok-select-menu {
+  position: fixed;
+  z-index: 120;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 14px 40px var(--shadow-ambient);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  animation: rok-pop-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rok-select-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background-color: var(--bg-surface-2);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rok-select-search:focus {
+  border-color: var(--accent);
+  background-color: var(--bg-card);
+}
+
+.rok-select-list {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rok-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.rok-select-option:hover,
+.rok-select-option.is-active {
+  background-color: var(--bg-surface-2);
+}
+
+.rok-select-option.is-selected {
+  font-weight: 600;
+}
+
+.rok-select-option-label {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rok-select-check {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.rok-select-empty {
+  padding: 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Custom Checkbox */
+.rok-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  line-height: 1.3;
+}
+
+.rok-check input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.rok-check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border);
+  background-color: var(--bg-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent-text);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rok-check:hover .rok-check-box {
+  border-color: var(--text-muted);
+}
+
+.rok-check input:checked + .rok-check-box {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.rok-check input:focus-visible + .rok-check-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.rok-check-box svg {
+  width: 11px;
+  height: 11px;
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 100ms ease, transform 120ms ease;
+}
+
+.rok-check input:checked + .rok-check-box svg {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Custom File Picker */
+.rok-file-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+
+.rok-file-native {
+  position: absolute !important;
+  opacity: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  pointer-events: none !important;
+}
+
+.rok-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.rok-file-btn:hover {
+  background-color: var(--bg-surface-2);
+}
+
+.rok-file-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* OAuth Wizard Cards */
+.oauth-step-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background-color: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 10px;
+}
+
+.oauth-code-box {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background-color: var(--bg-card);
+  border: 1px dashed var(--border);
+  user-select: all;
+}
+
+.oauth-hint-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-2);
+  color: var(--text-secondary);
+}
+
+.oauth-hint-bar.ok {
+  background-color: var(--success-bg);
+  border-color: rgba(22, 163, 74, 0.25);
+  color: var(--success);
+}
+
+.oauth-adv-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.oauth-adv-toggle:hover {
+  color: var(--text-primary);
 }
 
 .user-strip {
@@ -614,6 +1039,7 @@ button, input, select, textarea {
   color: var(--accent-text);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: opacity 120ms ease, transform 100ms ease, background-color 120ms ease;
 }
@@ -679,6 +1105,7 @@ button, input, select, textarea {
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
   background-color: var(--bg-surface-2);
   color: var(--text-secondary);
 }
@@ -1022,6 +1449,7 @@ tr:last-child td {
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
 }

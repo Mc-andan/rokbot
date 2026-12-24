@@ -150,7 +150,7 @@ fun RokBotLivingAvatar(
     val isDark = colors.isDark
     val effectiveState = livingState ?: if (isActive) BotLivingState.WORKING else BotLivingState.IDLE
     val activeFlag = effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.DROWSY
-    val shouldRunLoop = !reducedMotion && (effectiveState != BotLivingState.IDLE || idleAnimated)
+    val shouldRunLoop = !reducedMotion && (effectiveState != BotLivingState.IDLE || idleAnimated || (style == BotAvatarStyle.orb && size >= 20.dp))
 
     val cycleMs = when (effectiveState) {
         BotLivingState.IDLE -> 7200
@@ -233,7 +233,8 @@ fun RokBotLivingAvatar(
                     val cycleNorm = progressState?.value ?: 0.15f
                     val phase = cycleNorm * (2f * PI).toFloat()
                     val t = phase.toDouble()
-                    val blink = if (!shouldRunLoop || (effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.LISTENING && effectiveState != BotLivingState.STREAMING)) {
+                    val allowBlink = shouldRunLoop && (effectiveState != BotLivingState.IDLE || idleAnimated)
+                    val blink = if (!allowBlink || (effectiveState != BotLivingState.IDLE && effectiveState != BotLivingState.LISTENING && effectiveState != BotLivingState.STREAMING)) {
                         0f
                     } else {
                         computeIrregularBlink(id, cycleNorm)
@@ -620,8 +621,32 @@ private fun DrawScope.drawOrbStyle(
         if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         if (sx != 1f || sy != 1f) scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Clean luminous 2-stop 135 deg fluid gradient via single hardware-friendly drawPath
+        // Clean luminous 2-stop 135 deg fluid gradient + drifting fluid core + soft specular sheen
         drawPath(path = path, brush = brush)
+        clipPath(path) {
+            val coreCenter = Offset(
+                x = (0.46f + 0.06f * cos(t).toFloat()) * s,
+                y = (0.42f + 0.05f * sin(t).toFloat()) * s
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.28f),
+                        pal.accent.copy(alpha = 0.12f),
+                        Color.Transparent
+                    ),
+                    center = coreCenter,
+                    radius = 0.42f * s
+                ),
+                radius = 0.42f * s,
+                center = coreCenter
+            )
+            drawOval(
+                color = Color.White.copy(alpha = 0.18f),
+                topLeft = Offset(0.18f * s, 0.14f * s),
+                size = Size(0.36f * s, 0.20f * s)
+            )
+        }
 
         drawLivingFace(
             u = u,
@@ -630,6 +655,61 @@ private fun DrawScope.drawOrbStyle(
             blink = blink,
             livingState = livingState,
             eyeColor = eyeColor
+        )
+    }
+
+    // 3 flowing orbiting luminous particle dots safely inside 0..s box
+    if (s >= 18f * density) {
+        val cx = s * 0.5f
+        val cy = s * 0.5f
+        fun drawParticle(angleRad: Double, orbitR: Float, haloR: Float, coreR: Float, haloColor: Color, haloAlpha: Float, coreAlpha: Float) {
+            val px = cx + cos(angleRad).toFloat() * orbitR
+            val py = cy + sin(angleRad).toFloat() * orbitR
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        haloColor.copy(alpha = haloAlpha),
+                        haloColor.copy(alpha = haloAlpha * 0.3f),
+                        Color.Transparent
+                    ),
+                    center = Offset(px, py),
+                    radius = haloR
+                ),
+                radius = haloR,
+                center = Offset(px, py)
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = coreAlpha),
+                radius = coreR,
+                center = Offset(px, py)
+            )
+        }
+        drawParticle(
+            angleRad = t - PI / 2.0,
+            orbitR = 0.39f * s,
+            haloR = 0.085f * s,
+            coreR = 0.030f * s,
+            haloColor = Color.White,
+            haloAlpha = 0.78f,
+            coreAlpha = 1f
+        )
+        drawParticle(
+            angleRad = -t * 0.72 + 1.4,
+            orbitR = 0.37f * s,
+            haloR = 0.058f * s,
+            coreR = 0.021f * s,
+            haloColor = pal.accent,
+            haloAlpha = 0.68f,
+            coreAlpha = 0.92f
+        )
+        drawParticle(
+            angleRad = t * 0.55 + 3.6,
+            orbitR = 0.41f * s,
+            haloR = 0.048f * s,
+            coreR = 0.017f * s,
+            haloColor = Color.White,
+            haloAlpha = 0.58f,
+            coreAlpha = 0.85f
         )
     }
 }

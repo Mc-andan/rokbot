@@ -821,7 +821,7 @@ describe('Milestone M1: OAuth, Hot-Reload, Per-Bot Model Switching, Webhooks & F
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      if (u === 'https://auth.openai.com/api/accounts/oauth/token') {
+      if (u === 'https://auth.openai.com/oauth/token') {
         return new Response(JSON.stringify({ access_token: 'tok-lan-1', refresh_token: 'ref-lan-1', expires_in: 3600 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -848,7 +848,7 @@ describe('Milestone M1: OAuth, Hot-Reload, Per-Bot Model Switching, Webhooks & F
       });
       expect(lanStartRes.status).toBe(200);
       lanStart = (await lanStartRes.json()) as { sessionId: string; redirectUri: string; state: string };
-      expect(lanStart.redirectUri).toBe('http://192.168.31.169:18990/oauth/callback');
+      expect(lanStart.redirectUri).toBe('http://localhost:1455/auth/callback');
     } finally {
       if (prevPublicUrl === undefined) delete process.env.ROKBOT_PUBLIC_URL;
       else process.env.ROKBOT_PUBLIC_URL = prevPublicUrl;

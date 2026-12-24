@@ -257,13 +257,13 @@ const LivingStyleSvg: React.FC<{
         <stop offset="100%" stopColor={orbEnd} />
       </radialGradient>
       <radialGradient id={`${uid}-orb-core`} cx="46%" cy="42%" r="54%">
-        <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.06" />
-        <stop offset="55%" stopColor={highlight} stopOpacity="0.03" />
+        <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.30" />
+        <stop offset="55%" stopColor={highlight} stopOpacity="0.12" />
         <stop offset="100%" stopColor="#FFFDF9" stopOpacity="0" />
       </radialGradient>
       <radialGradient id={`${uid}-orb-sat-glow`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.72" />
-        <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.22" />
+        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.85" />
+        <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.30" />
         <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
       </radialGradient>
       <radialGradient id={`${uid}-gloss`} cx="36%" cy="28%" r="58%">
@@ -531,7 +531,7 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Official Default: 'orb' (studio matte fluid tint, drifting core, orbiting satellite)
+  // Canonical #1 Official Default: 'orb' (studio matte fluid tint, drifting core, specular sheen, 3 flowing orbiting particles)
   const isOrbActive = isThinkingAnim || livingState === 'streaming' || livingState === 'listening';
   return (
     <svg
@@ -549,15 +549,19 @@ const LivingStyleSvg: React.FC<{
           <circle
             cx="46"
             cy="42"
-            r="38"
+            r="40"
             fill={`url(#${uid}-orb-core)`}
-            className={
-              isOrbActive
-                ? 'rok-orb-core-drift rok-orb-core-drift-active'
-                : shouldAnimateIdle
-                  ? 'rok-orb-core-drift'
-                  : undefined
-            }
+            className={isOrbActive ? 'rok-orb-core-drift rok-orb-core-drift-active' : 'rok-orb-core-drift'}
+          />
+          <ellipse
+            cx="36"
+            cy="26"
+            rx="22"
+            ry="12"
+            transform="rotate(-18 36 26)"
+            fill="#FFFFFF"
+            fillOpacity="0.18"
+            className="rok-orb-specular"
           />
         </g>
         <path
@@ -568,19 +572,21 @@ const LivingStyleSvg: React.FC<{
           strokeLinejoin="round"
         />
         {renderCalibratedFace()}
-        {size >= 24 && (
-          <g
-            className={
-              isOrbActive
-                ? 'rok-orb-satellite rok-orb-satellite-active'
-                : shouldAnimateIdle
-                  ? 'rok-orb-satellite'
-                  : undefined
-            }
-          >
-            <circle cx="50" cy="12" r="9" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.88" />
-            <circle cx="50" cy="12" r="2.8" fill="#FFFFFF" />
-          </g>
+        {size >= 20 && (
+          <>
+            <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
+              <circle cx="50" cy="11" r="7.5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.92" />
+              <circle cx="50" cy="11" r="2.9" fill="#FFFFFF" />
+            </g>
+            <g className={isOrbActive ? 'rok-orb-satellite-2 rok-orb-satellite-2-active' : 'rok-orb-satellite-2'}>
+              <circle cx="85" cy="56" r="5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.72" />
+              <circle cx="85" cy="56" r="2.0" fill={highlight} />
+            </g>
+            <g className={isOrbActive ? 'rok-orb-satellite-3 rok-orb-satellite-3-active' : 'rok-orb-satellite-3'}>
+              <circle cx="19" cy="72" r="4.2" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.64" />
+              <circle cx="19" cy="72" r="1.6" fill="#FFFFFF" opacity="0.9" />
+            </g>
+          </>
         )}
       </g>
     </svg>

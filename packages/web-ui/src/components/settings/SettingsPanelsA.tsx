@@ -388,12 +388,20 @@ export const AccountSettingsPanel: React.FC = () => {
   ];
 
   const handleSelectBotStyle = (_choiceKey: string, styleId: BotAvatarStyleId) => {
-    if (styleId === defaultBotAvatarStyle) return;
+    const nonGroupAgents = useRosterStore.getState().agents.filter((a) => !a.isGroup);
+    const hasMismatch = nonGroupAgents.some(
+      (a) => (a as { avatarStyle?: string }).avatarStyle !== styleId,
+    );
+    if (styleId === defaultBotAvatarStyle && !hasMismatch) return;
     setDefaultBotAvatarStyle(styleId);
     useRosterStore.setState((s) => ({
       agents: s.agents.map((a) => (a.isGroup ? a : ({ ...a, avatarStyle: styleId } as typeof a))),
     }));
-    if (selectedAgent && !selectedAgent.isGroup) {
+    if (nonGroupAgents.length > 0) {
+      void Promise.allSettled(
+        nonGroupAgents.map((a) => api.setAgentAvatarStyle(a.id, styleId)),
+      );
+    } else if (selectedAgent && !selectedAgent.isGroup) {
       void api.setAgentAvatarStyle(selectedAgent.id, styleId).catch(() => undefined);
     }
     pushToast(bi('Bot 图标风格已更新', 'Bot icon style updated', lang), 'success');

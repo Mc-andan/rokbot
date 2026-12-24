@@ -205,7 +205,10 @@ export class HostServer {
       pairRateLimit: opts.pairRateLimit,
     });
     this.bus = new EventBus(this.db, { keepaliveMs: opts.keepaliveMs });
-    this.modelOAuth = new ModelOAuthManager(this.db, opts.fetchImpl);
+    this.modelOAuth = new ModelOAuthManager(this.db, opts.fetchImpl, {
+      onCompleted: () => this.hotReloadConfig('models'),
+      enableLoopbackListeners: process.env.VITEST !== 'true',
+    });
     this.router = new ModelRouter(this.db, {
       forceDemo: opts.forceDemoLlm,
       fetchImpl: opts.fetchImpl,
@@ -441,6 +444,7 @@ export class HostServer {
     this.kernel.proactive.stop();
     this.updates.stop();
     this.agyBridge.stop();
+    this.modelOAuth.close();
     this.agyRuntime.tunnelHub.closeAll();
     this.agyRuntime.tailcatForwarder.closeAll();
     await this.agyRuntime.localProxy.stop();

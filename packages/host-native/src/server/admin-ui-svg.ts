@@ -269,12 +269,30 @@ export const ADMIN_SVG_JS = `
       return (
         '<svg viewBox="0 0 100 100" width="' + size + '" height="' + size + '" data-avatar-style="orb" data-avatar-shape="' + shapeId + '" class="rok-living-logo" aria-hidden="true">' +
         defs +
+        '<radialGradient id="' + uid + '-core" cx="46%" cy="42%" r="54%">' +
+        '<stop offset="0%" stop-color="#FFFDF9" stop-opacity="0.30"/>' +
+        '<stop offset="55%" stop-color="' + highlight + '" stop-opacity="0.12"/>' +
+        '<stop offset="100%" stop-color="#FFFDF9" stop-opacity="0"/>' +
+        '</radialGradient>' +
         '<g class="rok-logo-breathe">' +
         body +
+        '<g clip-path="url(#' + uid + '-clip)">' +
+        '<circle cx="46" cy="42" r="38" fill="url(#' + uid + '-core)" class="rok-orb-core"/>' +
+        '</g>' +
         '<g transform="translate(40.5 52) rotate(-24)"><rect x="-4.6" y="-11" width="9.2" height="22" rx="4.6" fill="#FFFFFF"/></g>' +
         '<g transform="translate(59.5 48) rotate(-24)"><rect x="-4.6" y="-9" width="9.2" height="18" rx="4.6" fill="#FFFFFF"/></g>' +
-        '<circle cx="84" cy="24" r="6.2" fill="' + highlight + '" fill-opacity="0.34"/>' +
-        '<circle cx="84" cy="24" r="3.8" fill="' + highlight + '" class="rok-beacon"/>' +
+        '</g>' +
+        '<g class="rok-orb-orbit">' +
+        '<circle cx="50" cy="11" r="6.8" fill="' + highlight + '" fill-opacity="0.34"/>' +
+        '<circle cx="50" cy="11" r="2.9" fill="#FFFFFF"/>' +
+        '</g>' +
+        '<g class="rok-orb-orbit-rev">' +
+        '<circle cx="85" cy="56" r="4.6" fill="' + highlight + '" fill-opacity="0.28"/>' +
+        '<circle cx="85" cy="56" r="2.0" fill="' + highlight + '"/>' +
+        '</g>' +
+        '<g class="rok-orb-orbit-slow">' +
+        '<circle cx="19" cy="72" r="3.9" fill="#FFFFFF" fill-opacity="0.24"/>' +
+        '<circle cx="19" cy="72" r="1.6" fill="#FFFFFF"/>' +
         '</g>' +
         '</svg>'
       );

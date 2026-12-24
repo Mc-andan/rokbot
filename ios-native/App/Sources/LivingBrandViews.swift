@@ -455,6 +455,16 @@ struct RokBotLivingAvatar: View {
             }
         }
         .frame(width: size, height: size)
+        .overlay {
+            if style == .orb && size >= 18 {
+                OrbFlowingParticlesOverlay(
+                    size: size,
+                    highlight: paletteColors.highlight,
+                    isActive: state != .idle && state != .finished,
+                    reduceMotion: reduceMotion
+                )
+            }
+        }
         .accessibilityLabel(name)
         .onChange(of: pokeCount) { _, next in
             guard next > 0 else { return }
@@ -727,6 +737,23 @@ struct RokBotLivingAvatar: View {
 
             let bodyRect = CGRect(x: 0, y: 0, width: s, height: s)
             drawShapeBody(in: &bodyCtx, rect: bodyRect, twoStopDiagonal: true)
+            let orbPath = shapeKind.path(in: bodyRect)
+            var orbGlowCtx = bodyCtx
+            orbGlowCtx.clip(to: orbPath)
+            let coreCenter = CGPoint(x: s * 0.46, y: s * 0.42)
+            orbGlowCtx.fill(
+                Path(ellipseIn: CGRect(x: coreCenter.x - s * 0.40, y: coreCenter.y - s * 0.40, width: s * 0.80, height: s * 0.80)),
+                with: .radialGradient(
+                    Gradient(colors: [Color.white.opacity(0.24), highlight.opacity(0.10), .clear]),
+                    center: coreCenter,
+                    startRadius: 0,
+                    endRadius: s * 0.40
+                )
+            )
+            orbGlowCtx.fill(
+                Path(ellipseIn: CGRect(x: s * 0.18, y: s * 0.14, width: s * 0.36, height: s * 0.20)),
+                with: .color(Color.white.opacity(0.18))
+            )
 
             let faceCx = (50.0 + cal.cxOffset) * sc
             let faceCy = cal.cy * sc
@@ -1036,7 +1063,31 @@ private enum IdleAvatarRasterCache {
 
             switch style {
             case .orb:
-                fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: true)
+                let orbRect = CGRect(x: 0, y: 0, width: s, height: s)
+                fillBody(in: orbRect, twoStopDiagonal: true)
+                let orbBodyPath = shapeKind.path(in: orbRect).cgPath
+                cg.saveGState()
+                cg.addPath(orbBodyPath)
+                cg.clip()
+                let coreCenter = CGPoint(x: s * 0.46, y: s * 0.42)
+                let coreColors = [
+                    UIColor.white.withAlphaComponent(0.24).cgColor,
+                    colors.highlightUI.withAlphaComponent(0.10).cgColor,
+                    UIColor.clear.cgColor
+                ] as CFArray
+                if let coreGrad = CGGradient(colorsSpace: colorSpace, colors: coreColors, locations: [0.0, 0.55, 1.0]) {
+                    cg.drawRadialGradient(
+                        coreGrad,
+                        startCenter: coreCenter,
+                        startRadius: 0,
+                        endCenter: coreCenter,
+                        endRadius: s * 0.40,
+                        options: []
+                    )
+                }
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.18).cgColor)
+                cg.fillEllipse(in: CGRect(x: s * 0.18, y: s * 0.14, width: s * 0.36, height: s * 0.20))
+                cg.restoreGState()
                 drawPillEyes(cx: (50.0 + cal.cxOffset) * sc, cy: cal.cy * sc, spread: cal.spread * sc, eyeScale: cal.scale)
             case .chassis:
                 fillBody(in: CGRect(x: 0, y: 0, width: s, height: s), twoStopDiagonal: false)
@@ -1111,6 +1162,89 @@ private enum IdleAvatarRasterCache {
         }
         cache.setObject(img, forKey: key, cost: max(1, px * px * 4))
         return img
+    }
+}
+
+private struct OrbFlowingParticlesOverlay: View {
+    let size: CGFloat
+    let highlight: Color
+    let isActive: Bool
+    let reduceMotion: Bool
+
+    @State private var orbiting = false
+
+    private func particleDot(coreSize: CGFloat, haloSize: CGFloat, haloColor: Color, haloOpacity: Double, coreOpacity: Double) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [haloColor.opacity(haloOpacity), haloColor.opacity(haloOpacity * 0.28), .clear],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: haloSize / 2
+                    )
+                )
+                .frame(width: haloSize, height: haloSize)
+            Circle()
+                .fill(Color.white.opacity(coreOpacity))
+                .frame(width: coreSize, height: coreSize)
+        }
+    }
+
+    var body: some View {
+        let r1 = size * 0.39
+        let r2 = size * 0.37
+        let r3 = size * 0.41
+        ZStack {
+            particleDot(
+                coreSize: max(2.2, size * 0.060),
+                haloSize: max(5.4, size * 0.17),
+                haloColor: .white,
+                haloOpacity: 0.80,
+                coreOpacity: 1.0
+            )
+            .offset(y: -r1)
+            .rotationEffect(.degrees(orbiting ? 360 : 0))
+            .animation(
+                reduceMotion ? nil : .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false),
+                value: orbiting
+            )
+
+            particleDot(
+                coreSize: max(1.8, size * 0.044),
+                haloSize: max(4.2, size * 0.12),
+                haloColor: highlight,
+                haloOpacity: 0.72,
+                coreOpacity: 0.92
+            )
+            .offset(x: r2)
+            .rotationEffect(.degrees(orbiting ? 0 : 360))
+            .animation(
+                reduceMotion ? nil : .linear(duration: isActive ? 4.0 : 10.6).repeatForever(autoreverses: false),
+                value: orbiting
+            )
+
+            particleDot(
+                coreSize: max(1.4, size * 0.035),
+                haloSize: max(3.6, size * 0.10),
+                haloColor: .white,
+                haloOpacity: 0.60,
+                coreOpacity: 0.85
+            )
+            .offset(x: -r3 * 0.70, y: r3 * 0.71)
+            .rotationEffect(.degrees(orbiting ? 360 : 0))
+            .animation(
+                reduceMotion ? nil : .linear(duration: isActive ? 5.2 : 14.0).repeatForever(autoreverses: false),
+                value: orbiting
+            )
+        }
+        .frame(width: size, height: size)
+        .allowsHitTesting(false)
+        .onAppear {
+            if !reduceMotion && !orbiting {
+                orbiting = true
+            }
+        }
     }
 }
 

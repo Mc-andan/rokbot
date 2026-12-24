@@ -133,7 +133,7 @@ describe('Acceptance R1 & R2: Host OAuth, Hot-Reload, Per-Bot Switching, and Adm
         );
       }
 
-      if (url === 'https://auth.openai.com/api/accounts/oauth/token') {
+      if (url === 'https://auth.openai.com/oauth/token') {
         return new Response(
           JSON.stringify({
             access_token: makeJwtWithEmail('codex-user@example.com'),
@@ -434,19 +434,37 @@ describe('Acceptance R1 & R2: Host OAuth, Hot-Reload, Per-Bot Switching, and Adm
     expect(poll2.account.status).toBe('connected');
     expect(poll2.account.accountLabel).toContain('GitHub Copilot');
 
-    // 7. Regression: LAN ROKBOT_PUBLIC_URL (http://192.168.31.169:18990) must succeed 200 on default OAuth start (PKCE & Device)
+    // 7. Regression: openai-codex keeps registered loopback callback even with LAN ROKBOT_PUBLIC_URL;
+    //    custom-oauth falls back to LAN ROKBOT_PUBLIC_URL/oauth/callback cleanly
     const prevPublicUrl = process.env.ROKBOT_PUBLIC_URL;
     process.env.ROKBOT_PUBLIC_URL = 'http://192.168.31.169:18990';
     try {
-      const lanPkceRes = await fetch(`${server.url}/admin/api/model/oauth/start`, {
+      const codexRes = await fetch(`${server.url}/admin/api/model/oauth/start`, {
         method: 'POST',
         headers: { Cookie: adminCookie, 'Content-Type': 'application/json', 'x-rokbot-csrf': '1' },
         body: JSON.stringify({ oauthProviderId: 'openai-codex' }),
       });
-      expect(lanPkceRes.status).toBe(200);
-      const lanPkce = (await lanPkceRes.json()) as { ok: boolean; redirectUri: string };
-      expect(lanPkce.ok).toBe(true);
-      expect(lanPkce.redirectUri).toBe('http://192.168.31.169:18990/oauth/callback');
+      expect(codexRes.status).toBe(200);
+      const codexStart = (await codexRes.json()) as { ok: boolean; redirectUri: string; authorizeUrl: string };
+      expect(codexStart.ok).toBe(true);
+      expect(codexStart.redirectUri).toBe('http://localhost:1455/auth/callback');
+      expect(codexStart.authorizeUrl).toContain('originator=codex_cli_rs');
+
+      const lanCustomRes = await fetch(`${server.url}/admin/api/model/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: adminCookie, 'Content-Type': 'application/json', 'x-rokbot-csrf': '1' },
+        body: JSON.stringify({
+          oauthProviderId: 'custom-oauth',
+          authUrl: 'https://idp.example.com/authorize',
+          tokenUrl: 'https://idp.example.com/token',
+          baseUrl: 'https://llm.example.com/v1',
+          clientId: 'lan-cid-1',
+        }),
+      });
+      expect(lanCustomRes.status).toBe(200);
+      const lanCustom = (await lanCustomRes.json()) as { ok: boolean; redirectUri: string };
+      expect(lanCustom.ok).toBe(true);
+      expect(lanCustom.redirectUri).toBe('http://192.168.31.169:18990/oauth/callback');
 
       const lanDevRes = await fetch(`${server.url}/admin/api/model/oauth/start`, {
         method: 'POST',

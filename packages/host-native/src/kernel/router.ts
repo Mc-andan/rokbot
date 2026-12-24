@@ -458,6 +458,20 @@ export class ModelRouter {
     return out;
   }
 
+  private buildOAuthHeaders(oauthProviderId?: string): Record<string, string> | undefined {
+    if (oauthProviderId === 'github-copilot') {
+      return {
+        'Editor-Version': 'vscode/1.99.3',
+        'Editor-Plugin-Version': 'copilot-chat/0.26.7',
+        'User-Agent': 'GitHubCopilotChat/0.26.7',
+        'Copilot-Integration-Id': 'vscode-chat',
+        'Openai-Intent': 'conversation-panel',
+        'X-GitHub-Api-Version': '2025-04-01',
+      };
+    }
+    return undefined;
+  }
+
   private async buildProviderForCandidate(
     cand: ResolvedCandidate,
     forceRefresh = false,
@@ -479,6 +493,7 @@ export class ModelRouter {
         const msg = err instanceof Error ? err.message : String(err);
         throw new ProviderError(msg, 401, false, provCfg.id);
       }
+      const oauthHeaders = this.buildOAuthHeaders(provCfg.oauthProviderId);
       return createProvider(
         {
           id: provCfg.id,
@@ -487,6 +502,7 @@ export class ModelRouter {
           baseUrl: provCfg.baseUrl,
           apiKey: token,
           authMode: 'oauth',
+          ...(oauthHeaders ? { headers: oauthHeaders } : {}),
         },
         this.opts.fetchImpl,
       );
@@ -693,6 +709,7 @@ export class ModelRouter {
     if (!opts.profileId && opts.baseUrl) pid = 'inline-profile';
 
     const useDemo = baseUrl === 'demo://local' || apiFormat === 'demo';
+    const oauthHeaders = isOAuth ? this.buildOAuthHeaders(savedProvider?.oauthProviderId) : undefined;
     const buildTestProvider = (tok?: string) =>
       useDemo
         ? new DemoLlmProvider(providerId, 0)
@@ -704,6 +721,7 @@ export class ModelRouter {
               baseUrl,
               ...(tok ? { apiKey: tok } : {}),
               ...(isOAuth ? { authMode: 'oauth' as const } : {}),
+              ...(oauthHeaders ? { headers: oauthHeaders } : {}),
             },
             this.opts.fetchImpl,
           );
@@ -844,6 +862,7 @@ export class ModelRouter {
         }
         return joinUrl(trimmed, '/models');
       })();
+      const oauthHeaders = isOAuth ? this.buildOAuthHeaders(provider?.oauthProviderId) : undefined;
       const buildHeaders = (tok?: string): Record<string, string> => {
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (apiFormat === 'anthropic') {
@@ -856,6 +875,9 @@ export class ModelRouter {
           }
         } else if (tok) {
           headers.Authorization = `Bearer ${tok}`;
+        }
+        if (oauthHeaders) {
+          Object.assign(headers, oauthHeaders);
         }
         return headers;
       };

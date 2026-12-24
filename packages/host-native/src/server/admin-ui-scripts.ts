@@ -133,7 +133,7 @@ export const ADMIN_SCRIPTS = `
     var opts = SUPPORTED_LOCALES.map(function (entry) {
       return '<option value="' + esc(entry[0]) + '"' + (cur === entry[0] ? ' selected' : '') + '>' + esc(entry[1]) + '</option>';
     }).join('');
-    return '<select id="' + esc(id) + '" class="select" style="height:30px;padding:0 8px;font-size:12px;border-radius:999px;min-width:110px">' + opts + '</select>';
+    return '<select id="' + esc(id) + '" class="select" data-select-pill="1">' + opts + '</select>';
   }
 
   var state = {
@@ -142,6 +142,11 @@ export const ADMIN_SCRIPTS = `
     page: localStorage.getItem(NAV_KEY) || 'overview',
     authenticated: false,
     initialized: true,
+    legacyMigrateTab: 'remote',
+    legacyMigratePreview: null,
+    legacyMigrateResult: null,
+    legacyMigrateBusy: false,
+    legacyMigrateOverrides: {},
     user: null,
     sessionMeta: { publicUrl: '', webLoginUrl: '/web/login', webClientAvailable: true },
     status: { hostVersion: '0.1.0-native', demoLlm: true },
@@ -331,7 +336,301 @@ export const ADMIN_SCRIPTS = `
     }
   }
 
+  var CHECK_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2.2 6.2 4.8 8.8 9.8 3.2"/></svg>';
+  var CHEV_SVG = '<svg class="rok-select-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg>';
+  var activeCustomSelectCleanup = null;
+
+  function closeAllCustomSelects() {
+    if (activeCustomSelectCleanup) {
+      var fn = activeCustomSelectCleanup;
+      activeCustomSelectCleanup = null;
+      fn();
+    }
+  }
+
+  function enhanceCustomSelects(container) {
+    var scope = container || document;
+    var selects = scope.querySelectorAll('select.select:not([data-rok-enhanced])');
+    for (var i = 0; i < selects.length; i++) {
+      (function (sel) {
+        sel.setAttribute('data-rok-enhanced', '1');
+        var isPill = sel.getAttribute('data-select-pill') === '1' || (sel.style.borderRadius && sel.style.borderRadius.indexOf('999') !== -1);
+        var wrap = document.createElement('div');
+        wrap.className = 'rok-select' + (isPill ? ' rok-select-pill' : '');
+        var layoutProps = ['flex', 'width', 'minWidth', 'maxWidth'];
+        for (var p = 0; p < layoutProps.length; p++) {
+          var prop = layoutProps[p];
+          if (sel.style[prop]) {
+            wrap.style[prop] = sel.style[prop];
+            sel.style[prop] = '';
+          }
+        }
+        if (sel.parentNode) {
+          sel.parentNode.insertBefore(wrap, sel);
+        }
+        wrap.appendChild(sel);
+        sel.classList.add('rok-select-native');
+        sel.setAttribute('tabindex', '-1');
+        sel.setAttribute('aria-hidden', 'true');
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rok-select-btn';
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+        if (sel.disabled) btn.disabled = true;
+
+        var labelSpan = document.createElement('span');
+        labelSpan.className = 'rok-select-label';
+        btn.appendChild(labelSpan);
+        btn.insertAdjacentHTML('beforeend', CHEV_SVG);
+        wrap.appendChild(btn);
+
+        var syncLabel = function () {
+          var opt = sel.options[sel.selectedIndex];
+          labelSpan.textContent = opt ? opt.textContent : '';
+          btn.disabled = sel.disabled;
+        };
+        syncLabel();
+        sel.addEventListener('change', syncLabel);
+
+        var openMenu = function () {
+          if (sel.disabled) return;
+          var alreadyOpen = btn.getAttribute('aria-expanded') === 'true';
+          closeAllCustomSelects();
+          if (alreadyOpen) return;
+
+          var rect = btn.getBoundingClientRect();
+          var menu = document.createElement('div');
+          menu.className = 'rok-select-menu';
+          menu.setAttribute('role', 'listbox');
+          var minW = Math.max(150, Math.round(rect.width));
+          menu.style.minWidth = minW + 'px';
+          menu.style.maxWidth = Math.min(340, window.innerWidth - 16) + 'px';
+
+          var totalOpts = sel.options.length;
+          var searchInput = null;
+          if (totalOpts >= 10) {
+            searchInput = document.createElement('input');
+            searchInput.type = 'text';
+            searchInput.className = 'rok-select-search';
+            searchInput.placeholder = t('搜索选项...', 'Search...');
+            menu.appendChild(searchInput);
+          }
+
+          var listEl = document.createElement('div');
+          listEl.className = 'rok-select-list';
+          menu.appendChild(listEl);
+
+          var activeIdx = -1;
+          var visibleBtns = [];
+
+          var renderOpts = function (filter) {
+            var q = String(filter || '').trim().toLowerCase();
+            listEl.innerHTML = '';
+            visibleBtns = [];
+            activeIdx = -1;
+            var curVal = sel.value;
+            for (var k = 0; k < sel.options.length; k++) {
+              (function (opt) {
+                var txt = String(opt.textContent || '');
+                if (q && txt.toLowerCase().indexOf(q) === -1 && String(opt.value || '').toLowerCase().indexOf(q) === -1) {
+                  return;
+                }
+                var isSel = opt.value === curVal;
+                var optBtn = document.createElement('button');
+                optBtn.type = 'button';
+                optBtn.className = 'rok-select-option' + (isSel ? ' is-selected' : '');
+                optBtn.setAttribute('role', 'option');
+                optBtn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+                if (opt.disabled) optBtn.disabled = true;
+
+                var lbl = document.createElement('span');
+                lbl.className = 'rok-select-option-label';
+                lbl.textContent = txt;
+                optBtn.appendChild(lbl);
+                if (isSel) {
+                  var chk = document.createElement('span');
+                  chk.className = 'rok-select-check';
+                  chk.innerHTML = CHECK_SVG;
+                  optBtn.appendChild(chk);
+                }
+                optBtn.onclick = function (ev) {
+                  ev.stopPropagation();
+                  var changed = sel.value !== opt.value;
+                  sel.value = opt.value;
+                  syncLabel();
+                  closeAllCustomSelects();
+                  if (changed) {
+                    sel.dispatchEvent(new Event('change', { bubbles: true }));
+                  }
+                  btn.focus();
+                };
+                listEl.appendChild(optBtn);
+                if (isSel) activeIdx = visibleBtns.length;
+                visibleBtns.push(optBtn);
+              })(sel.options[k]);
+            }
+            if (visibleBtns.length === 0) {
+              var empty = document.createElement('div');
+              empty.className = 'rok-select-empty';
+              empty.textContent = t('无匹配项', 'No matches');
+              listEl.appendChild(empty);
+            }
+          };
+
+          renderOpts('');
+          document.body.appendChild(menu);
+          btn.setAttribute('aria-expanded', 'true');
+
+          // Position with automatic upward flip when near viewport bottom
+          var positionMenu = function () {
+            var r = btn.getBoundingClientRect();
+            var spaceBelow = window.innerHeight - r.bottom - 10;
+            var spaceAbove = r.top - 10;
+            var menuH = Math.min(310, menu.offsetHeight || 240);
+            var menuW = Math.max(minW, menu.offsetWidth || minW);
+            var left = r.left;
+            if (left + menuW > window.innerWidth - 8) {
+              left = Math.max(8, r.right - menuW);
+            }
+            menu.style.left = Math.round(left) + 'px';
+            if (spaceBelow < Math.min(240, menuH) && spaceAbove > spaceBelow) {
+              menu.style.top = 'auto';
+              menu.style.bottom = Math.round(window.innerHeight - r.top + 6) + 'px';
+              listEl.style.maxHeight = Math.max(120, Math.min(260, spaceAbove - 52)) + 'px';
+            } else {
+              menu.style.bottom = 'auto';
+              menu.style.top = Math.round(r.bottom + 6) + 'px';
+              listEl.style.maxHeight = Math.max(120, Math.min(260, spaceBelow - 52)) + 'px';
+            }
+          };
+          positionMenu();
+
+          var selectedEl = listEl.querySelector('.is-selected');
+          if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
+            selectedEl.scrollIntoView({ block: 'nearest' });
+          }
+          if (searchInput) {
+            searchInput.focus();
+            searchInput.oninput = function () {
+              renderOpts(searchInput.value);
+              positionMenu();
+            };
+          }
+
+          var setActive = function (idx) {
+            if (visibleBtns.length === 0) return;
+            if (activeIdx >= 0 && visibleBtns[activeIdx]) visibleBtns[activeIdx].classList.remove('is-active');
+            activeIdx = (idx + visibleBtns.length) % visibleBtns.length;
+            var target = visibleBtns[activeIdx];
+            target.classList.add('is-active');
+            if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
+          };
+
+          var onDocClick = function (ev) {
+            if (!menu.contains(ev.target) && !wrap.contains(ev.target)) {
+              closeAllCustomSelects();
+            }
+          };
+          var onKey = function (ev) {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              closeAllCustomSelects();
+              btn.focus();
+            } else if (ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              setActive(activeIdx + 1);
+            } else if (ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              setActive(activeIdx - 1);
+            } else if (ev.key === 'Enter' && activeIdx >= 0 && visibleBtns[activeIdx] && document.activeElement !== btn) {
+              ev.preventDefault();
+              visibleBtns[activeIdx].click();
+            }
+          };
+          var onResize = function () { closeAllCustomSelects(); };
+          var onScroll = function (ev) {
+            if (ev && menu.contains(ev.target)) return;
+            positionMenu();
+          };
+
+          setTimeout(function () {
+            document.addEventListener('mousedown', onDocClick, true);
+          }, 0);
+          document.addEventListener('keydown', onKey, true);
+          window.addEventListener('resize', onResize);
+          window.addEventListener('scroll', onScroll, true);
+
+          activeCustomSelectCleanup = function () {
+            btn.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('mousedown', onDocClick, true);
+            document.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('resize', onResize);
+            window.removeEventListener('scroll', onScroll, true);
+            if (menu.parentNode) menu.parentNode.removeChild(menu);
+          };
+        };
+
+        btn.onclick = function (ev) {
+          ev.stopPropagation();
+          openMenu();
+        };
+      })(selects[i]);
+    }
+  }
+
+  function enhanceCustomFileInputs(container) {
+    var scope = container || document;
+    var inputs = scope.querySelectorAll('input[type="file"]:not([data-rok-enhanced])');
+    for (var i = 0; i < inputs.length; i++) {
+      (function (inp) {
+        inp.setAttribute('data-rok-enhanced', '1');
+        var wrap = document.createElement('div');
+        wrap.className = 'rok-file-picker';
+        if (inp.style.flex) { wrap.style.flex = inp.style.flex; inp.style.flex = ''; }
+        if (inp.style.marginBottom) { wrap.style.marginBottom = inp.style.marginBottom; inp.style.marginBottom = ''; }
+        if (inp.style.width === '100%') { wrap.style.width = '100%'; inp.style.width = ''; }
+        if (inp.parentNode) inp.parentNode.insertBefore(wrap, inp);
+        inp.classList.add('rok-file-native');
+        inp.setAttribute('tabindex', '-1');
+        wrap.appendChild(inp);
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rok-file-btn';
+        btn.textContent = t('选择文件', 'Choose file');
+        btn.onclick = function () { inp.click(); };
+        var nameEl = document.createElement('span');
+        nameEl.className = 'rok-file-name';
+        nameEl.textContent = t('未选择文件', 'No file selected');
+        wrap.appendChild(btn);
+        wrap.appendChild(nameEl);
+
+        inp.addEventListener('change', function () {
+          var files = inp.files;
+          if (files && files.length > 0) {
+            nameEl.textContent = files.length === 1 ? files[0].name : files.length + t(' 个文件', ' files');
+          } else {
+            nameEl.textContent = t('未选择文件', 'No file selected');
+          }
+        });
+      })(inputs[i]);
+    }
+  }
+
+  function checkboxHtml(id, checked, label, dataAttr) {
+    return (
+      '<label class="rok-check">' +
+      '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + ' />' +
+      '<span class="rok-check-box">' + CHECK_SVG + '</span>' +
+      '<span>' + label + '</span>' +
+      '</label>'
+    );
+  }
+
   function openModal(title, bodyHtml, onMount) {
+    closeAllCustomSelects();
     var root = document.getElementById('modalRoot');
     if (!root) return;
     root.innerHTML =
@@ -346,7 +645,10 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
       '</div>';
     root.classList.remove('hidden');
+    enhanceCustomSelects(root);
+    enhanceCustomFileInputs(root);
     var close = function () {
+      closeAllCustomSelects();
       root.classList.add('hidden');
       root.innerHTML = '';
     };
@@ -589,16 +891,21 @@ export const ADMIN_SCRIPTS = `
   }
 
   function render() {
+    closeAllCustomSelects();
     var root = document.getElementById('app');
     if (!root) return;
     if (!state.authenticated) {
       root.innerHTML = renderLoginScreen();
       bindLoginEvents();
+      enhanceCustomSelects(root);
+      enhanceCustomFileInputs(root);
       return;
     }
     root.innerHTML = renderShell();
     bindShellEvents();
     bindPageEvents();
+    enhanceCustomSelects(root);
+    enhanceCustomFileInputs(root);
   }
 
   function renderLoginScreen() {
@@ -750,7 +1057,7 @@ export const ADMIN_SCRIPTS = `
       '<nav class="sidebar-nav">' + navHtml + '</nav>' +
       '<div class="sidebar-bottom">' +
       '<div class="sidebar-controls">' +
-      '<button type="button" class="pill-btn" id="sbThemeBtn" style="flex:1;justify-content:center">' + RokBotSvg.icon(dark ? 'sun' : 'moon', 13) + '<span>' + (dark ? t('浅色', 'Light') : t('深色', 'Dark')) + '</span></button>' +
+      '<button type="button" class="pill-btn" id="sbThemeBtn">' + RokBotSvg.icon(dark ? 'sun' : 'moon', 13) + '<span>' + (dark ? t('浅色', 'Light') : t('深色', 'Dark')) + '</span></button>' +
       langSelectHtml('sbLangSelect') +
       '</div>' +
       '<div class="row" style="justify-content:space-between;gap:6px">' +
@@ -2286,6 +2593,150 @@ export const ADMIN_SCRIPTS = `
       '</div>' +
       '</div>' +
       '</div>' +
+
+      (function () {
+        var tab = state.legacyMigrateTab || 'remote';
+        var pv = state.legacyMigratePreview;
+        var res = state.legacyMigrateResult;
+        var busy = Boolean(state.legacyMigrateBusy);
+        var sectionItems = [
+          ['modelRouting', t('模型路由与 API Key', 'Model Routing & API Keys')],
+          ['externalServices', t('语音/搜索/媒体服务', 'Voice / Speech / Media')],
+          ['users', t('多用户账号', 'Users')],
+          ['agents', t('Bot 与头像', 'Bots & Avatars')],
+          ['transcripts', t('聊天记录', 'Chat Transcripts')],
+          ['memories', t('长期记忆', 'Memories')],
+          ['attachments', t('附件文件', 'Attachments')],
+          ['skills', t('技能', 'Skills')],
+          ['automations', t('定时任务', 'Automations')],
+          ['connectors', t('连接器', 'Connectors')],
+          ['autoApproveRules', t('自动审批规则', 'Auto-approve Rules')],
+          ['webhooks', t('Webhook', 'Webhooks')],
+          ['canvases', t('画布', 'Canvases')],
+          ['proactive', t('主动消息', 'Proactive')],
+          ['settings', t('系统设置', 'Settings')]
+        ];
+
+        var html = '<div class="card" id="legacyMigrateCard" style="margin-bottom:18px">' +
+          '<div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:10px">' +
+          '<div>' +
+          '<div style="font-weight:600;font-size:15px">' + t('从旧版 Host 一键迁移', 'One-Click Migrate from Legacy Host') + '</div>' +
+          '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:2px">' + t('支持在线拉取（含 API Key、Bot、历史消息、附件与配置）及离线导入旧版 rokbot_host-data.tgz / ZIP / 数据目录。', 'Pull online (including API keys, bots, transcripts & attachments) or import an offline rokbot_host-data.tgz / ZIP / data directory.') + '</div>' +
+          '</div>' +
+          '<div class="row" style="gap:6px">' +
+          '<button type="button" class="btn btn-sm' + (tab === 'remote' ? '' : ' btn-secondary') + '" id="legacyMigTabRemote">' + t('在线一键迁移', 'Online Pull') + '</button>' +
+          '<button type="button" class="btn btn-sm' + (tab === 'archive' ? '' : ' btn-secondary') + '" id="legacyMigTabArchive">' + t('离线备份包 / 目录', 'Offline Archive / Dir') + '</button>' +
+          '</div>' +
+          '</div>';
+
+        if (tab === 'remote') {
+          html += '<div class="grid-3" style="margin-bottom:10px">' +
+            '<div class="field-group"><label class="field-label">' + t('旧版 Host 地址', 'Legacy Host URL') + '</label><input class="input" id="lmRemoteUrl" placeholder="http://192.168.1.10:3000" /></div>' +
+            '<div class="field-group"><label class="field-label">' + t('管理员用户名（可选）', 'Admin Username (optional)') + '</label><input class="input" id="lmRemoteUser" placeholder="admin" /></div>' +
+            '<div class="field-group"><label class="field-label">' + t('管理员密码', 'Admin Password') + '</label><input class="input" id="lmRemotePass" type="password" placeholder="••••••••" /></div>' +
+            '</div>' +
+            '<div class="row" style="flex-wrap:wrap;gap:14px;margin-bottom:12px">' +
+            checkboxHtml('lmIncludeCreds', true, t('包含 API Key 与凭据', 'Include API keys & secrets')) +
+            checkboxHtml('lmIncludeTranscripts', true, t('导入聊天记录', 'Include transcripts')) +
+            checkboxHtml('lmIncludeAttachments', true, t('导入附件与头像', 'Include attachments & avatars')) +
+            checkboxHtml('lmPauseAutos', true, t('定时任务默认暂停', 'Pause imported automations')) +
+            '</div>' +
+            '<div class="row" style="gap:8px">' +
+            '<button type="button" class="btn btn-secondary btn-sm" id="lmRemotePreviewBtn"' + (busy ? ' disabled' : '') + '>' + t('连接并预览', 'Connect & Preview') + '</button>' +
+            '<button type="button" class="btn btn-sm" id="lmRemoteDirectBtn"' + (busy ? ' disabled' : '') + '>' + t('一键完整迁移', 'One-Click Full Migrate') + '</button>' +
+            '</div>';
+        } else {
+          html += '<div class="grid-2" style="margin-bottom:10px">' +
+            '<div class="field-group"><label class="field-label">' + t('上传旧版备份文件 (.tgz / .tar.gz / .zip / .json)', 'Upload Archive (.tgz / .tar.gz / .zip / .json)') + '</label><input type="file" id="lmArchiveFile" accept=".tgz,.tar.gz,.tar,.zip,.json" style="font-size:12.5px;width:100%" /></div>' +
+            '<div class="field-group"><label class="field-label">' + t('或填写服务端本地路径 / backup.py 目录', 'Or Server Local Path / Data Dir') + '</label><input class="input" id="lmLocalPath" placeholder="/data-legacy 或 /backup/rokbot_host-data.tgz" /></div>' +
+            '</div>' +
+            '<div class="row" style="flex-wrap:wrap;gap:14px;margin-bottom:12px">' +
+            checkboxHtml('lmArchTranscripts', true, t('导入聊天记录', 'Include transcripts')) +
+            checkboxHtml('lmArchAttachments', true, t('导入附件与头像', 'Include attachments & avatars')) +
+            checkboxHtml('lmArchPauseAutos', true, t('定时任务默认暂停', 'Pause imported automations')) +
+            '</div>' +
+            '<div class="row" style="gap:8px">' +
+            '<button type="button" class="btn btn-sm" id="lmArchivePreviewBtn"' + (busy ? ' disabled' : '') + '>' + t('解析预览', 'Parse & Preview') + '</button>' +
+            '</div>';
+        }
+
+        if (pv) {
+          var c = pv.counts || {};
+          var badgeText = pv.sourceKind === 'remote-full'
+            ? t('完整在线迁移（含 API Key）', 'Full Online Export (with API Keys)')
+            : pv.sourceKind === 'remote-compat'
+              ? t('兼容在线模式（API Key 需补填）', 'Compat Online Mode (fill missing keys)')
+              : t('离线包解析: ', 'Offline Source: ') + esc(pv.sourceKind || '');
+          html += '<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">' +
+            '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+            '<div style="font-weight:600">' + t('迁移预览', 'Migration Preview') + ' <span style="font-size:12px;font-weight:500;color:var(--accent);margin-left:8px">' + badgeText + '</span></div>' +
+            '<div class="row" style="gap:8px">' +
+            '<select class="select" id="lmConflictStrategy" style="width:auto;padding:4px 8px;font-size:12.5px">' +
+            '<option value="merge">' + t('合并 (merge)', 'Merge') + '</option>' +
+            '<option value="overwrite">' + t('覆盖 (overwrite)', 'Overwrite') + '</option>' +
+            '<option value="skip">' + t('跳过已存在 (skip)', 'Skip existing') + '</option>' +
+            '</select>' +
+            '<button type="button" class="btn btn-sm" id="lmConfirmImportBtn"' + (busy ? ' disabled' : '') + '>' + t('确认一键导入', 'Confirm One-Click Import') + '</button>' +
+            '</div>' +
+            '</div>' +
+            '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:10px">' +
+            'Providers=' + (c.providers || 0) + ' · Profiles=' + (c.profiles || 0) +
+            ' · Users=' + (c.users || 0) + ' · Bots=' + (c.agents || 0) +
+            ' · Messages=' + (c.transcripts || 0) + ' · Memories=' + (c.memories || 0) +
+            ' · Attachments=' + (c.attachments || 0) + ' · Skills=' + (c.skills || 0) +
+            ' · Automations=' + (c.automations || 0) + ' · Connectors=' + (c.connectors || 0) +
+            ' · Rules=' + (c.autoApproveRules || 0) + ' · Webhooks=' + (c.webhooks || 0) +
+            ' · Canvases=' + (c.canvases || 0) +
+            '</div>';
+
+          if (pv.providers && pv.providers.length > 0) {
+            html += '<div style="margin-bottom:10px"><div style="font-size:12.5px;font-weight:600;margin-bottom:6px">' + t('模型服务商与 API Key 状态', 'Model Providers & API Key Status') + '</div>';
+            for (var pi = 0; pi < pv.providers.length; pi++) {
+              var pr = pv.providers[pi];
+              html += '<div class="row" style="justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px">' +
+                '<div><strong>' + esc(pr.name) + '</strong> <span style="color:var(--text-secondary)">(' + esc(pr.apiFormat) + ' · ' + esc(pr.baseUrl) + ')</span></div>' +
+                (pr.hasApiKey
+                  ? '<span style="color:#10b981;font-weight:500">' + t('✓ 已包含 API Key', '✓ Key included') + '</span>'
+                  : '<input class="input" type="password" data-lm-apikey="' + esc(pr.id) + '" value="' + esc((state.legacyMigrateOverrides && state.legacyMigrateOverrides[pr.id]) || '') + '" placeholder="' + t('补填 API Key', 'Fill API Key') + '" style="max-width:240px;padding:4px 8px;font-size:12px" />') +
+                '</div>';
+            }
+            html += '</div>';
+          }
+
+          html += '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px">';
+          for (var si = 0; si < sectionItems.length; si++) {
+            html += checkboxHtml('', true, sectionItems[si][1], 'data-lm-section="' + sectionItems[si][0] + '"');
+          }
+          html += '</div>';
+
+          if (pv.warnings && pv.warnings.length > 0) {
+            html += '<div style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 10px;font-size:12px;color:#b45309">';
+            for (var wi = 0; wi < pv.warnings.length; wi++) {
+              html += '<div>• ' + esc(pv.warnings[wi]) + '</div>';
+            }
+            html += '</div>';
+          }
+          html += '</div>';
+        }
+
+        if (res && res.restored) {
+          var rr = res.restored;
+          html += '<div style="margin-top:12px;padding:10px 12px;border-radius:8px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.3);font-size:12.5px">' +
+            '<div style="font-weight:600;color:#059669;margin-bottom:4px">' + t('迁移完成', 'Migration Complete') + ' (' + esc(res.sourceKind || '') + ')</div>' +
+            '<div>models=' + (rr.modelRouting || 0) + ' (keys=' + (rr.modelProvidersWithKeys || 0) + ')' +
+            ', users=' + (rr.users || 0) + ', bots=' + (rr.agents || 0) +
+            ', msgs=' + (rr.transcripts || 0) + ', memories=' + (rr.memories || 0) +
+            ', attachments=' + (rr.attachments || 0) + ', avatars=' + (rr.avatars || 0) +
+            ', skills=' + (rr.skills || 0) + ', autos=' + (rr.automations || 0) +
+            ', conns=' + (rr.connectors || 0) + ', rules=' + (rr.autoApproveRules || 0) +
+            ', hooks=' + (rr.webhooks || 0) + ', canvases=' + (rr.canvases || 0) +
+            ', extSvc=' + (rr.externalServices || 0) + '</div>' +
+            '</div>';
+        }
+
+        html += '</div>';
+        return html;
+      })() +
       '</section>'
     );
   }
@@ -2719,10 +3170,17 @@ export const ADMIN_SCRIPTS = `
 
   function openOAuthOnboardingModal(tpl) {
     var isCustom = tpl.oauthProviderId === 'custom-oauth';
+    var advExpanded = isCustom;
     var body =
       '<div id="oauthWizardWrap">' +
-      '<div id="oaModalError" class="hidden" role="alert" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--danger,#dc2626);color:var(--danger,#dc2626);background:rgba(220,38,38,0.08);font-size:12.5px"></div>' +
-      '<form id="oauthStartForm">' +
+      '<div id="oaModalError" class="hidden" role="alert" style="margin-bottom:10px;padding:9px 11px;border-radius:10px;border:1px solid rgba(220,38,38,0.28);color:var(--danger,#dc2626);background:var(--danger-bg,rgba(220,38,38,0.08));font-size:12.5px"></div>' +
+      '<div id="oauthPendingBox" class="' + (isCustom ? 'hidden' : '') + '">' +
+      (!isCustom ? '<div style="padding:18px 8px;text-align:center;color:var(--text-secondary);font-size:13px">' + t('正在创建授权会话...', 'Preparing authorization session...') + '</div>' : '') +
+      '</div>' +
+      (isCustom
+        ? ''
+        : '<div style="margin-top:8px"><button type="button" class="oauth-adv-toggle" id="oaToggleAdvBtn">' + t('▸ 高级设置 / 自定义参数', '▸ Advanced / Custom Overrides') + '</button></div>') +
+      '<form id="oauthStartForm" class="' + (isCustom ? '' : 'hidden') + '" style="margin-top:10px">' +
       '<div class="field-group"><label class="field-label">' + t('服务商显示名称', 'Provider Name') + '</label><input class="input" id="oaProvName" value="' + esc(tpl.displayName) + '" required /></div>' +
       (isCustom
         ? '<div class="row"><div class="field-group" style="flex:1"><label class="field-label">' + t('授权流程', 'Flow Type') + '</label><select class="select" id="oaFlowType"><option value="pkce">PKCE (S256)</option><option value="device">Device Code (RFC 8628)</option></select></div>' +
@@ -2730,18 +3188,21 @@ export const ADMIN_SCRIPTS = `
           '<div class="field-group"><label class="field-label">Base URL</label><input class="input mono" id="oaBaseUrl" placeholder="https://api.example.com/v1" required /></div>' +
           '<div class="field-group"><label class="field-label">Auth / Device URL</label><input class="input mono" id="oaAuthUrl" placeholder="https://auth.example.com/oauth/authorize" required /></div>' +
           '<div class="field-group"><label class="field-label">Token URL</label><input class="input mono" id="oaTokenUrl" placeholder="https://auth.example.com/oauth/token" required /></div>' +
-          '<div class="field-group"><label class="field-label">Client ID</label><input class="input mono" id="oaClientId" required /></div>'
-        : '<div class="field-group"><label class="field-label">Client ID (' + t('可选覆盖', 'optional override') + ')</label><input class="input mono" id="oaClientId" placeholder="' + esc(t('使用内置默认值', 'Use default client')) + '" /></div>') +
+          '<div class="field-group"><label class="field-label">Client ID</label><input class="input mono" id="oaClientId" required /></div>' +
+          '<div class="field-group"><label class="field-label">Redirect URI (' + t('可选', 'optional') + ')</label><input class="input mono" id="oaRedirectUri" placeholder="https://your-host/oauth/callback" /></div>'
+        : '<div class="field-group"><label class="field-label">Client ID (' + t('可选覆盖', 'optional override') + ')</label><input class="input mono" id="oaClientId" placeholder="' + esc(t('留空使用内置官方客户端', 'Leave blank to use built-in client')) + '" /></div>' +
+          '<div class="field-group"><label class="field-label">Redirect URI (' + t('可选覆盖', 'optional override') + ')</label><input class="input mono" id="oaRedirectUri" placeholder="' + esc(t('留空使用默认回调地址', 'Leave blank for default callback')) + '" /></div>' +
+          '<div class="field-group"><label class="field-label">Base URL (' + t('可选覆盖', 'optional override') + ')</label><input class="input mono" id="oaBaseUrl" placeholder="' + esc(tpl.defaultBaseUrl || '') + '" /></div>') +
       (tpl.supportsClientSecret
         ? '<div class="field-group"><label class="field-label">Client Secret (' + t('可选', 'optional') + ')</label><input class="input" id="oaClientSecret" type="password" /></div>'
         : '') +
-      '<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit" class="btn">' + t('开始 OAuth 授权', 'Start Authorization') + '</button></div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit" class="btn btn-sm">' + (isCustom ? t('开始 OAuth 授权', 'Start Authorization') : t('重新生成授权', 'Restart Authorization')) + '</button></div>' +
       '</form>' +
-      '<div id="oauthPendingBox" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle)"></div>' +
       '</div>';
 
     var pollTimer = null;
     var onMsg = null;
+    var closed = false;
     var setModalError = function (msg) {
       var errEl = document.getElementById('oaModalError');
       if (!errEl) return;
@@ -2758,55 +3219,100 @@ export const ADMIN_SCRIPTS = `
       if (onMsg) { window.removeEventListener('message', onMsg); onMsg = null; }
     };
 
-    openModal('OAuth: ' + tpl.displayName, body, function (close) {
+    openModal('OAuth · ' + cleanOAuthDisplayName(tpl.displayName, tpl.oauthProviderId), body, function (close) {
       var backdrop = document.getElementById('modalBackdrop');
       var closeBtn = document.getElementById('modalCloseBtn');
       var origClose = close;
-      var wrappedClose = function () { stopMonitors(); origClose(); };
+      var wrappedClose = function () { closed = true; stopMonitors(); origClose(); };
       if (closeBtn) closeBtn.onclick = wrappedClose;
       if (backdrop) backdrop.onclick = function (e) { if (e.target && e.target.id === 'modalBackdrop') wrappedClose(); };
 
-      document.getElementById('oauthStartForm').onsubmit = async function (e) {
-        e.preventDefault();
+      var advBtn = document.getElementById('oaToggleAdvBtn');
+      if (advBtn) {
+        advBtn.onclick = function () {
+          advExpanded = !advExpanded;
+          var formEl = document.getElementById('oauthStartForm');
+          if (formEl) formEl.classList.toggle('hidden', !advExpanded);
+          advBtn.textContent = advExpanded
+            ? t('▾ 收起高级设置', '▾ Hide Advanced')
+            : t('▸ 高级设置 / 自定义参数', '▸ Advanced / Custom Overrides');
+          if (advExpanded) enhanceCustomSelects(formEl);
+        };
+      }
+
+      var startOAuthFlow = async function () {
+        stopMonitors();
         setModalError('');
         var payload = {
           oauthProviderId: tpl.oauthProviderId,
-          providerName: document.getElementById('oaProvName').value.trim(),
+          providerName: (document.getElementById('oaProvName') && document.getElementById('oaProvName').value.trim()) || tpl.displayName,
           autoCreateProfiles: true
         };
         var cidEl = document.getElementById('oaClientId');
         if (cidEl && cidEl.value.trim()) payload.clientId = cidEl.value.trim();
         var csEl = document.getElementById('oaClientSecret');
         if (csEl && csEl.value.trim()) payload.clientSecret = csEl.value.trim();
+        var ruEl = document.getElementById('oaRedirectUri');
+        if (ruEl && ruEl.value.trim()) payload.redirectUri = ruEl.value.trim();
+        var buEl = document.getElementById('oaBaseUrl');
+        if (buEl && buEl.value.trim()) payload.baseUrl = buEl.value.trim();
         if (isCustom) {
           payload.flowType = document.getElementById('oaFlowType').value;
           payload.apiFormat = document.getElementById('oaApiFormat').value;
-          payload.baseUrl = document.getElementById('oaBaseUrl').value.trim();
           payload.authUrl = document.getElementById('oaAuthUrl').value.trim();
           payload.tokenUrl = document.getElementById('oaTokenUrl').value.trim();
         }
         try {
           var res = await api('/model/oauth/start', { method: 'POST', body: JSON.stringify(payload) });
+          if (closed) return;
           var box = document.getElementById('oauthPendingBox');
+          if (!box) return;
           box.classList.remove('hidden');
-          document.getElementById('oauthStartForm').classList.add('hidden');
+          if (isCustom) {
+            document.getElementById('oauthStartForm').classList.add('hidden');
+          } else if (advExpanded) {
+            advExpanded = false;
+            document.getElementById('oauthStartForm').classList.add('hidden');
+            if (advBtn) advBtn.textContent = t('▸ 高级设置 / 自定义参数', '▸ Advanced / Custom Overrides');
+          }
+
           if (res.flow === 'device') {
             box.innerHTML =
-              '<div style="font-size:13px;margin-bottom:8px">' + t('请在浏览器打开授权页面并输入设备验证码：', 'Open verification URL and enter device code:') + '</div>' +
-              '<div class="row" style="gap:8px;margin-bottom:10px"><div class="otp-display mono" style="font-size:18px;font-weight:700;padding:8px 14px;border:1px solid var(--border);border-radius:10px">' + esc(res.userCode) + '</div><button type="button" class="btn btn-secondary btn-sm" id="oaCopyUserCode">' + t('复制验证码', 'Copy Code') + '</button></div>' +
-              '<div style="margin-bottom:10px"><a class="btn btn-sm" href="' + esc(res.verificationUriComplete || res.verificationUri) + '" target="_blank" rel="noopener">' + t('打开授权页面', 'Open Verification Page') + '</a></div>' +
-              '<div id="oaPollStatus" style="font-size:12px;color:var(--text-secondary)">' + t('等待授权确认中...', 'Polling for authorization...') + '</div>';
+              '<div class="oauth-step-card">' +
+              '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px">' + t('1. 打开授权页面并输入以下设备验证码：', '1. Open the verification page and enter this code:') + '</div>' +
+              '<div class="row" style="gap:8px;margin-bottom:12px"><div class="oauth-code-box">' + esc(res.userCode) + '</div><button type="button" class="btn btn-secondary btn-sm" id="oaCopyUserCode">' + t('复制验证码', 'Copy Code') + '</button></div>' +
+              '<div class="row" style="gap:8px">' +
+              '<a class="btn btn-sm" href="' + esc(res.verificationUriComplete || res.verificationUri) + '" target="_blank" rel="noopener">' + t('打开授权页面', 'Open Verification Page') + '</a>' +
+              '<span id="oaPollStatus" style="font-size:12px;color:var(--text-secondary)">' + t('等待授权确认中...', 'Waiting for authorization...') + '</span>' +
+              '</div></div>';
             var cpBtn = document.getElementById('oaCopyUserCode');
             if (cpBtn) cpBtn.onclick = function () { copyText(res.userCode); };
           } else {
+            var hintHtml = '';
+            if (res.loopbackListening) {
+              hintHtml = '<div class="oauth-hint-bar ok"><span>✓</span><span>' +
+                esc(t('本地回调端口已就绪 (', 'Local callback ready (') + res.redirectUri + t(')，本机浏览器授权后将自动完成。如在远程机器操作，请复制浏览器跳转后的完整地址粘贴到下方。', '). In remote browsers, paste the redirected URL below.')) +
+                '</span></div>';
+            } else if (tpl.oauthProviderId === 'anthropic-claude') {
+              hintHtml = '<div class="oauth-hint-bar"><span>ℹ</span><span>' +
+                esc(t('授权后 Anthropic 页面将显示 code#state，点击复制并粘贴到下方即可完成。', 'After authorizing, Anthropic displays code#state. Copy and paste it below.')) +
+                '</span></div>';
+            }
             box.innerHTML =
-              '<div style="font-size:13px;margin-bottom:8px">' + t('1. 点击下方链接完成浏览器授权：', '1. Open the authorization link in your browser:') + '</div>' +
-              '<div class="row" style="gap:8px;margin-bottom:12px"><a class="btn btn-sm" href="' + esc(res.authorizeUrl) + '" target="_blank" rel="noopener">' + t('前往授权登录', 'Authorize in Browser') + '</a><button type="button" class="btn btn-secondary btn-sm" id="oaCopyAuthUrl">' + t('复制授权链接', 'Copy Link') + '</button></div>' +
-              '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:6px">' + t('2. 若浏览器无法自动回调本地 Host，请粘贴回调 URL 或授权码 (支持 Claude code#state)：', '2. Paste callback URL or authorization code (supports Claude code#state):') + '</div>' +
+              hintHtml +
+              '<div class="oauth-step-card">' +
+              '<div style="font-size:12.5px;font-weight:600;margin-bottom:8px">' + t('1. 前往浏览器完成登录授权', '1. Complete sign-in in your browser') + '</div>' +
+              '<div class="row" style="gap:8px">' +
+              '<a class="btn btn-sm" href="' + esc(res.authorizeUrl) + '" target="_blank" rel="noopener">' + t('打开授权页面', 'Open Authorization Page') + '</a>' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="oaCopyAuthUrl">' + t('复制授权链接', 'Copy Link') + '</button>' +
+              '</div></div>' +
+              '<div class="oauth-step-card">' +
+              '<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">' + t('2. 自动回调或手动粘贴', '2. Auto-callback or manual paste') + '</div>' +
+              '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px">' + t('粘贴跳转后的完整 URL（含 ?code=...&state=...）或授权码（支持 Claude code#state）：', 'Paste full callback URL or authorization code (supports Claude code#state):') + '</div>' +
               '<form id="oauthCompleteForm">' +
-              '<div class="field-group"><input class="input mono" id="oaManualInput" placeholder="https://.../oauth/callback?code=...&state=... or code#state" required /></div>' +
-              '<div class="row" style="justify-content:space-between"><span id="oaPollStatus" style="font-size:12px;color:var(--text-muted)">' + t('监听回调中...', 'Waiting for callback...') + '</span><button type="submit" class="btn btn-sm">' + t('完成连接', 'Complete OAuth') + '</button></div>' +
-              '</form>';
+              '<div class="field-group" style="margin-bottom:10px"><input class="input mono" id="oaManualInput" placeholder="' + esc(tpl.oauthProviderId === 'anthropic-claude' ? 'code#state' : (res.redirectUri || 'http://localhost:1455/auth/callback') + '?code=...&state=...') + '" required /></div>' +
+              '<div class="row" style="justify-content:space-between"><span id="oaPollStatus" style="font-size:12px;color:var(--text-muted)">' + t('监听回调中...', 'Waiting for callback...') + '</span><button type="submit" class="btn btn-sm">' + t('完成授权', 'Complete OAuth') + '</button></div>' +
+              '</form></div>';
             var cpUrlBtn = document.getElementById('oaCopyAuthUrl');
             if (cpUrlBtn) cpUrlBtn.onclick = function () { copyText(res.authorizeUrl); };
             document.getElementById('oauthCompleteForm').onsubmit = async function (ev) {
@@ -2865,10 +3371,50 @@ export const ADMIN_SCRIPTS = `
           }, intervalMs);
         } catch (err) {
           var msg = (err && err.message) || t('OAuth 启动失败', 'OAuth start failed');
+          var pbox = document.getElementById('oauthPendingBox');
+          if (!isCustom && /clientId is required/i.test(msg)) {
+            setModalError('');
+            advExpanded = true;
+            var formEl = document.getElementById('oauthStartForm');
+            if (formEl) {
+              formEl.classList.remove('hidden');
+              enhanceCustomSelects(formEl);
+            }
+            if (advBtn) advBtn.textContent = t('▾ 收起高级设置', '▾ Hide Advanced');
+            if (pbox) {
+              pbox.classList.remove('hidden');
+              pbox.innerHTML =
+                '<div class="oauth-hint-bar"><span>ℹ</span><span>' +
+                esc(
+                  tpl.oauthProviderId === 'google-gemini'
+                    ? t(
+                        '请填写 Google Cloud 桌面端 OAuth Client ID 与 Client Secret（或在 Host 环境变量设置 GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET），授权回调 URI 请配置为 http://localhost:8085/oauth2callback',
+                        'Enter your Google Desktop OAuth Client ID & Client Secret (or set GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET on Host). Authorized redirect URI: http://localhost:8085/oauth2callback'
+                      )
+                    : t('请填写 OAuth Client ID 后点击重试。', 'Enter your OAuth Client ID below and retry.')
+                ) +
+                '</span></div>';
+            }
+            var cidFocus = document.getElementById('oaClientId');
+            if (cidFocus) cidFocus.focus();
+            return;
+          }
           setModalError(msg);
+          if (pbox) {
+            pbox.innerHTML = '<div style="padding:8px 0;font-size:12.5px;color:var(--text-secondary)">' + esc(t('可展开下方高级设置检查参数后重试。', 'Open Advanced settings below to adjust parameters and retry.')) + '</div>';
+          }
           toast(msg, 'danger');
         }
       };
+
+      document.getElementById('oauthStartForm').onsubmit = function (e) {
+        e.preventDefault();
+        void startOAuthFlow();
+      };
+
+      if (!isCustom) {
+        void startOAuthFlow();
+      }
     });
   }
 
@@ -3856,6 +4402,166 @@ export const ADMIN_SCRIPTS = `
         await loadDiagnostics();
         render();
       } catch (e) { toast(e.message, 'danger'); }
+    };
+
+    var tabRemote = document.getElementById('legacyMigTabRemote');
+    if (tabRemote) tabRemote.onclick = function () { state.legacyMigrateTab = 'remote'; render(); };
+    var tabArchive = document.getElementById('legacyMigTabArchive');
+    if (tabArchive) tabArchive.onclick = function () { state.legacyMigrateTab = 'archive'; render(); };
+
+    var lmRemotePreviewBtn = document.getElementById('lmRemotePreviewBtn');
+    if (lmRemotePreviewBtn) lmRemotePreviewBtn.onclick = async function () {
+      var baseUrl = (document.getElementById('lmRemoteUrl') || {}).value || '';
+      var username = (document.getElementById('lmRemoteUser') || {}).value || '';
+      var password = (document.getElementById('lmRemotePass') || {}).value || '';
+      if (!baseUrl.trim() || !password) return toast(t('请填写旧版 Host 地址与管理员密码', 'Enter legacy Host URL and admin password'), 'danger');
+      state.legacyMigrateBusy = true;
+      state.legacyMigrateResult = null;
+      render();
+      try {
+        var r = await api('/migrate/legacy/remote/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            baseUrl: baseUrl.trim(),
+            username: username.trim() || undefined,
+            password: password,
+            includeCredentials: Boolean((document.getElementById('lmIncludeCreds') || {}).checked !== false),
+            includeTranscripts: Boolean((document.getElementById('lmIncludeTranscripts') || {}).checked !== false),
+            includeAttachments: Boolean((document.getElementById('lmIncludeAttachments') || {}).checked !== false)
+          })
+        });
+        state.legacyMigratePreview = r.preview;
+        state.legacyMigrateOverrides = {};
+        toast(t('已连接旧版 Host 并生成迁移预览', 'Preview ready'), 'success');
+      } catch (e) {
+        toast(e.message, 'danger');
+      } finally {
+        state.legacyMigrateBusy = false;
+        render();
+      }
+    };
+
+    var lmRemoteDirectBtn = document.getElementById('lmRemoteDirectBtn');
+    if (lmRemoteDirectBtn) lmRemoteDirectBtn.onclick = async function () {
+      var baseUrl = (document.getElementById('lmRemoteUrl') || {}).value || '';
+      var username = (document.getElementById('lmRemoteUser') || {}).value || '';
+      var password = (document.getElementById('lmRemotePass') || {}).value || '';
+      if (!baseUrl.trim() || !password) return toast(t('请填写旧版 Host 地址与管理员密码', 'Enter legacy Host URL and admin password'), 'danger');
+      state.legacyMigrateBusy = true;
+      render();
+      try {
+        var r = await api('/migrate/legacy/remote/execute', {
+          method: 'POST',
+          body: JSON.stringify({
+            baseUrl: baseUrl.trim(),
+            username: username.trim() || undefined,
+            password: password,
+            includeCredentials: true,
+            includeTranscripts: true,
+            includeAttachments: true,
+            pauseImportedAutomations: true,
+            conflictStrategy: 'merge'
+          })
+        });
+        state.legacyMigrateResult = r;
+        state.legacyMigratePreview = null;
+        toast(t('在线一键迁移完成', 'Online migration complete'), 'success');
+        await loadDiagnostics();
+      } catch (e) {
+        toast(e.message, 'danger');
+      } finally {
+        state.legacyMigrateBusy = false;
+        render();
+      }
+    };
+
+    var lmArchivePreviewBtn = document.getElementById('lmArchivePreviewBtn');
+    if (lmArchivePreviewBtn) lmArchivePreviewBtn.onclick = async function () {
+      var fileInp = document.getElementById('lmArchiveFile');
+      var file = fileInp && fileInp.files && fileInp.files[0];
+      var localPath = ((document.getElementById('lmLocalPath') || {}).value || '').trim();
+      if (!file && !localPath) return toast(t('请选择备份文件或填写服务端路径', 'Select an archive file or enter a local path'), 'danger');
+      var incT = (document.getElementById('lmArchTranscripts') || {}).checked !== false;
+      var incA = (document.getElementById('lmArchAttachments') || {}).checked !== false;
+      state.legacyMigrateBusy = true;
+      state.legacyMigrateResult = null;
+      render();
+      try {
+        var r;
+        if (file) {
+          var q = '?filename=' + encodeURIComponent(file.name) + '&includeTranscripts=' + (incT ? '1' : '0') + '&includeAttachments=' + (incA ? '1' : '0');
+          var resp = await fetch('/admin/api/migrate/legacy/archive/preview' + q, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'x-rokbot-csrf': '1', 'Content-Type': 'application/octet-stream' },
+            body: file
+          });
+          r = await resp.json();
+          if (!resp.ok) throw new Error((r && (r.error || r.message)) || ('HTTP ' + resp.status));
+        } else {
+          r = await api('/migrate/legacy/archive/preview', {
+            method: 'POST',
+            body: JSON.stringify({ localPath: localPath, includeTranscripts: incT, includeAttachments: incA })
+          });
+        }
+        state.legacyMigratePreview = r.preview;
+        state.legacyMigrateOverrides = {};
+        toast(t('备份解析完成，请确认后导入', 'Archive parsed, review and import'), 'success');
+      } catch (e) {
+        toast(e.message, 'danger');
+      } finally {
+        state.legacyMigrateBusy = false;
+        render();
+      }
+    };
+
+    var keyInputs = document.querySelectorAll('[data-lm-apikey]');
+    for (var ki = 0; ki < keyInputs.length; ki++) {
+      keyInputs[ki].oninput = function () {
+        var pid = this.getAttribute('data-lm-apikey');
+        state.legacyMigrateOverrides = state.legacyMigrateOverrides || {};
+        state.legacyMigrateOverrides[pid] = this.value;
+      };
+    }
+
+    var lmConfirmBtn = document.getElementById('lmConfirmImportBtn');
+    if (lmConfirmBtn) lmConfirmBtn.onclick = async function () {
+      var pv = state.legacyMigratePreview;
+      if (!pv || !pv.previewId) return;
+      var secBoxes = document.querySelectorAll('[data-lm-section]');
+      var selectedSections = [];
+      for (var bi = 0; bi < secBoxes.length; bi++) {
+        if (secBoxes[bi].checked) selectedSections.push(secBoxes[bi].getAttribute('data-lm-section'));
+      }
+      var csEl = document.getElementById('lmConflictStrategy');
+      var conflictStrategy = csEl ? csEl.value : 'merge';
+      var endpoint = (pv.sourceKind === 'remote-full' || pv.sourceKind === 'remote-compat')
+        ? '/migrate/legacy/remote/execute'
+        : '/migrate/legacy/archive/execute';
+      state.legacyMigrateBusy = true;
+      render();
+      try {
+        var r = await api(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({
+            previewId: pv.previewId,
+            selectedSections: selectedSections,
+            conflictStrategy: conflictStrategy,
+            apiKeyOverrides: state.legacyMigrateOverrides || {},
+            pauseImportedAutomations: true
+          })
+        });
+        state.legacyMigrateResult = r;
+        state.legacyMigratePreview = null;
+        state.legacyMigrateOverrides = {};
+        toast(t('一键迁移完成', 'Migration complete'), 'success');
+        await loadDiagnostics();
+      } catch (e) {
+        toast(e.message, 'danger');
+      } finally {
+        state.legacyMigrateBusy = false;
+        render();
+      }
     };
   }
 

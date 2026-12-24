@@ -35,6 +35,19 @@ const adminRateLimiter = new RateLimiter();
 import { newToken, uuid } from '../util/ids.js';
 import type { HotReloadResult, HotReloadScope } from './app.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
+import type { AttachmentService } from './attachments.js';
+import {
+  buildLegacyMigrationPreview,
+  globalLegacyMigrationStaging,
+  importLegacyHostBundle,
+  LEGACY_CONFIG_BACKUP_KIND,
+  LEGACY_EXPORT_SCHEMA,
+  parseLegacyArchiveFile,
+  parseLegacyBundleJson,
+  parseLegacyDataDirectory,
+  pullFromLegacyHost,
+  type LegacyConflictStrategy,
+} from './legacy-migrate.js';
 import { HOST_VERSION } from './rpc.js';
 import type { HostUpdatesService } from './updates.js';
 
@@ -51,6 +64,7 @@ export interface AdminDeps {
   connectors: ConnectorsManager;
   cuaRelay: CuaRelay;
   updates?: HostUpdatesService;
+  attachments?: AttachmentService;
   origin?: string;
   webDistDir?: string;
 }
@@ -1316,7 +1330,30 @@ export async function handleAdminApi(
   }
 
   if ((sub === '/backup/preview' || sub === '/backup/restore' || sub === '/backup/import') && method === 'POST') {
-    const body = (await readJson(req, 8 * 1024 * 1024)) as Record<string, unknown>;
+    const body = (await readJson(req, 32 * 1024 * 1024)) as Record<string, unknown>;
+    // Auto-detect legacy Host formats (rokbot-legacy-host-bundle/v1 or rokbot-host-config-backup)
+    if (body.schema === LEGACY_EXPORT_SCHEMA || body.kind === LEGACY_CONFIG_BACKUP_KIND) {
+      const legacyBundle = parseLegacyBundleJson(body);
+      if (sub === '/backup/preview') {
+        const preview = buildLegacyMigrationPreview('inline-backup', legacyBundle);
+        sendJson(res, 200, { ok: true, valid: true, legacyFormat: true, preview, summary: preview.counts });
+        return true;
+      }
+      const resLegacy = importLegacyHostBundle(deps, auth.user.id, legacyBundle, {
+        selectedSections: Array.isArray(body.selectedSections) ? body.selectedSections.map(String) : undefined,
+        conflictStrategy:
+          body.conflictStrategy === 'overwrite' || body.conflictStrategy === 'skip'
+            ? body.conflictStrategy
+            : 'merge',
+        apiKeyOverrides:
+          body.apiKeyOverrides && typeof body.apiKeyOverrides === 'object' && !Array.isArray(body.apiKeyOverrides)
+            ? (body.apiKeyOverrides as Record<string, string>)
+            : undefined,
+        pauseImportedAutomations: body.pauseImportedAutomations !== false,
+      });
+      sendJson(res, 200, { legacyFormat: true, ...resLegacy });
+      return true;
+    }
     const rawSections = (body.sections && typeof body.sections === 'object' ? body.sections : body) as Record<string, unknown>;
     if (sub !== '/backup/import' && typeof body.checksumSha256 === 'string' && body.checksumSha256.trim()) {
       const actual = createHash('sha256').update(JSON.stringify(rawSections)).digest('hex');
@@ -1907,6 +1944,201 @@ export async function handleAdminApi(
     const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force: body.force !== false });
     sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
     return true;
+  }
+
+  /* -------------------- Legacy Host One-Click Migration -------------------- */
+  if (sub.startsWith('/migrate/legacy/') && method === 'POST') {
+    const MAX_ARCHIVE_UPLOAD_BYTES = 512 * 1024 * 1024;
+    const parseImportOpts = (b: Record<string, unknown>) => ({
+      selectedSections: Array.isArray(b.selectedSections) ? b.selectedSections.map(String) : undefined,
+      selectedBotIds: Array.isArray(b.selectedBotIds) ? b.selectedBotIds.map(String) : undefined,
+      conflictStrategy: (b.conflictStrategy === 'overwrite' || b.conflictStrategy === 'skip'
+        ? b.conflictStrategy
+        : 'merge') as LegacyConflictStrategy,
+      apiKeyOverrides:
+        b.apiKeyOverrides && typeof b.apiKeyOverrides === 'object' && !Array.isArray(b.apiKeyOverrides)
+          ? (b.apiKeyOverrides as Record<string, string>)
+          : undefined,
+      pauseImportedAutomations: b.pauseImportedAutomations !== false,
+    });
+
+    if (sub === '/migrate/legacy/remote/preview') {
+      if (!adminRateLimiter.check(`legacy-mig-remote:${auth.user.id}`, 10, 60_000).ok) {
+        throw new HttpError(429, 'too many migration requests, please retry shortly');
+      }
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const baseUrl = String(body.baseUrl ?? '').trim();
+      const password = String(body.password ?? '');
+      const username = typeof body.username === 'string' ? body.username : undefined;
+      if (!baseUrl || !password) throw badRequest('请填写旧版 Host 地址与管理员密码');
+      const { bundle, tempDirs } = await pullFromLegacyHost({
+        baseUrl,
+        username,
+        password,
+        includeCredentials: body.includeCredentials !== false,
+        includeTranscripts: body.includeTranscripts !== false,
+        includeAttachments: body.includeAttachments !== false,
+        includeUsage: Boolean(body.includeUsage),
+      });
+      const previewId = globalLegacyMigrationStaging.put(auth.user.id, bundle, tempDirs);
+      sendJson(res, 200, { ok: true, preview: buildLegacyMigrationPreview(previewId, bundle) });
+      return true;
+    }
+
+    if (sub === '/migrate/legacy/remote/execute') {
+      if (!adminRateLimiter.check(`legacy-mig-remote:${auth.user.id}`, 10, 60_000).ok) {
+        throw new HttpError(429, 'too many migration requests, please retry shortly');
+      }
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+      if (previewId) {
+        const staged = globalLegacyMigrationStaging.get(previewId, auth.user.id);
+        if (!staged) throw badRequest('迁移预览已过期或不存在，请重新连接并预览');
+        try {
+          const result = importLegacyHostBundle(deps, auth.user.id, staged.bundle, parseImportOpts(body));
+          sendJson(res, 200, result);
+          return true;
+        } finally {
+          globalLegacyMigrationStaging.remove(previewId);
+        }
+      }
+      const baseUrl = String(body.baseUrl ?? '').trim();
+      const password = String(body.password ?? '');
+      const username = typeof body.username === 'string' ? body.username : undefined;
+      if (!baseUrl || !password) throw badRequest('请填写旧版 Host 地址与管理员密码');
+      const { bundle, tempDirs } = await pullFromLegacyHost({
+        baseUrl,
+        username,
+        password,
+        includeCredentials: body.includeCredentials !== false,
+        includeTranscripts: body.includeTranscripts !== false,
+        includeAttachments: body.includeAttachments !== false,
+        includeUsage: Boolean(body.includeUsage),
+      });
+      try {
+        const result = importLegacyHostBundle(deps, auth.user.id, bundle, parseImportOpts(body));
+        sendJson(res, 200, result);
+        return true;
+      } finally {
+        for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+      }
+    }
+
+    if (sub === '/migrate/legacy/archive/preview') {
+      if (!adminRateLimiter.check(`legacy-mig-archive:${auth.user.id}`, 10, 60_000).ok) {
+        throw new HttpError(429, 'too many migration uploads, please retry shortly');
+      }
+      const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+      if (contentType.startsWith('application/json')) {
+        const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+        const localPath = String(body.localPath ?? '').trim();
+        if (!localPath) throw badRequest('请提供有效的备份文件路径或数据目录路径');
+        const resolved = path.resolve(localPath);
+        if (!fs.existsSync(resolved)) throw badRequest(`路径不存在: ${resolved}`);
+        const st = fs.statSync(resolved);
+        const tempDirs: string[] = [];
+        const bundle = st.isDirectory()
+          ? await parseLegacyDataDirectory(resolved, {
+              includeTranscripts: body.includeTranscripts !== false,
+              includeAttachments: body.includeAttachments !== false,
+              includeUsage: Boolean(body.includeUsage),
+              tempDirsToCleanup: tempDirs,
+            })
+          : await (async () => {
+              const r = await parseLegacyArchiveFile(resolved, path.basename(resolved), {
+                includeTranscripts: body.includeTranscripts !== false,
+                includeAttachments: body.includeAttachments !== false,
+                includeUsage: Boolean(body.includeUsage),
+              });
+              tempDirs.push(...r.tempDirs);
+              return r.bundle;
+            })();
+        const previewId = globalLegacyMigrationStaging.put(auth.user.id, bundle, tempDirs);
+        sendJson(res, 200, { ok: true, preview: buildLegacyMigrationPreview(previewId, bundle) });
+        return true;
+      }
+
+      const uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-mig-upload-'));
+      let uploadedFilename = url.searchParams.get('filename') || 'legacy-backup.tgz';
+      const uploadFile = path.join(uploadDir, 'upload.bin');
+      try {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const outStream = contentType.startsWith('multipart/form-data') ? null : fs.createWriteStream(uploadFile);
+        for await (const chunk of req) {
+          const buf = chunk as Buffer;
+          total += buf.length;
+          if (total > MAX_ARCHIVE_UPLOAD_BYTES) {
+            outStream?.destroy();
+            throw new HttpError(413, '上传文件超过 512 MiB 限制，请使用服务端本地路径导入');
+          }
+          if (outStream) {
+            if (!outStream.write(buf)) {
+              await new Promise<void>((resolve) => outStream.once('drain', resolve));
+            }
+          } else {
+            chunks.push(buf);
+          }
+        }
+        if (outStream) {
+          await new Promise<void>((resolve, reject) => {
+            outStream.end(() => resolve());
+            outStream.on('error', reject);
+          });
+        } else {
+          const boundaryMatch = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(String(req.headers['content-type'] ?? ''));
+          if (!boundaryMatch) throw badRequest('缺少 multipart boundary');
+          const marker = Buffer.from(`--${boundaryMatch[1] ?? boundaryMatch[2]!.trim()}`);
+          const full = Buffer.concat(chunks);
+          let found = false;
+          for (let at = full.indexOf(marker); at >= 0; ) {
+            const next = full.indexOf(marker, at + marker.length);
+            if (next < 0) break;
+            const part = full.subarray(at + marker.length, next);
+            const split = part.indexOf('\r\n\r\n');
+            if (split > 0) {
+              const hdr = part.subarray(0, split).toString('utf8');
+              const fnMatch = /filename="([^"]+)"/i.exec(hdr);
+              if (fnMatch) uploadedFilename = path.basename(fnMatch[1]!);
+              if (/content-disposition:[^\r\n]*\b(?:filename=|name="(?:file|bundle|data)")/i.test(hdr)) {
+                fs.writeFileSync(uploadFile, part.subarray(split + 4, part.length - 2));
+                found = true;
+                break;
+              }
+            }
+            at = next;
+          }
+          if (!found) throw badRequest('表单中未找到备份文件');
+        }
+
+        const { bundle, tempDirs } = await parseLegacyArchiveFile(uploadFile, uploadedFilename, {
+          includeTranscripts: url.searchParams.get('includeTranscripts') !== '0',
+          includeAttachments: url.searchParams.get('includeAttachments') !== '0',
+          includeUsage: url.searchParams.get('includeUsage') === '1',
+        });
+        const previewId = globalLegacyMigrationStaging.put(auth.user.id, bundle, [uploadDir, ...tempDirs]);
+        sendJson(res, 200, { ok: true, preview: buildLegacyMigrationPreview(previewId, bundle) });
+        return true;
+      } catch (err) {
+        fs.rmSync(uploadDir, { recursive: true, force: true });
+        throw err;
+      }
+    }
+
+    if (sub === '/migrate/legacy/archive/execute') {
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+      if (!previewId) throw badRequest('缺少 previewId，请先上传或解析备份文件');
+      const staged = globalLegacyMigrationStaging.get(previewId, auth.user.id);
+      if (!staged) throw badRequest('迁移预览已过期或不存在，请重新上传或解析');
+      try {
+        const result = importLegacyHostBundle(deps, auth.user.id, staged.bundle, parseImportOpts(body));
+        sendJson(res, 200, result);
+        return true;
+      } finally {
+        globalLegacyMigrationStaging.remove(previewId);
+      }
+    }
   }
 
   void badRequest;

@@ -116,6 +116,15 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(ADMIN_HTML).toContain('/model/oauth/catalog');
     expect(ADMIN_HTML).toContain('oauthOnboardingPanel');
     expect(ADMIN_HTML).toContain('/web/');
+    // Custom non-native controls & sidebar button layout polish
+    expect(ADMIN_HTML).toContain('enhanceCustomSelects');
+    expect(ADMIN_HTML).toContain('enhanceCustomFileInputs');
+    expect(ADMIN_HTML).toContain('checkboxHtml(');
+    expect(ADMIN_HTML).toContain('.rok-select-menu');
+    expect(ADMIN_HTML).toContain('.rok-check-box');
+    expect(ADMIN_HTML).toContain('.rok-file-picker');
+    expect(ADMIN_HTML).toMatch(/\.pill-btn\s*\{[^}]*white-space:\s*nowrap/);
+    expect(ADMIN_HTML).not.toContain('<input type="checkbox" id="lmIncludeCreds"');
   });
 
   it('renders RokBot Living Logo, all 5 bot avatar styles with orb #1 default, and cleanroom QR SVG', () => {
@@ -139,6 +148,9 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(svgApi.botAvatar()).toContain('data-avatar-style="orb"');
     expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('#06B6D4');
     expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('stop-color="blue"');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit-rev');
+    expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit-slow');
     expect(svgApi.livingLogo(156, 'hero', false)).toContain('viewBox="-80 -80 1184 1184"');
 
     for (const st of svgApi.styleOrder) {

@@ -1,3 +1,4 @@
+import http from 'node:http';
 import net from 'node:net';
 import type {
   ApiFormat,
@@ -20,7 +21,12 @@ export interface OAuthProviderTemplate extends OAuthProviderCatalogItem {
   tokenUrl: string;
   exchangeUrl?: string;
   defaultClientId?: string;
+  defaultClientSecret?: string;
+  defaultRedirectUri?: string;
+  loopbackCallbackPort?: number;
+  loopbackCallbackPath?: string;
   usesJsonTokenExchange?: boolean;
+  usesPkceOnDeviceFlow?: boolean;
   extraAuthParams?: Record<string, string>;
 }
 
@@ -33,16 +39,23 @@ export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
     displayName: 'OpenAI / ChatGPT (OAuth)',
     flowType: 'pkce',
     apiFormat: 'openai-responses',
-    defaultBaseUrl: 'https://api.openai.com/v1',
+    defaultBaseUrl: 'https://chatgpt.com/backend-api/codex',
     authUrl: 'https://auth.openai.com/oauth/authorize',
-    tokenUrl: 'https://auth.openai.com/api/accounts/oauth/token',
+    tokenUrl: 'https://auth.openai.com/oauth/token',
     defaultClientId: 'app_EMoamEEZ73f0CkXaXp7hrann',
-    suggestedModels: ['gpt-5.4', 'gpt-5.2-codex', 'gpt-5-mini'],
+    defaultRedirectUri: 'http://localhost:1455/auth/callback',
+    loopbackCallbackPort: 1455,
+    loopbackCallbackPath: '/auth/callback',
+    suggestedModels: ['gpt-5.4', 'gpt-5.3-codex', 'gpt-5.2-codex', 'gpt-5-mini'],
     supportsManualPaste: true,
     supportsCustomEndpoints: true,
     supportsClientSecret: false,
     defaultScopes: ['openid', 'profile', 'email', 'offline_access'],
-    extraAuthParams: { id_token_add_organizations: 'true', codex_cli_simplified_flow: 'true' },
+    extraAuthParams: {
+      id_token_add_organizations: 'true',
+      codex_cli_simplified_flow: 'true',
+      originator: 'codex_cli_rs',
+    },
   },
   {
     oauthProviderId: 'anthropic-claude',
@@ -53,6 +66,7 @@ export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
     authUrl: 'https://claude.ai/oauth/authorize',
     tokenUrl: 'https://console.anthropic.com/v1/oauth/token',
     defaultClientId: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
+    defaultRedirectUri: 'https://console.anthropic.com/oauth/code/callback',
     usesJsonTokenExchange: true,
     suggestedModels: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
     supportsManualPaste: true,
@@ -69,13 +83,17 @@ export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
     tokenUrl: 'https://oauth2.googleapis.com/token',
+    defaultRedirectUri: 'http://localhost:8085/oauth2callback',
+    loopbackCallbackPort: 8085,
+    loopbackCallbackPath: '/oauth2callback',
     suggestedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     supportsManualPaste: true,
     supportsCustomEndpoints: true,
     supportsClientSecret: true,
     defaultScopes: [
       'https://www.googleapis.com/auth/cloud-platform',
-      'https://www.googleapis.com/auth/generative-language.retriever',
+      'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/userinfo.profile',
     ],
     extraAuthParams: { access_type: 'offline', prompt: 'consent' },
   },
@@ -104,6 +122,7 @@ export const MODEL_OAUTH_PROVIDERS: readonly OAuthProviderTemplate[] = [
     authUrl: 'https://chat.qwen.ai/api/v1/oauth2/device/code',
     tokenUrl: 'https://chat.qwen.ai/api/v1/oauth2/token',
     defaultClientId: 'f0304373b74a44d2b584a3fb70ca9e56',
+    usesPkceOnDeviceFlow: true,
     suggestedModels: ['qwen3-coder-plus', 'qwen-max'],
     supportsManualPaste: true,
     supportsCustomEndpoints: true,
@@ -384,13 +403,183 @@ export interface CompleteModelOAuthInput {
   models?: string[];
 }
 
+export interface ModelOAuthManagerOptions {
+  onCompleted?: () => void;
+  enableLoopbackListeners?: boolean;
+}
+
 export class ModelOAuthManager {
   private readonly refreshLocks = new Map<string, Promise<string>>();
+  private readonly loopbackListeners = new Map<
+    number,
+    { server: http.Server; timer: ReturnType<typeof setTimeout>; expectedPath: string }
+  >();
+  private readonly onCompleted?: () => void;
+  private readonly enableLoopbackListeners: boolean;
 
   constructor(
     private readonly db: HostDatabase,
     private readonly fetchImpl: FetchLike = globalThis.fetch as FetchLike,
-  ) {}
+    opts: ModelOAuthManagerOptions = {},
+  ) {
+    this.onCompleted = opts.onCompleted;
+    this.enableLoopbackListeners = opts.enableLoopbackListeners ?? true;
+  }
+
+  close(): void {
+    for (const [, entry] of this.loopbackListeners.entries()) {
+      clearTimeout(entry.timer);
+      try {
+        entry.server.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.loopbackListeners.clear();
+  }
+
+  private async ensureLoopbackListener(port: number, expectedPath: string): Promise<boolean> {
+    if (!this.enableLoopbackListeners || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      return false;
+    }
+    const existing = this.loopbackListeners.get(port);
+    if (existing) {
+      clearTimeout(existing.timer);
+      existing.expectedPath = expectedPath;
+      existing.timer = setTimeout(() => {
+        this.closeLoopbackPort(port);
+      }, SESSION_TTL_MS);
+      existing.timer.unref?.();
+      return true;
+    }
+
+    const normalizedPath = expectedPath.replace(/\/+$/, '') || '/';
+    return await new Promise<boolean>((resolve) => {
+      const server = http.createServer(async (req, res) => {
+        const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+        const reqPath = reqUrl.pathname.replace(/\/+$/, '') || '/';
+        if (reqPath !== normalizedPath && reqPath !== '/oauth/callback' && reqPath !== '/callback' && reqPath !== '/auth/callback') {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not found');
+          return;
+        }
+        const state = reqUrl.searchParams.get('state') ?? '';
+        const code = reqUrl.searchParams.get('code') ?? '';
+        const renderHtml = (statusCode: number, ok: boolean, title: string, detail: string) => {
+          const safeTitle = escapeHtml(title);
+          const safeDetail = escapeHtml(detail);
+          const payload = JSON.stringify({
+            type: 'rokbot-model-oauth-callback',
+            ok,
+            ...(ok ? {} : { error: detail }),
+          })
+            .replace(/</g, '\\u003c')
+            .replace(/>/g, '\\u003e')
+            .replace(/&/g, '\\u0026');
+          res.writeHead(statusCode, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><title>${safeTitle}</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#FCFCFC;color:#141414;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
+.card{max-width:420px;width:100%;background:#FFF;border:1px solid #E5E5EA;border-radius:18px;padding:28px 24px;text-align:center;box-shadow:0 14px 40px rgba(0,0,0,0.08)}
+.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;margin-bottom:12px;background:${ok ? 'rgba(22,163,74,0.12)' : 'rgba(220,38,38,0.12)'};color:${ok ? '#16A34A' : '#DC2626'}}
+h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#6E6E73;margin:0 0 18px;word-break:break-word}
+button{border:0;background:#141414;color:#FFF;padding:9px 18px;border-radius:999px;font-size:13px;font-weight:600;cursor:pointer}
+</style></head>
+<body><div class="card"><div class="badge">${ok ? 'Connected' : 'Authorization Failed'}</div><h1>${safeTitle}</h1><p>${safeDetail}</p><button type="button" onclick="window.close()">Close Window</button></div>
+<script>(function(){try{if(window.opener&&typeof window.opener.postMessage==='function'){window.opener.postMessage(${payload},'*');}}catch(e){}})();</script>
+</body></html>`);
+        };
+
+        try {
+          const result = await this.completeCallbackOrManual({
+            callbackUrl: reqUrl.toString(),
+            state,
+            code,
+          });
+          try {
+            this.onCompleted?.();
+          } catch {
+            // ignore hot-reload callback errors
+          }
+          renderHtml(
+            200,
+            true,
+            'Model OAuth Connected',
+            `Account "${result.account.accountLabel}" is now linked to provider ${result.providerId}. You can close this window.`,
+          );
+          const closeLater = setTimeout(() => {
+            if (!this.hasPendingSessionsOnPort(port)) {
+              this.closeLoopbackPort(port);
+            }
+          }, 1200);
+          closeLater.unref?.();
+        } catch (err) {
+          const msg = sanitizeOAuthErrorMessage(err);
+          const st = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+          renderHtml(st, false, 'Model OAuth Error', msg);
+        }
+      });
+
+      const onError = () => {
+        try {
+          server.close();
+        } catch {
+          // ignore
+        }
+        resolve(false);
+      };
+      server.once('error', onError);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', onError);
+        server.on('error', () => {
+          this.closeLoopbackPort(port);
+        });
+        server.unref?.();
+        const timer = setTimeout(() => {
+          this.closeLoopbackPort(port);
+        }, SESSION_TTL_MS);
+        timer.unref?.();
+        this.loopbackListeners.set(port, { server, timer, expectedPath: normalizedPath });
+        resolve(true);
+      });
+    });
+  }
+
+  private hasPendingSessionsOnPort(port: number): boolean {
+    try {
+      const rows = this.db.db
+        .prepare("SELECT redirect_uri FROM model_oauth_sessions WHERE status = 'pending' AND expires_at_ms > ?")
+        .all(Date.now()) as Array<{ redirect_uri: string | null }>;
+      return rows.some((r) => {
+        if (!r.redirect_uri) return false;
+        try {
+          const u = new URL(r.redirect_uri);
+          return Number(u.port) === port;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private closeLoopbackPort(port: number): void {
+    const entry = this.loopbackListeners.get(port);
+    if (!entry) return;
+    this.loopbackListeners.delete(port);
+    clearTimeout(entry.timer);
+    try {
+      entry.server.close();
+    } catch {
+      // ignore
+    }
+  }
 
   getTemplate(oauthProviderId: string): OAuthProviderTemplate {
     const tpl = MODEL_OAUTH_PROVIDERS.find((p) => p.oauthProviderId === oauthProviderId);
@@ -482,11 +671,27 @@ export class ModelOAuthManager {
         ? validateOAuthUrl(input.exchangeUrl?.trim() || tpl.exchangeUrl!, 'exchangeUrl')
         : null;
 
-    const clientId = input.clientId?.trim() || tpl.defaultClientId || '';
+    const envClientId =
+      tpl.oauthProviderId === 'google-gemini'
+        ? process.env.ROKBOT_GEMINI_OAUTH_CLIENT_ID?.trim() ||
+          process.env.GEMINI_OAUTH_CLIENT_ID?.trim() ||
+          process.env.GEMINI_CLI_OAUTH_CLIENT_ID?.trim() ||
+          ''
+        : '';
+    const envClientSecret =
+      tpl.oauthProviderId === 'google-gemini'
+        ? process.env.ROKBOT_GEMINI_OAUTH_CLIENT_SECRET?.trim() ||
+          process.env.GEMINI_OAUTH_CLIENT_SECRET?.trim() ||
+          process.env.GEMINI_CLI_OAUTH_CLIENT_SECRET?.trim() ||
+          ''
+        : '';
+    const clientId = input.clientId?.trim() || envClientId || tpl.defaultClientId || '';
     if (!clientId) {
       throw badRequest('clientId is required');
     }
-    const clientSecret = input.clientSecret?.trim() || '';
+    const clientSecret =
+      input.clientSecret?.trim() ||
+      (!input.clientId?.trim() ? envClientSecret || tpl.defaultClientSecret || '' : '');
     const clientSecretEnc = clientSecret ? encryptBlobJson(this.db.dataDir, clientSecret) : null;
 
     const scopes =
@@ -497,7 +702,9 @@ export class ModelOAuthManager {
     const providerId = input.providerId?.trim() || `prov-oauth-${tpl.oauthProviderId}`;
     const providerName = input.providerName?.trim() || tpl.displayName;
     const rawRedirectUri =
-      input.redirectUri?.trim() || (input.origin ? `${input.origin.replace(/\/+$/, '')}/oauth/callback` : '');
+      input.redirectUri?.trim() ||
+      tpl.defaultRedirectUri ||
+      (input.origin ? `${input.origin.replace(/\/+$/, '')}/oauth/callback` : '');
     const redirectUri = flowType === 'device' ? rawRedirectUri : validateOAuthRedirectUri(rawRedirectUri);
 
     const sessionId = `moauth_sess_${uuid().slice(0, 16)}`;
@@ -555,6 +762,21 @@ export class ModelOAuthManager {
           now,
         );
 
+      let loopbackListening = false;
+      try {
+        const parsedRedir = new URL(redirectUri);
+        const port = parsedRedir.port ? Number(parsedRedir.port) : 0;
+        if (
+          parsedRedir.protocol === 'http:' &&
+          isLoopbackHostname(parsedRedir.hostname) &&
+          port > 0
+        ) {
+          loopbackListening = await this.ensureLoopbackListener(port, parsedRedir.pathname || '/');
+        }
+      } catch {
+        // ignore invalid loopback parse
+      }
+
       return {
         ok: true,
         sessionId,
@@ -564,15 +786,23 @@ export class ModelOAuthManager {
         state,
         authorizeUrl: auth.toString(),
         redirectUri,
+        loopbackListening,
         supportsManualPaste: true,
         expiresAtMs,
       };
     }
 
-    // RFC 8628 Device Code Flow
+    // RFC 8628 Device Code Flow (with optional PKCE for Qwen Portal)
     const deviceParams = new URLSearchParams({ client_id: clientId });
     if (scopes.length > 0) {
       deviceParams.set('scope', scopes.join(' '));
+    }
+    let deviceCodeVerifier: string | null = null;
+    if (tpl.usesPkceOnDeviceFlow) {
+      const pkce = generatePkcePair();
+      deviceCodeVerifier = pkce.codeVerifier;
+      deviceParams.set('code_challenge', pkce.codeChallenge);
+      deviceParams.set('code_challenge_method', 'S256');
     }
     const resp = await this.fetchImpl(authUrl, {
       method: 'POST',
@@ -612,9 +842,9 @@ export class ModelOAuthManager {
         `INSERT INTO model_oauth_sessions (
           session_id, state, admin_user_id, oauth_provider_id, flow_type, provider_id, provider_name,
           api_format, base_url, auth_url, token_url, exchange_url, client_id, client_secret_enc,
-          scopes_json, redirect_uri, device_code, user_code, verification_uri, verification_uri_complete,
+          scopes_json, redirect_uri, code_verifier, device_code, user_code, verification_uri, verification_uri_complete,
           interval_sec, auto_create_profiles, status, created_at_ms, expires_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, 'device', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'device', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
       .run(
         sessionId,
@@ -632,6 +862,7 @@ export class ModelOAuthManager {
         clientSecretEnc,
         JSON.stringify(scopes),
         redirectUri,
+        deviceCodeVerifier,
         deviceCode,
         userCode,
         verificationUri,
@@ -745,6 +976,10 @@ export class ModelOAuthManager {
     const clientSecret = decryptBlobJson(this.db.dataDir, row.client_secret_enc as string | null);
     if (clientSecret) {
       form.set('client_secret', clientSecret);
+    }
+    const codeVerifier = typeof row.code_verifier === 'string' ? row.code_verifier.trim() : '';
+    if (codeVerifier) {
+      form.set('code_verifier', codeVerifier);
     }
 
     const resp = await this.fetchImpl(tokenUrl, {
@@ -1062,22 +1297,27 @@ export class ModelOAuthManager {
   private async exchangeCopilotRuntimeToken(
     exchangeUrl: string,
     githubAccessToken: string,
-  ): Promise<{ token: string; expiresAtMs: number }> {
+  ): Promise<{ token: string; expiresAtMs: number; apiBaseUrl?: string }> {
     const resp = await this.fetchImpl(exchangeUrl, {
       method: 'GET',
       headers: {
         Authorization: `token ${githubAccessToken}`,
         Accept: 'application/json',
-        'Editor-Version': 'vscode/1.99.0',
-        'Editor-Plugin-Version': 'copilot-chat/0.26.0',
-        'User-Agent': 'RokBotHost/1.0',
+        'Editor-Version': 'vscode/1.99.3',
+        'Editor-Plugin-Version': 'copilot-chat/0.26.7',
+        'User-Agent': 'GitHubCopilotChat/0.26.7',
+        'X-GitHub-Api-Version': '2025-04-01',
       },
     });
     if (!resp.ok) {
       const txt = await resp.text();
       throw badRequest(`GitHub Copilot token exchange failed (${resp.status}): ${txt.slice(0, 200)}`);
     }
-    const json = (await resp.json()) as { token?: unknown; expires_at?: unknown };
+    const json = (await resp.json()) as {
+      token?: unknown;
+      expires_at?: unknown;
+      endpoints?: { api?: unknown };
+    };
     const token = typeof json.token === 'string' ? json.token.trim() : '';
     if (!token) {
       throw badRequest('GitHub Copilot token exchange returned empty token');
@@ -1089,7 +1329,15 @@ export class ModelOAuthManager {
       const parsed = Date.parse(json.expires_at);
       if (Number.isFinite(parsed)) expiresAtMs = parsed;
     }
-    return { token, expiresAtMs };
+    let apiBaseUrl: string | undefined;
+    if (typeof json.endpoints?.api === 'string' && json.endpoints.api.trim()) {
+      try {
+        apiBaseUrl = validateOAuthUrl(json.endpoints.api.trim(), 'copilotApiUrl');
+      } catch {
+        apiBaseUrl = undefined;
+      }
+    }
+    return { token, expiresAtMs, ...(apiBaseUrl ? { apiBaseUrl } : {}) };
   }
 
   private async finalizeAccountFromTokenPayload(
@@ -1128,16 +1376,37 @@ export class ModelOAuthManager {
         : null;
 
     let exchangeTokenEnc: string | null = null;
+    let effectiveBaseUrl = baseUrl;
     if (oauthProviderId === 'github-copilot' && exchangeUrl) {
       const exchanged = await this.exchangeCopilotRuntimeToken(exchangeUrl, accessToken);
       exchangeTokenEnc = encryptBlobJson(this.db.dataDir, exchanged.token);
       expiresAtMs = exchanged.expiresAtMs;
+      if (exchanged.apiBaseUrl) {
+        effectiveBaseUrl = exchanged.apiBaseUrl;
+      }
+    }
+    if (oauthProviderId === 'qwen-portal' && typeof tokJson.resource_url === 'string' && tokJson.resource_url.trim()) {
+      const rawRes = tokJson.resource_url.trim();
+      const withScheme = /^https?:\/\//i.test(rawRes) ? rawRes : `https://${rawRes}`;
+      try {
+        const u = new URL(withScheme);
+        const normalizedPath = u.pathname && u.pathname !== '/' ? u.pathname : '/v1';
+        u.pathname = normalizedPath;
+        effectiveBaseUrl = validateOAuthUrl(u.toString(), 'resourceUrl');
+      } catch {
+        // keep configured defaultBaseUrl
+      }
     }
 
+    const accountObj =
+      tokJson.account && typeof tokJson.account === 'object'
+        ? (tokJson.account as Record<string, unknown>)
+        : null;
     const accountLabel =
       opts.accountLabel?.trim() ||
       (typeof tokJson.email === 'string' && tokJson.email.trim()) ||
       (typeof tokJson.account_email === 'string' && tokJson.account_email.trim()) ||
+      (accountObj && typeof accountObj.email_address === 'string' && accountObj.email_address.trim()) ||
       (typeof tokJson.id_token === 'string' ? decodeJwtLabel(tokJson.id_token) : null) ||
       decodeJwtLabel(accessToken) ||
       `${tpl.displayName} Account`;
@@ -1186,7 +1455,7 @@ export class ModelOAuthManager {
           id: providerId,
           name: providerName,
           apiFormat,
-          baseUrl,
+          baseUrl: effectiveBaseUrl,
           authType: 'oauth',
           oauthProviderId,
           oauthAccountId: accountId,

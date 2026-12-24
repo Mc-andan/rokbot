@@ -6,6 +6,7 @@ import SwiftUI
 
 public struct RokBotConnectUriParams: Sendable, Equatable {
     public var url: String?
+    public var tailcat: String?
     public var username: String?
     public var password: String?
     public var token: String?
@@ -16,6 +17,7 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
 
     public init(
         url: String? = nil,
+        tailcat: String? = nil,
         username: String? = nil,
         password: String? = nil,
         token: String? = nil,
@@ -25,6 +27,7 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
         agentId: String? = nil
     ) {
         self.url = url
+        self.tailcat = tailcat
         self.username = username
         self.password = password
         self.token = token
@@ -32,6 +35,113 @@ public struct RokBotConnectUriParams: Sendable, Equatable {
         self.tab = tab
         self.theme = theme
         self.agentId = agentId
+    }
+}
+
+public enum RokBotConnectQRParser {
+    public static func parse(_ raw: String) -> RokBotConnectUriParams? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. rokbot://connect?... or rokbot-local://connect?...
+        if let url = URL(string: trimmed), let params = RokBotDeepLink.parseConnectUri(url) {
+            return params
+        }
+
+        let lower = trimmed.lowercased()
+
+        // 2. Raw Tailcat link or node token
+        if lower.hasPrefix("tailcat://connect/") || isRawTailcatToken(trimmed) {
+            return RokBotConnectUriParams(url: nil, tailcat: trimmed)
+        }
+
+        // 3. Raw HTTP/HTTPS URL -> normalize to origin (strip /admin, /web, query, fragment)
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+           let normalized = normalizeHttpOrigin(trimmed) {
+            return RokBotConnectUriParams(url: normalized)
+        }
+
+        // 4. JSON payload { url|host|hostUrl, tailcat|tailcatLink, username|user, password, auto }
+        if trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+           let data = trimmed.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            func str(_ keys: [String]) -> String? {
+                for key in keys {
+                    if let val = obj[key] as? String {
+                        let s = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !s.isEmpty { return s }
+                    }
+                }
+                return nil
+            }
+            let rawUrl = str(["url", "host", "hostUrl"])
+            var normalizedUrl: String? = nil
+            var tailcat = str(["tailcat", "tailcatLink"])
+            if let rawUrl {
+                let rl = rawUrl.lowercased()
+                if rl.hasPrefix("http://") || rl.hasPrefix("https://") {
+                    normalizedUrl = normalizeHttpOrigin(rawUrl)
+                } else if rl.hasPrefix("tailcat://connect/") || isRawTailcatToken(rawUrl) {
+                    if tailcat == nil { tailcat = rawUrl }
+                }
+            }
+            guard normalizedUrl != nil || tailcat != nil else { return nil }
+            let username = str(["username", "user"])
+            let password = (obj["password"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let auto: Bool
+            if let b = obj["auto"] as? Bool {
+                auto = b
+            } else if let n = obj["auto"] as? NSNumber {
+                auto = n.intValue != 0
+            } else if let s = obj["auto"] as? String {
+                let sl = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                auto = sl == "1" || sl == "true" || sl == "yes"
+            } else {
+                auto = false
+            }
+            let theme: AppAppearance?
+            switch str(["theme"])?.lowercased() {
+            case "light": theme = .light
+            case "dark": theme = .dark
+            default: theme = nil
+            }
+            return RokBotConnectUriParams(
+                url: normalizedUrl,
+                tailcat: tailcat,
+                username: username,
+                password: password,
+                auto: auto,
+                theme: theme
+            )
+        }
+
+        return nil
+    }
+
+    private static func isRawTailcatToken(_ value: String) -> Bool {
+        guard value.hasPrefix("tc"), value.count >= 32 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-"
+        }
+    }
+
+    private static func normalizeHttpOrigin(_ raw: String) -> String? {
+        guard var components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              components.host != nil else {
+            return nil
+        }
+        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lowerPath = path.lowercased()
+        if path.isEmpty || lowerPath == "admin" || lowerPath.hasPrefix("admin/") || lowerPath == "web" || lowerPath.hasPrefix("web/") {
+            components.path = ""
+        } else {
+            components.path = "/" + path.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        }
+        components.query = nil
+        components.fragment = nil
+        return components.string?.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
     }
 }
 
@@ -63,14 +173,20 @@ public enum RokBotDeepLink: Sendable, Equatable {
 
         let rawTarget = queryValue("url")
         if let rawTarget, !rawTarget.isEmpty {
-            guard let targetURL = URL(string: rawTarget),
-                  let targetScheme = targetURL.scheme?.lowercased(),
-                  (targetScheme == "http" || targetScheme == "https"),
-                  targetURL.host != nil else {
-                return nil
+            let lowerTarget = rawTarget.lowercased()
+            let isTailcatTarget = lowerTarget.hasPrefix("tailcat://connect/")
+                || (rawTarget.hasPrefix("tc") && rawTarget.count > 30)
+            if !isTailcatTarget {
+                guard let targetURL = URL(string: rawTarget),
+                      let targetScheme = targetURL.scheme?.lowercased(),
+                      (targetScheme == "http" || targetScheme == "https"),
+                      targetURL.host != nil else {
+                    return nil
+                }
             }
         }
 
+        let tailcat = queryValue("tailcat").flatMap { $0.isEmpty ? nil : $0 }
         let username = queryValue("username").flatMap { $0.isEmpty ? nil : $0 }
         let password = queryValue("password").flatMap { $0.isEmpty ? nil : $0 }
         let token = queryValue("token").flatMap { $0.isEmpty ? nil : $0 }
@@ -93,15 +209,16 @@ public enum RokBotDeepLink: Sendable, Equatable {
         default: theme = nil
         }
 
-        // Allow tab/theme-only deep links (e.g. `rokbot-local://connect?tab=connectors`) when url= is omitted,
-        // while still rejecting bare links with no url and no tab/theme.
+        // Allow tab/theme-only or tailcat-only deep links when url= is omitted,
+        // while still rejecting bare links with no url, tailcat, tab, or theme.
         let normalizedUrl = (rawTarget?.isEmpty == false) ? rawTarget : nil
-        if normalizedUrl == nil && tab == nil && theme == nil {
+        if normalizedUrl == nil && tailcat == nil && tab == nil && theme == nil {
             return nil
         }
 
         return RokBotConnectUriParams(
             url: normalizedUrl,
+            tailcat: tailcat,
             username: username,
             password: password,
             token: token,

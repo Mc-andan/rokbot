@@ -3,7 +3,6 @@ package dev.rokbot.app.ui.pairing
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,6 +72,7 @@ import java.nio.charset.StandardCharsets
 
 data class ConnectDeepLinkParams(
     val url: String? = null,
+    val tailcat: String? = null,
     val username: String? = null,
     val password: String? = null,
     val autoPair: Boolean = false,
@@ -93,6 +93,7 @@ object ConnectDeepLink {
 
         val params = parseQuery(parsed.rawQuery)
         val url = params["url"]?.trim()?.takeIf { it.isNotBlank() }
+        val tailcat = params["tailcat"]?.trim()?.takeIf { it.isNotBlank() }
         val username = params["username"]?.trim()?.takeIf { it.isNotBlank() }
         val password = params["password"]?.takeIf { it.isNotBlank() }
         val autoVal = params["auto"]?.trim()?.lowercase()
@@ -101,6 +102,7 @@ object ConnectDeepLink {
         val theme = params["theme"]?.trim()?.lowercase()?.takeIf { it in setOf("light", "dark", "auto") }
         return ConnectDeepLinkParams(
             url = url,
+            tailcat = tailcat,
             username = username,
             password = password,
             autoPair = autoPair,
@@ -171,7 +173,7 @@ fun PairingScreen(
     }
     var showPassword by remember { mutableStateOf(false) }
     var useTailcat by remember { mutableStateOf(true) }
-    var showDevOptions by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
     var isPairing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var logoState by remember { mutableStateOf(RokBotLogoState.IDLE) }
@@ -212,22 +214,6 @@ fun PairingScreen(
                 isScanningLan = false
             }
         })
-    }
-
-    fun handleMagicLinkOrPaste(raw: String) {
-        val parsed = ConnectDeepLink.parse(raw)
-        if (parsed != null) {
-            parsed.url?.let { hostInput = it }
-            parsed.username?.let { username = it }
-            parsed.password?.let { password = it }
-            parsed.theme?.let { repository.setAppearance(it) }
-            Toast.makeText(context, if (isZh) "已解析连接链接" else "Parsed RokBot link", Toast.LENGTH_SHORT).show()
-        } else {
-            hostInput = raw.trim()
-            if (TailcatManager.looksLikeTailcatInput(hostInput)) {
-                useTailcat = true
-            }
-        }
     }
 
     fun submitLogin() {
@@ -278,6 +264,49 @@ fun PairingScreen(
                 logoState = RokBotLogoState.ERROR
                 haptics.reject()
                 errorMessage = err.message ?: (if (isZh) "登录失败" else "Sign in failed")
+            }
+        }
+    }
+
+    fun handleMagicLinkOrPaste(raw: String, fromQr: Boolean = false) {
+        val parsed = ConnectQrParser.parse(raw)
+        if (parsed != null) {
+            val chosen = ConnectQrParser.choosePreferredHost(parsed)
+            if (!chosen.isNullOrBlank()) {
+                hostInput = chosen
+            }
+            if (!parsed.tailcat.isNullOrBlank() || (!chosen.isNullOrBlank() && TailcatManager.looksLikeTailcatInput(chosen))) {
+                useTailcat = true
+            }
+            parsed.username?.let { username = it }
+            parsed.password?.let { password = it }
+            parsed.theme?.let { repository.setAppearance(it) }
+            errorMessage = null
+            logoState = RokBotLogoState.IDLE
+            haptics.confirm()
+            Toast.makeText(
+                context,
+                if (isZh) "已填入 Host 连接信息" else "Host connection details filled",
+                Toast.LENGTH_SHORT
+            ).show()
+            if (parsed.autoPair && !parsed.password.isNullOrBlank()) {
+                submitLogin()
+            } else if (username.isNotBlank() && password.isEmpty()) {
+                passwordFocusRequester.requestFocus()
+            } else if (username.isBlank()) {
+                usernameFocusRequester.requestFocus()
+            }
+        } else if (fromQr) {
+            haptics.reject()
+            Toast.makeText(
+                context,
+                if (isZh) "未识别到有效的 RokBot 连接二维码" else "Unrecognized RokBot QR code",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            hostInput = raw.trim()
+            if (TailcatManager.looksLikeTailcatInput(hostInput)) {
+                useTailcat = true
             }
         }
     }
@@ -464,6 +493,15 @@ fun PairingScreen(
                                     },
                                     label = { Text(tr("Host 地址", "Host address")) },
                                     placeholder = { Text(tr("https://host.example.com 或 tailcat://...", "https://host.example.com or tailcat://...")) },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showQrScanner = true }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.QrCodeScanner,
+                                                contentDescription = tr("扫码连接", "Scan QR"),
+                                                tint = colors.textSecondary
+                                            )
+                                        }
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Uri,
@@ -490,13 +528,18 @@ fun PairingScreen(
 
                             Spacer(Modifier.height(10.dp))
 
-                            // Action chips: Paste / LAN Scan / Tailcat
+                            // Action chips: Scan QR / Paste / LAN Scan
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                ActionChipPill(
+                                    icon = Icons.Rounded.QrCodeScanner,
+                                    label = tr("扫码连接", "Scan QR"),
+                                    onClick = { showQrScanner = true }
+                                )
                                 ActionChipPill(
                                     icon = Icons.Rounded.ContentPaste,
                                     label = tr("粘贴链接", "Paste"),
@@ -740,71 +783,6 @@ fun PairingScreen(
                             }
                         }
                     }
-
-                    // Collapsible Developer Options
-                    Spacer(Modifier.height(12.dp))
-                    InsetGroup {
-                        InsetNavRow(
-                            title = tr("开发者选项", "Developer Options"),
-                            leadingIcon = Icons.Rounded.DeveloperMode,
-                            trailingIcon = if (showDevOptions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            onClick = { showDevOptions = !showDevOptions }
-                        )
-                        AnimatedVisibility(visible = showDevOptions) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = tr("尝试 Tailcat 直连", "Try Tailcat Direct"),
-                                            color = colors.textPrimary,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            text = tr("失败自动回退公网通道", "Auto-fallback to relay if unavailable"),
-                                            color = colors.textMuted,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    RokBotSwitch(
-                                        checked = useTailcat,
-                                        onCheckedChange = { useTailcat = it }
-                                    )
-                                }
-                                HorizontalDivider(color = colors.borderSubtle)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ActionChipPill(
-                                        icon = Icons.Rounded.Computer,
-                                        label = "127.0.0.1:18990",
-                                        onClick = {
-                                            useTailcat = false
-                                            hostInput = "http://127.0.0.1:18990"
-                                        }
-                                    )
-                                    ActionChipPill(
-                                        icon = Icons.Rounded.PhoneAndroid,
-                                        label = "10.0.2.2:18080",
-                                        onClick = {
-                                            useTailcat = false
-                                            hostInput = "http://10.0.2.2:18080"
-                                        }
-                                    )
-                                }
-                                Text(
-                                    text = tr(
-                                        "支持 Deep Link：rokbot-local://connect?url=...&username=...&password=...&auto=1",
-                                        "Deep link supported: rokbot-local://connect?url=...&username=...&password=...&auto=1"
-                                    ),
-                                    color = colors.textMuted,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                    }
                 }
 
                 // Saved Accounts
@@ -1041,6 +1019,16 @@ fun PairingScreen(
         ChangePasswordDialog(
             repository = repository,
             onDismiss = { showChangePassword = false }
+        )
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onDismiss = { showQrScanner = false },
+            onScanned = { raw ->
+                showQrScanner = false
+                handleMagicLinkOrPaste(raw, fromQr = true)
+            }
         )
     }
 

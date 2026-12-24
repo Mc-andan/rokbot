@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreImage
 import Network
 import RokBotCore
 import SwiftUI
@@ -27,8 +29,13 @@ struct PairingView: View {
     @State private var isTailcat: Bool = true
     @State private var isConnecting: Bool = false
     @State private var errorText: String? = nil
-    @State private var showDevOptions: Bool = false
+    @State private var showQRScanner: Bool = false
+    @FocusState private var focusedField: LoginField?
     @State private var discoveredHosts: [DiscoveredLanHost] = []
+
+    private enum LoginField {
+        case host, username, password
+    }
     @State private var logoState: RokBotLogoState = .idle
 
     // Multi-account state
@@ -195,6 +202,17 @@ struct PairingView: View {
         }
         .sheet(isPresented: $showChangePassword) {
             ChangePasswordSheet(session: session)
+        }
+        .fullScreenCover(isPresented: $showQRScanner) {
+            QRCodeScannerSheet(
+                onScanned: { raw in
+                    showQRScanner = false
+                    handleScannedOrPastedConnectPayload(raw, fromQR: true)
+                },
+                onCancel: {
+                    showQRScanner = false
+                }
+            )
         }
         .alert(
             L10n.t("切换账号？", "Switch account?"),
@@ -603,11 +621,26 @@ struct PairingView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(p.textSecondary)
                     TextField(L10n.t("https://host.example.com 或 tailcat://...", "https://host.example.com or tailcat://..."), text: $hostURL)
+                        .focused($focusedField, equals: .host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .font(.system(size: 14, design: .monospaced))
                         .foregroundStyle(p.textPrimary)
+
+                    Button {
+                        RokBotHaptics.tick()
+                        showQRScanner = true
+                    } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: 30, height: 30)
+                            .background(p.bgCard)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("扫码连接", "Scan QR"))
 
                     Button {
                         pasteMagicLinkOrHost()
@@ -631,9 +664,12 @@ struct PairingView: View {
                         .stroke(p.borderSubtle, lineWidth: 1)
                 )
 
-                // User-initiated LAN scan + Link paste chips (no auto LAN probe / no /health check)
+                // User-initiated QR scan + LAN scan + Link paste chips (no auto LAN probe / no /health check)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        quickChip(icon: "qrcode.viewfinder", title: L10n.t("扫码连接", "Scan QR"), palette: p) {
+                            showQRScanner = true
+                        }
                         quickChip(icon: "link", title: L10n.t("粘贴链接", "Paste link"), palette: p) {
                             pasteMagicLinkOrHost()
                         }
@@ -671,6 +707,7 @@ struct PairingView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(p.textSecondary)
                     TextField(L10n.t("admin 或成员用户名", "admin or member username"), text: $username)
+                        .focused($focusedField, equals: .username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(size: 15))
@@ -695,10 +732,12 @@ struct PairingView: View {
                     Group {
                         if showPassword {
                             TextField("••••••••", text: $password)
+                                .focused($focusedField, equals: .password)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         } else {
                             SecureField("••••••••", text: $password)
+                                .focused($focusedField, equals: .password)
                         }
                     }
                     .font(.system(size: 15))
@@ -792,38 +831,6 @@ struct PairingView: View {
             }
             .buttonStyle(LoginCTAButtonStyle())
             .disabled(!canSubmit || isConnecting)
-
-            // Collapsible Developer Options
-            DisclosureGroup(isExpanded: $showDevOptions) {
-                VStack(spacing: 12) {
-                    Toggle(isOn: $isTailcat) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tailcat Relay")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(p.textPrimary)
-                            Text(L10n.t("优先通过安全隧道路由", "Prefer encrypted tunnel routing"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textSecondary)
-                        }
-                    }
-                    .toggleStyle(RokBotMonochromeToggleStyle())
-
-                    HStack(spacing: 8) {
-                        quickChip(icon: "desktopcomputer", title: "127.0.0.1:18990", palette: p) {
-                            hostURL = "http://127.0.0.1:18990"
-                        }
-                        quickChip(icon: "network", title: "127.0.0.1:18991", palette: p) {
-                            hostURL = "http://127.0.0.1:18991"
-                        }
-                    }
-                }
-                .padding(.top, 10)
-            } label: {
-                Text(L10n.t("开发者选项", "Developer Options"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(p.textSecondary)
-            }
-            .tint(p.textSecondary)
         }
         .padding(22)
         .background(
@@ -890,14 +897,49 @@ struct PairingView: View {
               !raw.isEmpty else {
             return
         }
-        if let url = URL(string: raw), let params = RokBotDeepLink.parseConnectUri(url) {
-            applyConnectParams(params)
-            if params.auto && (params.password != nil || params.token != nil) {
-                Task { await session.performAutoConnect(params) }
+        handleScannedOrPastedConnectPayload(raw, fromQR: false)
+    }
+
+    private func handleScannedOrPastedConnectPayload(_ raw: String, fromQR: Bool) {
+        guard let params = RokBotConnectQRParser.parse(raw) else {
+            if fromQR {
+                RokBotHaptics.reject()
+                session.showToast(L10n.t("未识别到有效的 RokBot 连接二维码", "Unrecognized RokBot QR code"))
+            } else {
+                hostURL = raw
             }
             return
         }
-        hostURL = raw
+
+        let trimmedUrl = params.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lowerUrl = trimmedUrl.lowercased()
+        let isHttpUrl = !trimmedUrl.isEmpty && (lowerUrl.hasPrefix("http://") || lowerUrl.hasPrefix("https://"))
+
+        if isHttpUrl {
+            applyConnectParams(params)
+            errorText = nil
+            logoState = .idle
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("已填入 Host 连接信息", "Host connection details filled"))
+            if params.auto && (params.password != nil || params.token != nil) {
+                Task { await session.performAutoConnect(params) }
+            } else if !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && password.isEmpty {
+                focusedField = .password
+            } else if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                focusedField = .username
+            }
+        } else if params.tailcat != nil {
+            RokBotHaptics.reject()
+            errorText = L10n.t(
+                "检测到纯 Tailcat 二维码，当前 iOS 端请扫描 Host「扫码连接」二维码或填写 HTTP/HTTPS 地址。",
+                "Detected a Tailcat-only QR code. Please scan the Host Connect QR or enter an HTTP(S) Host URL on iOS."
+            )
+        } else if fromQR {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("未识别到有效的 RokBot 连接二维码", "Unrecognized RokBot QR code"))
+        } else {
+            hostURL = raw
+        }
     }
 
     private func switchToAccount(_ entry: SavedAccount) async {
@@ -998,5 +1040,447 @@ private struct LoginCTAButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+// MARK: - QR Code Scanner Sheet (Camera + Gallery Fallback + Torch)
+
+private struct QRCodeScannerSheet: View {
+    let onScanned: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var torchOn: Bool = false
+    @State private var cameraState: CameraScanState = .checking
+    @State private var showPhotoPicker: Bool = false
+    @State private var galleryError: String? = nil
+
+    enum CameraScanState: Equatable {
+        case checking
+        case ready
+        case denied
+        case unavailable
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if cameraState == .ready || cameraState == .checking {
+                CameraQRPreviewRepresentable(
+                    torchOn: $torchOn,
+                    onStateChange: { newState in
+                        cameraState = newState
+                    },
+                    onScanned: { code in
+                        RokBotHaptics.confirm()
+                        onScanned(code)
+                    }
+                )
+                .ignoresSafeArea()
+            }
+
+            if cameraState == .ready {
+                QRViewfinderOverlay()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+
+                VStack(spacing: 14) {
+                    Spacer()
+                    Text(L10n.t("将取景框对准 Host 页面二维码", "Align the Host QR code within the frame"))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    if let galleryError {
+                        Text(galleryError)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(rokHex: "#FF8A80"))
+                    }
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(L10n.t("从相册选择二维码", "Choose QR from library"))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .frame(height: 42)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 40)
+                }
+                .padding(.horizontal, 24)
+            } else if cameraState == .denied || cameraState == .unavailable {
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.white.opacity(0.12))
+                            .frame(width: 68, height: 68)
+                        Image(systemName: cameraState == .denied ? "camera.fill" : "qrcode.viewfinder")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white)
+                    }
+                    Text(
+                        cameraState == .denied
+                            ? L10n.t("需要相机权限以扫描二维码", "Camera permission required")
+                            : L10n.t("当前设备不支持相机扫码", "Camera unavailable on this device")
+                    )
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+
+                    Text(L10n.t("也可以直接从相册中选择 Host 连接二维码图片。", "You can also choose a Host QR code image from your photo library."))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+
+                    if let galleryError {
+                        Text(galleryError)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(rokHex: "#FF8A80"))
+                    }
+
+                    if cameraState == .denied {
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Text(L10n.t("前往系统设置授权", "Open Settings"))
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(L10n.t("从相册选择二维码", "Choose QR from library"))
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .foregroundStyle(cameraState == .denied ? .white : .black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(cameraState == .denied ? Color.white.opacity(0.14) : Color.white)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(Color.white.opacity(0.28), lineWidth: cameraState == .denied ? 1 : 0)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 28)
+            }
+
+            // Top bar: Close & Torch
+            VStack {
+                HStack {
+                    Button {
+                        onCancel()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.45))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("关闭", "Close"))
+
+                    Spacer()
+
+                    if cameraState == .ready {
+                        Button {
+                            torchOn.toggle()
+                        } label: {
+                            Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 40, height: 40)
+                                .background(Color.black.opacity(0.45))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.t("闪光灯", "Torch"))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                Spacer()
+            }
+        }
+        .sheet(isPresented: $showPhotoPicker) {
+            QRPhotoLibraryPicker(
+                onImagePicked: { image in
+                    showPhotoPicker = false
+                    if let payload = decodeQRCode(from: image) {
+                        RokBotHaptics.confirm()
+                        onScanned(payload)
+                    } else {
+                        RokBotHaptics.reject()
+                        galleryError = L10n.t("图片中未识别到二维码", "No QR code found in image")
+                    }
+                },
+                onCancel: {
+                    showPhotoPicker = false
+                }
+            )
+        }
+    }
+
+    private func decodeQRCode(from image: UIImage) -> String? {
+        guard let ciImage = CIImage(image: image) else { return nil }
+        let detector = CIDetector(
+            ofType: CIDetectorTypeQRCode,
+            context: nil,
+            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+        )
+        let features = detector?.features(in: ciImage) ?? []
+        for feature in features {
+            if let qr = feature as? CIQRCodeFeature,
+               let msg = qr.messageString?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !msg.isEmpty {
+                return msg
+            }
+        }
+        return nil
+    }
+}
+
+private struct QRViewfinderOverlay: View {
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height) * 0.66
+            let rect = CGRect(
+                x: (geo.size.width - side) / 2,
+                y: (geo.size.height - side) / 2 - 24,
+                width: side,
+                height: side
+            )
+            ZStack {
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: geo.size))
+                    path.addRoundedRect(in: rect, cornerSize: CGSize(width: 22, height: 22))
+                }
+                .fill(Color.black.opacity(0.56), style: FillStyle(eoFill: true))
+
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color.white.opacity(0.85), lineWidth: 2.5)
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+            }
+        }
+    }
+}
+
+private struct CameraQRPreviewRepresentable: UIViewControllerRepresentable {
+    @Binding var torchOn: Bool
+    let onStateChange: (QRCodeScannerSheet.CameraScanState) -> Void
+    let onScanned: (String) -> Void
+
+    func makeUIViewController(context: Context) -> CameraQRViewController {
+        let vc = CameraQRViewController()
+        vc.onStateChange = onStateChange
+        vc.onScanned = onScanned
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: CameraQRViewController, context: Context) {
+        uiViewController.setTorch(torchOn)
+    }
+}
+
+@MainActor
+private final class CameraQRViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var onStateChange: ((QRCodeScannerSheet.CameraScanState) -> Void)?
+    var onScanned: ((String) -> Void)?
+
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "dev.rokbot.qr-scanner")
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var activeDevice: AVCaptureDevice?
+    private var hasFired = false
+    private var isConfigured = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        checkPermissionAndStart()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        setTorch(false)
+        let cap = session
+        sessionQueue.async {
+            if cap.isRunning {
+                cap.stopRunning()
+            }
+        }
+    }
+
+    func setTorch(_ on: Bool) {
+        guard let device = activeDevice, device.hasTorch else { return }
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = on ? .on : .off
+            device.unlockForConfiguration()
+        } catch {
+            // ignore torch lock error
+        }
+    }
+
+    private func checkPermissionAndStart() {
+        guard AVCaptureDevice.default(for: .video) != nil else {
+            onStateChange?(.unavailable)
+            return
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureSession()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if granted {
+                        self.configureSession()
+                    } else {
+                        self.onStateChange?(.denied)
+                    }
+                }
+            }
+        default:
+            onStateChange?(.denied)
+        }
+    }
+
+    private func configureSession() {
+        guard !isConfigured else { return }
+        guard let device = AVCaptureDevice.default(for: .video) else {
+            onStateChange?(.unavailable)
+            return
+        }
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            let output = AVCaptureMetadataOutput()
+            session.beginConfiguration()
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
+                onStateChange?(.unavailable)
+                return
+            }
+            session.addInput(input)
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+            if output.availableMetadataObjectTypes.contains(.qr) {
+                output.metadataObjectTypes = [.qr]
+            } else {
+                session.commitConfiguration()
+                onStateChange?(.unavailable)
+                return
+            }
+            session.commitConfiguration()
+
+            activeDevice = device
+            let layer = AVCaptureVideoPreviewLayer(session: session)
+            layer.videoGravity = .resizeAspectFill
+            layer.frame = view.bounds
+            view.layer.addSublayer(layer)
+            previewLayer = layer
+            isConfigured = true
+            onStateChange?(.ready)
+
+            let cap = session
+            sessionQueue.async {
+                cap.startRunning()
+            }
+        } catch {
+            onStateChange?(.unavailable)
+        }
+    }
+
+    nonisolated func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        guard let first = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+              let value = first.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, !self.hasFired else { return }
+            self.hasFired = true
+            let cap = self.session
+            self.sessionQueue.async {
+                if cap.isRunning {
+                    cap.stopRunning()
+                }
+            }
+            self.onScanned?(value)
+        }
+    }
+}
+
+private struct QRPhotoLibraryPicker: UIViewControllerRepresentable {
+    let onImagePicked: (UIImage) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onImagePicked: onImagePicked, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onImagePicked: (UIImage) -> Void
+        let onCancel: () -> Void
+
+        init(onImagePicked: @escaping (UIImage) -> Void, onCancel: @escaping () -> Void) {
+            self.onImagePicked = onImagePicked
+            self.onCancel = onCancel
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let img = info[.originalImage] as? UIImage {
+                onImagePicked(img)
+            } else {
+                onCancel()
+            }
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onCancel()
+        }
     }
 }

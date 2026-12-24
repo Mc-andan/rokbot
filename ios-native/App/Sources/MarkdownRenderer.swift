@@ -501,18 +501,179 @@ struct MarkdownRenderer: View {
         }
     }
 
-    private func inlineText(_ markdown: String, palette p: RokBotPalette, fontSize: CGFloat) -> Text {
-        Text(
-            MarkdownInlineAttributedBuilder.build(
-                markdown: markdown,
-                palette: p,
-                fontSize: fontSize,
-                knownBots: knownBots,
-                findQuery: findQuery,
-                isActiveFindEntry: isActiveFindEntry,
-                activeFindOccurrence: activeFindOccurrence
-            )
+    @ViewBuilder
+    private func inlineText(_ markdown: String, palette p: RokBotPalette, fontSize: CGFloat) -> some View {
+        let attr = MarkdownInlineAttributedBuilder.build(
+            markdown: markdown,
+            palette: p,
+            fontSize: fontSize,
+            knownBots: knownBots,
+            findQuery: findQuery,
+            isActiveFindEntry: isActiveFindEntry,
+            activeFindOccurrence: activeFindOccurrence
         )
+        if InlineLinkRichText.hasHttpLinks(in: attr) {
+            InlineLinkRichText(attributed: attr, palette: p)
+        } else {
+            Text(attr)
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class InlineLinkFaviconStore {
+    static let shared = InlineLinkFaviconStore()
+    private let cache = NSCache<NSString, UIImage>()
+    private var failedOrigins = Set<String>()
+    private var inflight = Set<String>()
+    var revision: Int = 0
+
+    func cachedIcon(for url: URL) -> UIImage? {
+        guard let origin = Self.originKey(for: url) else { return nil }
+        return cache.object(forKey: origin as NSString)
+    }
+
+    func prefetch(urls: [URL]) {
+        for url in urls {
+            guard let origin = Self.originKey(for: url),
+                  cache.object(forKey: origin as NSString) == nil,
+                  !failedOrigins.contains(origin),
+                  !inflight.contains(origin) else { continue }
+            inflight.insert(origin)
+            Task.detached(priority: .utility) { [origin, pageUrl = url] in
+                let icon = await Self.fetchFaviconImage(origin: origin, pageUrl: pageUrl)
+                await MainActor.run {
+                    let store = InlineLinkFaviconStore.shared
+                    store.inflight.remove(origin)
+                    if let icon {
+                        store.cache.setObject(icon, forKey: origin as NSString)
+                        store.revision &+= 1
+                    } else {
+                        store.failedOrigins.insert(origin)
+                    }
+                }
+            }
+        }
+    }
+
+    nonisolated static func originKey(for url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasPrefix("10.") || host.hasPrefix("192.168.") {
+            return nil
+        }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(scheme)://\(host)\(port)"
+    }
+
+    nonisolated private static func fetchFaviconImage(origin: String, pageUrl: URL) async -> UIImage? {
+        if let icoUrl = URL(string: "\(origin)/favicon.ico"),
+           let img = await downloadIcon(from: icoUrl) {
+            return img
+        }
+        if let headIconUrl = await extractIconUrlFromHead(pageUrl: pageUrl),
+           let img = await downloadIcon(from: headIconUrl) {
+            return img
+        }
+        return nil
+    }
+
+    nonisolated private static func downloadIcon(from url: URL) async -> UIImage? {
+        var req = URLRequest(url: url, timeoutInterval: 3.0)
+        req.setValue("Mozilla/5.0 RokBotFavicon/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              !data.isEmpty, data.count <= 128 * 1024,
+              let raw = UIImage(data: data) else { return nil }
+        return await MainActor.run {
+            let target = CGSize(width: 14, height: 14)
+            let renderer = UIGraphicsImageRenderer(size: target)
+            return renderer.image { _ in
+                UIBezierPath(roundedRect: CGRect(origin: .zero, size: target), cornerRadius: 3).addClip()
+                raw.draw(in: CGRect(origin: .zero, size: target))
+            }.withRenderingMode(.alwaysOriginal)
+        }
+    }
+
+    nonisolated private static func extractIconUrlFromHead(pageUrl: URL) async -> URL? {
+        var req = URLRequest(url: pageUrl, timeoutInterval: 3.0)
+        req.setValue("Mozilla/5.0 RokBotFavicon/1.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let html = String(data: data.prefix(32 * 1024), encoding: .utf8) else { return nil }
+        guard let linkRange = html.range(
+            of: #"<link\b[^>]*rel\s*=\s*["']?[^"'>]*(?:icon|apple-touch-icon)[^"'>]*["']?[^>]*>"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) else { return nil }
+        let tag = String(html[linkRange])
+        guard let hrefRange = tag.range(of: #"href\s*=\s*["']([^"']+)["']"#, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        let rawAttr = String(tag[hrefRange])
+        let parts = rawAttr.split(separator: "=", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        let href = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+        if href.hasPrefix("data:") || href.hasPrefix("javascript:") { return nil }
+        return URL(string: href, relativeTo: http.url ?? pageUrl)?.absoluteURL
+    }
+}
+
+private struct InlineLinkRichText: View {
+    let attributed: AttributedString
+    let palette: RokBotPalette
+
+    static func hasHttpLinks(in attr: AttributedString) -> Bool {
+        for run in attr.runs {
+            if let url = run.link, InlineLinkFaviconStore.originKey(for: url) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private var httpUrls: [URL] {
+        var out: [URL] = []
+        for run in attributed.runs {
+            if let url = run.link, InlineLinkFaviconStore.originKey(for: url) != nil {
+                out.append(url)
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        let store = InlineLinkFaviconStore.shared
+        let _ = store.revision
+        let combined: Text = {
+            var acc = Text("")
+            var lastLinkOrigin: String? = nil
+            for run in attributed.runs {
+                let slice = AttributedString(attributed[run.range])
+                if let url = run.link, let origin = InlineLinkFaviconStore.originKey(for: url) {
+                    if lastLinkOrigin != origin {
+                        if let icon = store.cachedIcon(for: url) {
+                            acc = acc + Text(Image(uiImage: icon).renderingMode(.original)) + Text("\u{2060} ")
+                        } else {
+                            acc = acc + Text(Image(systemName: "globe")).foregroundStyle(palette.textMuted) + Text("\u{2060} ")
+                        }
+                        lastLinkOrigin = origin
+                    }
+                    acc = acc + Text(slice)
+                } else {
+                    lastLinkOrigin = nil
+                    acc = acc + Text(slice)
+                }
+            }
+            return acc
+        }()
+
+        combined
+            .task(id: httpUrls.map(\.absoluteString).joined(separator: "|")) {
+                store.prefetch(urls: httpUrls)
+            }
     }
 }
 

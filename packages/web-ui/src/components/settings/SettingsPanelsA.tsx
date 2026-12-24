@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { HostModelPicker, type HostModelCatalogItem } from '@/components/common/HostModelPicker';
+import {
+  displayModelName,
+  favoriteModelKey,
+  formatShortContext,
+  loadFavoriteModels,
+  ModelBrandIcon,
+  resolveProfileBrandKey,
+  toggleFavoriteModel,
+} from '@/components/common/model-brand-icons';
+import { enableModelProfileOnHost, fetchProviderCatalogBestEffort } from '@/lib/model-picker-actions';
 import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
 import { RokBotDatePicker } from '@/components/common/RokBotDateTimePickers';
 import {
@@ -16,6 +27,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  LayoutGrid,
   Loader2,
   LogOut,
   Play,
@@ -23,6 +35,7 @@ import {
   Search,
   ShieldAlert,
   SlidersHorizontal,
+  Star,
   Trash2,
   Upload,
   Volume2,
@@ -1435,10 +1448,14 @@ export const ModelsSettingsPanel: React.FC = () => {
   const [profileLatency, setProfileLatency] = useState<Record<string, { ok: boolean; latencyMs?: number }>>({});
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [modelSearch, setModelSearch] = useState('');
+  const [modelScope, setModelScope] = useState<'all' | 'fav' | string>('all');
+  const [favoriteModels, setFavoriteModels] = useState<string[]>(() => loadFavoriteModels());
+  const [catalogByProvider, setCatalogByProvider] = useState<Record<string, HostModelCatalogItem[]>>({});
   const [scenariosOpen, setScenariosOpen] = useState(false);
   const [botRoutesOpen, setBotRoutesOpen] = useState(false);
   const [savingBotId, setSavingBotId] = useState<string | null>(null);
   const scenariosInitRef = React.useRef(false);
+  const fetchedCatalogProvsRef = React.useRef<Set<string>>(new Set());
 
   const isAdmin = activeAccount?.user?.role === 'admin';
   const hostUrl = activeAccount?.gatewayUrl ? activeAccount.gatewayUrl.replace(/\/+$/, '') : '';
@@ -1485,6 +1502,22 @@ export const ModelsSettingsPanel: React.FC = () => {
   };
 
   useEffect(load, [loadModelSummary]);
+
+  useEffect(() => {
+    if (!config?.providers?.length) return;
+    let cancelled = false;
+    for (const prov of config.providers) {
+      if (fetchedCatalogProvsRef.current.has(prov.id)) continue;
+      fetchedCatalogProvsRef.current.add(prov.id);
+      void fetchProviderCatalogBestEffort(prov.id, prov).then((items) => {
+        if (cancelled || items.length === 0) return;
+        setCatalogByProvider((prev) => ({ ...prev, [prov.id]: items }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [config?.providers]);
 
   const saveConfig = async (next: ModelRoutingConfig) => {
     try {
@@ -1753,12 +1786,61 @@ export const ModelsSettingsPanel: React.FC = () => {
     void updateDefaultRoute(profileId || null);
   };
 
+  const handleEnableModel = async (
+    providerId: string,
+    modelId: string,
+    displayName: string,
+    contextWindowTokens?: number,
+  ): Promise<string | null> => {
+    if (!canEditDefault) return null;
+    try {
+      const enabled = await enableModelProfileOnHost({
+        providerId,
+        modelId,
+        displayName,
+        contextWindowTokens,
+        config,
+        loadModelSummary,
+      });
+      setConfig(enabled.config);
+      pushToast(bi(`已启用模型 ${displayName || modelId}`, `Enabled model ${displayName || modelId}`, lang), 'success');
+      return enabled.profileId;
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('启用模型失败', 'Failed to enable model', lang), 'danger');
+      return null;
+    }
+  };
+
+  const favModelSet = new Set(favoriteModels);
+  const allProvidersForFilter: Array<{ id: string; name: string; baseUrl: string; apiFormat: string; authType: string; profiles: ModelSummaryProfile[] }> = [];
+  const seenFilterProv = new Set<string>();
+  for (const prof of summaryProfiles) {
+    if (seenFilterProv.has(prof.providerId)) continue;
+    seenFilterProv.add(prof.providerId);
+    const prov = providerById.get(prof.providerId);
+    allProvidersForFilter.push({
+      id: prof.providerId,
+      name: prov?.name ?? prof.providerName ?? prof.providerId,
+      baseUrl: prov?.baseUrl ?? '',
+      apiFormat: prov?.apiFormat ?? '',
+      authType: prof.authType ?? prov?.authType ?? 'api-key',
+      profiles: [],
+    });
+  }
+
   // Group profiles cleanly by providerId (preserving provider order when config is available)
   const providerGroupsMap = new Map<
     string,
     { id: string; name: string; baseUrl: string; apiFormat: string; authType: string; profiles: ModelSummaryProfile[] }
   >();
   for (const prof of summaryProfiles) {
+    if (modelScope !== 'all' && modelScope !== 'fav' && modelScope !== prof.providerId) {
+      continue;
+    }
+    const fk = favoriteModelKey(prof.providerId, prof.model);
+    if (modelScope === 'fav' && !favModelSet.has(fk)) {
+      continue;
+    }
     if (q && !`${prof.providerName} ${prof.name} ${prof.model}`.toLowerCase().includes(q)) {
       continue;
     }
@@ -2057,36 +2139,100 @@ export const ModelsSettingsPanel: React.FC = () => {
               {summaryProfiles.length}
             </span>
           </div>
-          <RokBotSelect
-            id="models-default-route-select"
-            testId="models-default-route-select"
-            size="pill"
-            ariaLabel={bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
-            disabled={!canEditDefault || savingDefault}
+          <HostModelPicker
+            profiles={summaryProfiles}
+            providers={config?.providers}
             value={effectiveDefaultRoute?.profileId ?? ''}
-            options={[
-              { value: '', label: bi('未指定', 'None', lang) },
-              ...summaryProfiles.map((p) => ({ value: p.id, label: `${p.name} (${p.model})` })),
-            ]}
+            defaultProfileId={effectiveDefaultRoute?.profileId ?? null}
+            catalogModelsByProvider={catalogByProvider}
+            size="pill"
+            testId="models-default-route-select"
+            ariaLabel={bi('已配置模型档案路由', 'Configured Model Profiles', lang)}
+            emptyLabel={bi('未指定', 'None', lang)}
+            disabled={!canEditDefault || savingDefault}
+            lang={lang}
             onChange={(val) => selectDefaultProfile(val)}
-            className="h-8 max-w-[230px]"
+            onEnableModel={
+              canEditDefault && config
+                ? async (pvId, mdId, disp, ctx) => {
+                    const pid = await handleEnableModel(pvId, mdId, disp, ctx);
+                    if (pid) selectDefaultProfile(pid);
+                  }
+                : undefined
+            }
+            className="h-8 max-w-[260px]"
           />
         </div>
 
-        {summaryProfiles.length >= 5 && (
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={modelSearch}
-              onChange={(e) => setModelSearch(e.target.value)}
-              placeholder={bi('搜索模型或服务商…', 'Filter models or providers…', lang)}
-              className="w-full h-9 pl-8 pr-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] outline-none placeholder:text-[var(--rok-text-muted)]"
-            />
+        {summaryProfiles.length > 0 && (
+          <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={modelSearch}
+                onChange={(e) => setModelSearch(e.target.value)}
+                placeholder={bi('筛选，或输入任意模型 ID...', 'Filter, or enter any model ID...', lang)}
+                className="w-full h-9 pl-8 pr-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[13px] outline-none placeholder:text-[var(--rok-text-muted)]"
+              />
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto rok-no-scrollbar shrink-0">
+              <button
+                type="button"
+                aria-label={bi('全部服务商', 'All providers', lang)}
+                onClick={() => setModelScope('all')}
+                className={`h-8 w-8 rounded-[9px] inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                  modelScope === 'all'
+                    ? 'bg-[#4F46E5]/12 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#A5B4FC]'
+                    : 'bg-[var(--rok-bg-surface-2)]/70 text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
+                }`}
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={bi('收藏', 'Favorites', lang)}
+                onClick={() => setModelScope('fav')}
+                className={`h-8 w-8 rounded-[9px] inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                  modelScope === 'fav'
+                    ? 'bg-[#4F46E5]/12 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#A5B4FC]'
+                    : 'bg-[var(--rok-bg-surface-2)]/70 text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
+                }`}
+              >
+                <Star className={`w-4 h-4 ${modelScope === 'fav' ? 'fill-current' : ''}`} />
+              </button>
+              {allProvidersForFilter.map((pf) => (
+                <button
+                  key={pf.id}
+                  type="button"
+                  title={pf.name}
+                  aria-label={pf.name}
+                  onClick={() => setModelScope(pf.id)}
+                  className={`h-8 w-8 rounded-[9px] inline-flex items-center justify-center shrink-0 cursor-pointer transition ${
+                    modelScope === pf.id
+                      ? 'bg-[#4F46E5]/12 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#A5B4FC]'
+                      : 'bg-[var(--rok-bg-surface-2)]/70 text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
+                  }`}
+                >
+                  <ModelBrandIcon
+                    brandKey={resolveModelBrandKey(pf.name, pf.baseUrl)}
+                    fallbackLabel={pf.name}
+                    size={16}
+                  />
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
         <div className="space-y-2.5">
+          {providerGroups.length === 0 && (
+            <div className="py-6 text-center text-[12.5px] text-[var(--rok-text-muted)] rounded-[14px] border border-dashed border-[var(--rok-border-subtle)]">
+              {modelScope === 'fav'
+                ? bi('暂无收藏模型，点击右侧星标收藏', 'No favorite models yet', lang)
+                : bi('无匹配模型', 'No matching models', lang)}
+            </div>
+          )}
           {providerGroups.map((prov) => {
             const brandId = resolveModelBrandKey(prov.name, prov.baseUrl);
             return (
@@ -2095,8 +2241,8 @@ export const ModelsSettingsPanel: React.FC = () => {
                 className="rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] overflow-hidden"
               >
                 <div className="px-3.5 py-2.5 bg-[var(--rok-bg-paper)] border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <ConnectorIconTile id={brandId} name={prov.name} size="sm" />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ModelBrandIcon brandKey={brandId} fallbackLabel={prov.name} size={18} />
                     <span className="text-[12.5px] font-semibold text-[var(--rok-text-primary)] truncate">
                       {prov.name}
                     </span>
@@ -2126,13 +2272,17 @@ export const ModelsSettingsPanel: React.FC = () => {
                     const isActive = prof.id === effectiveDefaultRoute?.profileId;
                     const lat = profileLatency[prof.id];
                     const isTestingThis = testingProfileId === prof.id;
-                    const ctxK = Math.round((prof.contextWindowTokens ?? 128000) / 1000);
+                    const ctxLabel = formatShortContext(prof.contextWindowTokens);
+                    const dispName = displayModelName(prof.name, prof.model, prov.name);
+                    const fk = favoriteModelKey(prov.id, prof.model);
+                    const isFav = favModelSet.has(fk);
+                    const itemBrand = resolveProfileBrandKey(prof, { name: prov.name, baseUrl: prov.baseUrl });
                     return (
                       <div
                         key={prof.id}
-                        className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+                        className={`px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
                           isActive
-                            ? 'bg-[var(--rok-bg-surface-2)]/70'
+                            ? 'bg-[#4F46E5]/8 dark:bg-[#818CF8]/14'
                             : canEditDefault
                               ? 'hover:bg-[var(--rok-bg-surface-2)]/60'
                               : ''
@@ -2146,19 +2296,14 @@ export const ModelsSettingsPanel: React.FC = () => {
                             canEditDefault ? 'cursor-pointer' : 'cursor-default'
                           }`}
                         >
-                          <span
-                            className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                              isActive
-                                ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                                : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
-                            }`}
-                          >
-                            {isActive && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </span>
+                          <ModelBrandIcon brandKey={itemBrand} fallbackLabel={dispName} size={18} />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
-                                {prof.name}
+                                {dispName}
+                              </span>
+                              <span className="text-[10.5px] px-1.5 py-[1px] rounded-[6px] font-medium bg-[#4F46E5]/10 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#C7D2FE]">
+                                {isActive ? bi('默认', 'Default', lang) : ctxLabel ?? '128K'}
                               </span>
                               <span className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate">
                                 {prof.model}
@@ -2190,9 +2335,6 @@ export const ModelsSettingsPanel: React.FC = () => {
                           </div>
                         </button>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] tabular-nums">
-                            {ctxK >= 1000 ? '1M' : `${ctxK}K`}
-                          </span>
                           {lat && (
                             <span
                               className={`text-[10.5px] px-1.5 py-0.5 rounded font-medium tabular-nums ${
@@ -2232,6 +2374,19 @@ export const ModelsSettingsPanel: React.FC = () => {
                               {isTestingThis ? '…' : bi('测试', 'Test', lang)}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            aria-label={isFav ? bi('取消收藏', 'Unfavorite', lang) : bi('收藏', 'Favorite', lang)}
+                            aria-pressed={isFav}
+                            onClick={() => setFavoriteModels(toggleFavoriteModel(fk))}
+                            className={`w-6 h-6 rounded-[6px] inline-flex items-center justify-center cursor-pointer transition ${
+                              isFav
+                                ? 'text-[#F59E0B]'
+                                : 'text-[var(--rok-text-muted)] opacity-50 hover:opacity-100'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                          </button>
                         </div>
                       </div>
                     );
@@ -2284,20 +2439,36 @@ export const ModelsSettingsPanel: React.FC = () => {
                       <span className="block text-[12px] font-medium text-[var(--rok-text-secondary)]">
                         {bi(sc.zh, sc.en, lang)}
                       </span>
-                      <RokBotSelect
+                      <HostModelPicker
+                        profiles={summaryProfiles}
+                        providers={config.providers}
+                        value={cur}
+                        defaultProfileId={effectiveDefaultRoute?.profileId ?? null}
+                        allowInherit
+                        inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
+                        catalogModelsByProvider={catalogByProvider}
                         size="sm"
                         testId={`scenario-route-${sc.key}`}
-                        value={cur}
-                        options={[
-                          { value: '', label: bi('沿用默认路由', 'Default route', lang) },
-                          ...config.profiles.map((p) => ({ value: p.id, label: p.name })),
-                        ]}
+                        title={bi(`选择「${sc.zh}」模型`, `Model for ${sc.en}`, lang)}
+                        lang={lang}
                         onChange={(val) => {
                           const nextSc = { ...(config.scenarioRoutes ?? {}) };
                           if (!val) delete nextSc[sc.key];
                           else nextSc[sc.key] = { profileId: val, effort: 'default' };
                           void saveConfig({ ...config, scenarioRoutes: nextSc });
                         }}
+                        onEnableModel={
+                          canEditDefault
+                            ? async (pvId, mdId, disp, ctx) => {
+                                const pid = await handleEnableModel(pvId, mdId, disp, ctx);
+                                if (pid) {
+                                  const nextSc = { ...(config.scenarioRoutes ?? {}) };
+                                  nextSc[sc.key] = { profileId: pid, effort: 'default' };
+                                  void saveConfig({ ...config, scenarioRoutes: nextSc });
+                                }
+                              }
+                            : undefined
+                        }
                         className="w-full"
                       />
                     </div>
@@ -2403,17 +2574,29 @@ export const ModelsSettingsPanel: React.FC = () => {
                             </span>
                           </div>
                         </div>
-                        <RokBotSelect
+                        <HostModelPicker
+                          profiles={summaryProfiles}
+                          providers={config?.providers}
+                          value={curPid}
+                          defaultProfileId={effectiveDefaultRoute?.profileId ?? null}
+                          allowInherit
+                          inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
+                          catalogModelsByProvider={catalogByProvider}
                           size="pill"
                           testId={`models-bot-route-select-${bot.id}`}
+                          title={bi(`选择 ${bot.name || bot.id} 模型`, `Model for ${bot.name || bot.id}`, lang)}
                           disabled={savingBotId === bot.id}
-                          value={curPid}
-                          options={[
-                            { value: '', label: bi('跟随 Host 默认', 'Host default', lang) },
-                            ...summaryProfiles.map((p) => ({ value: p.id, label: p.name || p.model })),
-                          ]}
+                          lang={lang}
                           onChange={(val) => void handleSwitchBot(bot.id, val || null)}
-                          className="max-w-[165px] rounded-lg"
+                          onEnableModel={
+                            canEditDefault && config
+                              ? async (pvId, mdId, disp, ctx) => {
+                                  const pid = await handleEnableModel(pvId, mdId, disp, ctx);
+                                  if (pid) void handleSwitchBot(bot.id, pid);
+                                }
+                              : undefined
+                          }
+                          className="max-w-[185px] rounded-lg"
                         />
                         {isCustom && (
                           <button

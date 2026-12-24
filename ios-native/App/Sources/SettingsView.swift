@@ -3872,6 +3872,24 @@ private struct ModelsSettingsView: View {
     @State private var testOutput: String?
     @State private var statusBanner: String?
     @State private var error: String?
+    @State private var modelSearch = ""
+    @State private var modelScope: HostModelFilterScope = .all
+    @State private var favoriteModels: Set<String> = HostModelPickerCore.loadFavorites()
+    @State private var catalogByProvider: [String: [HostModelCatalogItem]] = [:]
+    @State private var showDefaultPicker = false
+    @State private var scenariosExpanded = false
+    @State private var activeScenario: (key: String, zh: String, en: String)? = nil
+    @State private var botModelsExpanded = false
+    @State private var activeBotPicker: AgentSummary? = nil
+
+    private let scenarioList: [(key: String, zh: String, en: String)] = [
+        ("suggestions", "输入建议", "Suggestions"),
+        ("summarization", "对话摘要", "Summarization"),
+        ("memoryExtraction", "记忆提取", "Memory Extraction"),
+        ("autoReview", "自动审核", "Auto Review"),
+        ("subagent", "子代理", "Subagent"),
+        ("automation", "自动化任务", "Automation"),
+    ]
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
@@ -3884,7 +3902,17 @@ private struct ModelsSettingsView: View {
                     let activeEffort = defaultRoute?.effort ?? "default"
                     let fallbackCount = defaultRoute?.fallbacks.count ?? 0
                     let activeProfile = summary.profile(for: defaultProfileId) ?? summary.profiles.first
-                    let groups = summary.groupedProfiles()
+                    let builtModels = HostModelPickerCore.buildGroups(
+                        profiles: summary.profiles,
+                        providers: vm.configuredProviders,
+                        scope: modelScope,
+                        query: modelSearch,
+                        favorites: favoriteModels,
+                        includeCatalog: false
+                    )
+                    let groups = builtModels.groups
+                    let indigoFg = scheme == .dark ? Color(rokHex: "#A5B4FC") : Color(rokHex: "#4F46E5")
+                    let indigoBg = scheme == .dark ? Color(rokHex: "#818CF8").opacity(0.20) : Color(rokHex: "#4F46E5").opacity(0.11)
 
                     if !canEdit {
                         RokBotCardGroup {
@@ -3985,6 +4013,21 @@ private struct ModelsSettingsView: View {
                                         .padding(.top, 2)
                                     }
                                     Spacer(minLength: 4)
+                                    if canEdit {
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            showDefaultPicker = true
+                                        } label: {
+                                            Text(L10n.t("切换", "Switch"))
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(p.accentText)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(p.accent)
+                                                .clipShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
 
                                 if canEdit, activeProfile.supportedEfforts.count > 1, let pid = defaultProfileId {
@@ -4119,9 +4162,94 @@ private struct ModelsSettingsView: View {
                             .padding(.horizontal, 6)
                     }
 
+                    // Host-style search + provider/favorites strip
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textMuted)
+                        TextField(L10n.t("筛选，或输入任意模型 ID...", "Filter, or enter any model ID..."), text: $modelSearch)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(p.textPrimary)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !modelSearch.isEmpty {
+                            Button { modelSearch = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(p.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .background(p.bgCard)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 0.6))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Button {
+                                RokBotHaptics.tick()
+                                modelScope = .all
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "square.grid.2x2").font(.system(size: 12.5))
+                                    Text(L10n.t("全部", "All")).font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundStyle(modelScope == .all ? indigoFg : p.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(modelScope == .all ? indigoBg : p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                RokBotHaptics.tick()
+                                modelScope = .favorites
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: modelScope == .favorites ? "star.fill" : "star").font(.system(size: 12.5))
+                                    Text(L10n.t("收藏", "Favorites")).font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundStyle(modelScope == .favorites ? indigoFg : p.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(modelScope == .favorites ? indigoBg : p.bgSurface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            ForEach(summary.groupedProfiles()) { g in
+                                let active = modelScope == .provider(g.providerId)
+                                Button {
+                                    RokBotHaptics.tick()
+                                    modelScope = .provider(g.providerId)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        BrandLogoTile(
+                                            id: HostModelPickerCore.resolveModelBrandKey(name: g.providerName),
+                                            name: g.providerName,
+                                            size: 16,
+                                            compactNeutral: true
+                                        )
+                                        if active {
+                                            Text(g.providerName)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(indigoFg)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .padding(.horizontal, active ? 9 : 8)
+                                    .padding(.vertical, 6)
+                                    .background(active ? indigoBg : p.bgSurface2)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
                     if groups.isEmpty {
                         RokBotCardGroup {
-                            Text(L10n.t("暂无可用模型档案", "No model profiles configured"))
+                            Text(modelScope == .favorites ? L10n.t("暂无收藏模型，点击右侧星标收藏", "No favorite models yet") : L10n.t("无匹配模型", "No matching models"))
                                 .font(.system(size: 14))
                                 .foregroundStyle(p.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -4131,12 +4259,10 @@ private struct ModelsSettingsView: View {
                         ForEach(groups) { group in
                             HStack(spacing: 8) {
                                 BrandLogoTile(
-                                    id: resolveModelBrandKey(
-                                        name: group.providerName,
-                                        extra: group.profiles.first?.model ?? ""
-                                    ),
+                                    id: HostModelPickerCore.resolveModelBrandKey(name: group.providerName, baseUrl: group.providerBaseUrl),
                                     name: group.providerName,
-                                    size: 22
+                                    size: 19,
+                                    compactNeutral: true
                                 )
                                 Text(group.providerName)
                                     .font(.system(size: 12.5, weight: .semibold))
@@ -4148,57 +4274,55 @@ private struct ModelsSettingsView: View {
                             RokBotCardGroup {
                                 ForEach(Array(group.profiles.enumerated()), id: \.element.id) { idx, prof in
                                     let isSelected = defaultProfileId == prof.id
+                                    let disp = HostModelPickerCore.displayModelName(profileName: prof.name, model: prof.model, providerName: group.providerName)
+                                    let badge = isSelected ? L10n.t("默认", "Default") : (prof.isOAuth ? prof.oauthDisplayBadge : HostModelPickerCore.formatShortContext(prof.contextWindowTokens))
+                                    let fk = HostModelPickerCore.favoriteKey(providerId: group.providerId, model: prof.model)
+                                    let isFav = favoriteModels.contains(fk)
                                     if idx > 0 {
                                         RokBotDivider()
                                     }
-                                    HStack(spacing: 10) {
+                                    HStack(spacing: 8) {
                                         Button {
                                             guard canEdit, !isSwitchingRoute else { return }
                                             RokBotHaptics.tick()
                                             let nextEffort = isSelected ? activeEffort : "default"
                                             switchDefaultRoute(profileId: prof.id, effort: nextEffort)
                                         } label: {
-                                            HStack(spacing: 12) {
+                                            HStack(spacing: 10) {
+                                                BrandLogoTile(
+                                                    id: HostModelPickerCore.resolveProfileBrandKey(
+                                                        model: prof.model,
+                                                        profileName: prof.name,
+                                                        providerName: group.providerName,
+                                                        providerBaseUrl: group.providerBaseUrl
+                                                    ),
+                                                    name: disp,
+                                                    size: 22,
+                                                    compactNeutral: true
+                                                )
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     HStack(spacing: 6) {
-                                                        Text(prof.name)
-                                                            .font(.system(size: 15, weight: isSelected ? .semibold : .medium))
+                                                        Text(disp)
+                                                            .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
                                                             .foregroundStyle(p.textPrimary)
-                                                        if prof.authType == "oauth" || prof.authType == "api-key" {
-                                                            Text(prof.oauthDisplayBadge)
-                                                                .font(.system(size: 10, weight: .bold))
-                                                                .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : (prof.authType == "oauth" ? p.success : p.textSecondary))
-                                                                .padding(.horizontal, 6)
+                                                            .lineLimit(1)
+                                                        if let badge, !badge.isEmpty {
+                                                            Text(badge)
+                                                                .font(.system(size: 10, weight: .medium))
+                                                                .foregroundStyle(prof.isOAuthExpiredOrError ? Color.orange : indigoFg)
+                                                                .padding(.horizontal, 5)
                                                                 .padding(.vertical, 1.5)
-                                                                .background(prof.isOAuthExpiredOrError ? Color.orange.opacity(0.12) : (prof.authType == "oauth" ? p.success.opacity(0.12) : p.bgSurface2))
-                                                                .clipShape(Capsule())
+                                                                .background(prof.isOAuthExpiredOrError ? Color.orange.opacity(0.14) : indigoBg)
+                                                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                                                 .lineLimit(1)
-
-                                                            if prof.isOAuthExpiredOrError {
-                                                                Text(L10n.t("已过期", "Expired"))
-                                                                    .font(.system(size: 10, weight: .bold))
-                                                                    .foregroundStyle(p.danger)
-                                                                    .padding(.horizontal, 6)
-                                                                    .padding(.vertical, 1.5)
-                                                                    .background(p.danger.opacity(0.14))
-                                                                    .clipShape(Capsule())
-                                                            }
                                                         }
                                                     }
                                                     Text(prof.model)
-                                                        .font(.system(size: 12, design: .monospaced))
-                                                        .foregroundStyle(p.textSecondary)
+                                                        .font(.system(size: 11.5, design: .monospaced))
+                                                        .foregroundStyle(p.textMuted)
+                                                        .lineLimit(1)
                                                 }
-                                                Spacer()
-                                                if isSelected {
-                                                    Image(systemName: "checkmark.circle.fill")
-                                                        .font(.system(size: 17))
-                                                        .foregroundStyle(p.accent)
-                                                } else if canEdit {
-                                                    Image(systemName: "circle")
-                                                        .font(.system(size: 17))
-                                                        .foregroundStyle(p.border)
-                                                }
+                                                Spacer(minLength: 4)
                                             }
                                             .contentShape(Rectangle())
                                         }
@@ -4208,9 +4332,130 @@ private struct ModelsSettingsView: View {
                                         if canEdit && prof.isOAuthExpiredOrError {
                                             refreshOAuthButton(for: prof, palette: p)
                                         }
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            favoriteModels = HostModelPickerCore.toggleFavorite(fk)
+                                        } label: {
+                                            Image(systemName: isFav ? "star.fill" : "star")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(isFav ? Color(rokHex: "#F59E0B") : p.textMuted.opacity(0.5))
+                                                .frame(width: 32, height: 32)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
+                                    .padding(.leading, 14)
+                                    .padding(.trailing, 8)
+                                    .padding(.vertical, 10)
+                                    .background(isSelected ? indigoBg.opacity(0.55) : Color.clear)
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Scenario Routes (Admin)
+                    if canEdit && !vm.configuredProviders.isEmpty {
+                        RokBotCardGroup {
+                            VStack(spacing: 0) {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    withAnimation(.easeInOut(duration: 0.2)) { scenariosExpanded.toggle() }
+                                } label: {
+                                    HStack {
+                                        Text(L10n.t("场景专属路由", "Scenario Routes"))
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                        Spacer()
+                                        Image(systemName: scenariosExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 13)
+                                }
+                                .buttonStyle(.plain)
+                                if scenariosExpanded {
+                                    ForEach(scenarioList, id: \.key) { sc in
+                                        RokBotDivider()
+                                        let curPid = vm.scenarioRoutes[sc.key]?.profileId
+                                        let curProf = summary.profile(for: curPid)
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            activeScenario = sc
+                                        } label: {
+                                            HStack {
+                                                Text(L10n.t(sc.zh, sc.en))
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(p.textPrimary)
+                                                Spacer()
+                                                Text(curProf?.name ?? L10n.t("沿用默认路由", "Follow default route"))
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(p.textMuted)
+                                                    .lineLimit(1)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(p.textMuted)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 11)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Per-Bot Models
+                    let bots = session.home.agents.filter { !$0.isGroup }
+                    if !bots.isEmpty {
+                        RokBotCardGroup {
+                            VStack(spacing: 0) {
+                                Button {
+                                    RokBotHaptics.tick()
+                                    withAnimation(.easeInOut(duration: 0.2)) { botModelsExpanded.toggle() }
+                                } label: {
+                                    HStack {
+                                        Text(L10n.t("Bot 专属模型", "Per-Bot Models"))
+                                            .font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                        Spacer()
+                                        Image(systemName: botModelsExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 13)
+                                }
+                                .buttonStyle(.plain)
+                                if botModelsExpanded {
+                                    ForEach(bots) { bot in
+                                        RokBotDivider()
+                                        let route = summary.botRoutes[bot.id]
+                                        let prof = summary.profile(for: route?.profileId)
+                                        Button {
+                                            RokBotHaptics.tick()
+                                            activeBotPicker = bot
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                AgentAvatarView(agent: bot, size: 28, globalStyle: session.globalAvatarStyle, http: session.http)
+                                                Text(bot.name)
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(p.textPrimary)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Text(prof?.name ?? L10n.t("沿用默认路由", "Follow default route"))
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(p.textMuted)
+                                                    .lineLimit(1)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(p.textMuted)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                             }
                         }
@@ -4261,7 +4506,116 @@ private struct ModelsSettingsView: View {
         .navigationTitle(L10n.t("模型", "Models"))
         .task {
             await load()
+            for prov in vm.configuredProviders where catalogByProvider[prov.id] == nil {
+                let items = await vm.fetchCatalogModels(providerId: prov.id)
+                if !items.isEmpty { catalogByProvider[prov.id] = items }
+            }
         }
+        .sheet(isPresented: $showDefaultPicker) {
+            if let summary = vm.modelSummary {
+                let defProf = summary.profile(for: summary.defaultRoute?.profileId)
+                HostModelPickerSheet(
+                    title: L10n.t("选择默认模型", "Select Default Model"),
+                    profiles: summary.profiles,
+                    providers: vm.configuredProviders,
+                    catalogByProvider: catalogByProvider,
+                    selectedProfileId: summary.defaultRoute?.profileId,
+                    defaultProfileId: summary.defaultRoute?.profileId,
+                    allowInherit: false,
+                    showEffort: (defProf?.supportedEfforts.count ?? 0) > 1,
+                    activeEffort: summary.defaultRoute?.effort ?? "default",
+                    supportedEfforts: defProf?.supportedEfforts ?? [],
+                    onSelectProfile: { pid, effort in
+                        guard let pid, !pid.isEmpty else { return false }
+                        switchDefaultRoute(profileId: pid, effort: effort)
+                        return true
+                    },
+                    onSelectEffort: { effort in
+                        if let pid = summary.defaultRoute?.profileId {
+                            switchDefaultRoute(profileId: pid, effort: effort)
+                        }
+                    },
+                    onEnableCustomModel: vm.configuredProviders.isEmpty ? nil : { pvId, mdId, disp, ctx in
+                        if let newPid = try? await vm.enableCustomModelProfile(providerId: pvId, modelId: mdId, displayName: disp, contextWindowTokens: ctx) {
+                            switchDefaultRoute(profileId: newPid, effort: "default")
+                            showDefaultPicker = false
+                        }
+                    },
+                    onRefresh: { await load() }
+                )
+            }
+        }
+        .sheet(item: Binding(
+            get: { activeScenario.map { ScenarioSheetItem(key: $0.key, zh: $0.zh, en: $0.en) } },
+            set: { item in activeScenario = item.map { ($0.key, $0.zh, $0.en) } }
+        )) { sc in
+            if let summary = vm.modelSummary {
+                HostModelPickerSheet(
+                    title: L10n.t("选择「\(sc.zh)」模型", "Model for \(sc.en)"),
+                    profiles: summary.profiles,
+                    providers: vm.configuredProviders,
+                    catalogByProvider: catalogByProvider,
+                    selectedProfileId: vm.scenarioRoutes[sc.key]?.profileId,
+                    defaultProfileId: summary.defaultRoute?.profileId,
+                    allowInherit: true,
+                    onSelectProfile: { pid, _ in
+                        do {
+                            try await vm.setScenarioModelRoute(scenarioKey: sc.key, profileId: pid)
+                            RokBotHaptics.confirm()
+                            return true
+                        } catch {
+                            RokBotHaptics.reject()
+                            self.error = error.localizedDescription
+                            return false
+                        }
+                    },
+                    onRefresh: { await load() }
+                )
+            }
+        }
+        .sheet(item: $activeBotPicker) { bot in
+            if let summary = vm.modelSummary {
+                let eff = summary.effectiveRoute(forAgent: bot.id)
+                let prof = summary.profile(for: eff.route?.profileId)
+                HostModelPickerSheet(
+                    title: L10n.t("选择模型", "Select Model"),
+                    subtitleTag: bot.name,
+                    profiles: summary.profiles,
+                    providers: vm.configuredProviders,
+                    catalogByProvider: catalogByProvider,
+                    selectedProfileId: summary.botRoutes[bot.id]?.profileId,
+                    defaultProfileId: summary.defaultRoute?.profileId,
+                    allowInherit: true,
+                    showEffort: (prof?.supportedEfforts.count ?? 0) > 1,
+                    activeEffort: eff.route?.effort ?? "default",
+                    supportedEfforts: prof?.supportedEfforts ?? [],
+                    onSelectProfile: { pid, effort in
+                        do {
+                            _ = try await session.switchBotModelRoute(agentId: bot.id, profileId: pid, effort: pid == nil ? nil : effort)
+                            RokBotHaptics.confirm()
+                            return true
+                        } catch {
+                            RokBotHaptics.reject()
+                            self.error = error.localizedDescription
+                            return false
+                        }
+                    },
+                    onSelectEffort: { effort in
+                        if let pid = eff.route?.profileId {
+                            _ = try? await session.switchBotModelRoute(agentId: bot.id, profileId: pid, effort: effort)
+                        }
+                    },
+                    onRefresh: { await load() }
+                )
+            }
+        }
+    }
+
+    private struct ScenarioSheetItem: Identifiable {
+        var id: String { key }
+        let key: String
+        let zh: String
+        let en: String
     }
 
     private func switchDefaultRoute(profileId: String, effort: String) {

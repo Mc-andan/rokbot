@@ -2,26 +2,7 @@ import RokBotCore
 import SwiftUI
 
 public func resolveModelBrandKey(name: String, baseUrl: String = "", extra: String = "") -> String {
-    let nameExtra = "\(name) \(extra)".lowercased()
-    let url = baseUrl.lowercased()
-    let hay = "\(nameExtra) \(url)"
-    if hay.contains("copilot") || hay.contains("github") { return "github-copilot" }
-    if hay.contains("gemini") || hay.contains("google") || hay.contains("antigravity") { return "google" }
-    if hay.contains("anthropic") || hay.contains("claude") { return "anthropic" }
-    if hay.contains("deepseek") { return "deepseek" }
-    if hay.contains("qwen") || hay.contains("dashscope") || hay.contains("tongyi") { return "qwen" }
-    if hay.contains("xai") || hay.contains("grok") { return "xai" }
-    if hay.contains("openrouter") { return "openrouter" }
-    if hay.contains("groq") { return "groq" }
-    if hay.contains("ollama") || hay.contains("11434") { return "ollama" }
-    if hay.contains("moonshot") || hay.contains("kimi") { return "moonshot" }
-    if hay.contains("zhipu") || hay.contains("glm") || hay.contains("bigmodel") { return "zhipu" }
-    if hay.contains("minimax") { return "minimax" }
-    if hay.contains("silicon") { return "siliconflow" }
-    if hay.contains("lm studio") || hay.contains("1234") { return "lmstudio" }
-    if nameExtra.contains("openai") || url.contains("api.openai.com") || hay.contains("chatgpt") || hay.contains("codex") || hay.contains("gpt") { return "openai" }
-    if hay.contains("demo") { return "demo" }
-    return "custom-oauth"
+    HostModelPickerCore.resolveModelBrandKey(name: name, baseUrl: baseUrl, extra: extra)
 }
 
 /// Full-color official squircle brand logo tile matching Android ConnectorBrandTile & Web ConnectorIconTile.
@@ -29,11 +10,13 @@ public struct BrandLogoTile: View {
     public let id: String
     public var name: String = ""
     public var size: CGFloat = 34
+    public var compactNeutral: Bool = false
 
-    public init(id: String, name: String = "", size: CGFloat = 34) {
+    public init(id: String, name: String = "", size: CGFloat = 34, compactNeutral: Bool = false) {
         self.id = id
         self.name = name
         self.size = size
+        self.compactNeutral = compactNeutral
     }
 
     private var normalizedKey: String {
@@ -45,24 +28,35 @@ public struct BrandLogoTile: View {
 
     public var body: some View {
         let key = normalizedKey
-        let spec = resolveSpec(key: key)
         let corner = size * 0.27
-
-        ZStack {
+        if compactNeutral && (key == "custom-oauth" || key == "demo") {
+            let initial = String((name.isEmpty ? "C" : name).trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
             RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(spec.background)
-            brandGlyph(key: key)
-                .frame(width: size * 0.58, height: size * 0.58)
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .stroke(
-                    spec.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
-                    lineWidth: 0.75
+                .fill(Color.secondary.opacity(0.14))
+                .frame(width: size, height: size)
+                .overlay(
+                    Text(initial.isEmpty ? "C" : initial)
+                        .font(.system(size: max(9, size * 0.52), weight: .bold))
+                        .foregroundStyle(Color.secondary)
                 )
-        )
+        } else {
+            let spec = resolveSpec(key: key)
+            ZStack {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(spec.background)
+                brandGlyph(key: key)
+                    .frame(width: size * 0.58, height: size * 0.58)
+            }
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .stroke(
+                        spec.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                        lineWidth: 0.75
+                    )
+            )
+        }
     }
 
     private struct TileSpec {
@@ -108,6 +102,14 @@ public struct BrandLogoTile: View {
             return TileSpec(background: solid("#7C3AED"), isDark: true)
         case "lmstudio":
             return TileSpec(background: solid("#0284C7"), isDark: true)
+        case "hunyuan":
+            return TileSpec(background: solid("#0055E9"), isDark: true)
+        case "doubao":
+            return TileSpec(background: grad("#1E37FC", "#37E1BE"), isDark: true)
+        case "wenxin":
+            return TileSpec(background: grad("#0A51C3", "#23A4FB"), isDark: true)
+        case "mistral":
+            return TileSpec(background: grad("#FF8205", "#E10500"), isDark: true)
         case "demo", "custom-oauth":
             return TileSpec(background: solid("#18181B"), isDark: true)
         case "cua-driver", "cua", "desktop-cua":

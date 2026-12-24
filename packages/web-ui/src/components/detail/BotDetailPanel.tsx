@@ -80,6 +80,8 @@ import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { MarkdownDocumentEditor } from '@/components/common/MarkdownDocumentEditor';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { HostModelPicker } from '@/components/common/HostModelPicker';
+import { ModelBrandIcon, resolveProfileBrandKey, formatShortContext } from '@/components/common/model-brand-icons';
 import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { AvatarPhotoCropperModal } from './AvatarPhotoCropperModal';
 import { SkillsPanel } from './SkillsPanel';
@@ -1499,79 +1501,47 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   )}
                 </div>
 
-                <RokBotSelect
-                  size="sm"
-                  testId="detail-model-select"
-                  disabled={modelUpdating}
+                <HostModelPicker
+                  profiles={summaryProfiles}
                   value={botProfileId}
+                  defaultProfileId={summaryDefaultProfileId || null}
+                  allowInherit
+                  testId="detail-model-select"
+                  title={bi('选择 Bot 模型', 'Select Bot model', lang)}
                   ariaLabel={bi('专属模型路由', 'Model Route', lang)}
-                  options={[
-                    { value: '', label: bi('跟随默认路由', 'Follow default route', lang) },
-                    ...summaryProfiles.map((p) => ({
-                      value: p.id,
-                      label: `${p.name} (${p.model})${p.authType === 'oauth' ? ' · OAuth' : ''}`,
-                    })),
-                  ]}
+                  inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
+                  disabled={modelUpdating}
+                  size="md"
+                  lang={lang}
                   onChange={(val) => void handleRouteChange(val)}
                   className="w-full"
                 />
 
-                <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    disabled={modelUpdating}
-                    onClick={() => void handleRouteChange('')}
-                    className={`w-full px-3 py-2.5 rounded-[12px] border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                      !botProfileId
-                        ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
-                        : 'border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
-                        {bi('跟随默认路由', 'Follow default route', lang)}
+                {activeProfile && (
+                  <div className="px-3 py-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/55 border border-[var(--rok-border-subtle)] flex items-center gap-2.5 min-w-0">
+                    <ModelBrandIcon
+                      brandKey={resolveProfileBrandKey(activeProfile, { name: activeProfile.providerName })}
+                      fallbackLabel={activeProfile.name}
+                      size={20}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
+                          {activeProfile.name}
+                        </span>
+                        <span className="px-1.5 py-[1px] rounded-[6px] text-[10px] font-medium bg-[#4F46E5]/10 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#C7D2FE] shrink-0">
+                          {!botProfileId
+                            ? bi('默认', 'Default', lang)
+                            : formatShortContext(activeProfile.contextWindowTokens) ?? bi('专属', 'Custom', lang)}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[var(--rok-text-muted)] truncate mt-0.5">
-                        {summaryProfiles.find((p) => p.id === summaryDefaultProfileId)?.model || bi('使用全局默认模型', 'Uses workspace default', lang)}
+                      <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate mt-0.5">
+                        {activeProfile.providerName ? `${activeProfile.providerName} · ` : ''}
+                        {activeProfile.model}
                       </div>
                     </div>
-                    {!botProfileId && <Check className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />}
-                  </button>
-
-                  {summaryProfiles.map((p) => {
-                    const selected = botProfileId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        disabled={modelUpdating}
-                        onClick={() => void handleRouteChange(p.id)}
-                        className={`w-full px-3 py-2.5 rounded-[12px] border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                          selected
-                            ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)]'
-                            : 'border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
-                              {p.name}
-                            </span>
-                            {p.authType === 'oauth' && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[10px] font-medium text-[var(--rok-text-secondary)] shrink-0">
-                                OAuth
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate mt-0.5">
-                            {p.model}
-                          </div>
-                        </div>
-                        {selected && <Check className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                  </div>
+                )}
               </div>
 
               {(botProfileId || summaryDefaultProfileId) && (

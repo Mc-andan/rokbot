@@ -3227,7 +3227,115 @@ class HostApiService(
         }.isSuccess
     }
 
-    // ---- Webhooks Manager ----
+    suspend fun fetchModelCatalogModels(providerId: String): List<CatalogModelEntry> {
+        if (providerId.isBlank()) return emptyList()
+        return runCatching {
+            val resp = postJson<JsonObject>(
+                "/local/model/catalog",
+                buildJsonObject { put("providerId", providerId) }
+            )
+            val arr = resp["models"] as? JsonArray ?: return@runCatching emptyList()
+            val out = mutableListOf<CatalogModelEntry>()
+            val seen = mutableSetOf<String>()
+            arr.forEach { el ->
+                when (el) {
+                    is JsonPrimitive -> {
+                        val id = el.content.trim()
+                        if (id.isNotEmpty() && seen.add(id)) {
+                            out.add(CatalogModelEntry(id = id, displayName = id))
+                        }
+                    }
+                    is JsonObject -> {
+                        val id = ((el["id"] as? JsonPrimitive)?.contentOrNull ?: (el["model"] as? JsonPrimitive)?.contentOrNull).orEmpty().trim()
+                        val modality = (el["modality"] as? JsonPrimitive)?.contentOrNull ?: "chat"
+                        val hidden = (el["hidden"] as? JsonPrimitive)?.booleanOrNull == true
+                        if (id.isEmpty() || modality != "chat" || hidden || !seen.add(id)) return@forEach
+                        val name = ((el["displayName"] as? JsonPrimitive)?.contentOrNull ?: (el["name"] as? JsonPrimitive)?.contentOrNull).orEmpty().ifBlank { id }
+                        val ctx = el["contextWindowTokens"]?.intVal ?: 128000
+                        out.add(
+                            CatalogModelEntry(
+                                id = id,
+                                displayName = name,
+                                contextWindowTokens = ctx.coerceAtLeast(1000),
+                                modality = modality,
+                                hidden = false
+                            )
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun enableCustomModelProfile(
+        providerId: String,
+        modelId: String,
+        displayName: String? = null,
+        contextWindowTokens: Int = 128000
+    ): String? {
+        val cleanModel = modelId.trim()
+        if (cleanModel.isEmpty() || providerId.isBlank()) return null
+        val rawResp = getModelConfigRaw() ?: return null
+        val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+        val providers = currentCfg["providers"] as? JsonArray ?: return null
+        val profiles = currentCfg["profiles"] as? JsonArray ?: return null
+
+        val existingIds = mutableSetOf<String>()
+        for (el in profiles) {
+            val obj = el as? JsonObject ?: continue
+            val pid = (obj["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (pid.isNotEmpty()) existingIds.add(pid)
+            if ((obj["providerId"] as? JsonPrimitive)?.contentOrNull == providerId &&
+                (obj["model"] as? JsonPrimitive)?.contentOrNull == cleanModel
+            ) {
+                return pid.ifBlank { null }
+            }
+        }
+
+        val slug = cleanModel.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(40)
+            .ifBlank { "model" }
+        var newId = "prof-$slug"
+        var suffix = 2
+        while (newId in existingIds) {
+            newId = "prof-$slug-${suffix++}"
+        }
+
+        val nextProfiles = buildJsonArray {
+            profiles.forEach { add(it) }
+            add(buildJsonObject {
+                put("id", newId)
+                put("name", displayName?.trim()?.takeIf { it.isNotEmpty() } ?: cleanModel)
+                put("providerId", providerId)
+                put("model", cleanModel)
+                put("contextWindowTokens", contextWindowTokens.coerceAtLeast(1000))
+                putJsonArray("efforts") {
+                    add("default")
+                    add("low")
+                    add("medium")
+                    add("high")
+                }
+            })
+        }
+
+        val nextCfg = buildJsonObject {
+            put("version", currentCfg["version"]?.intVal ?: 1)
+            put("providers", providers)
+            put("profiles", nextProfiles)
+            currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
+            currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+        }
+        return if (runCatching { putJson<JsonElement>("/local/model", nextCfg) }.isSuccess) {
+            newId
+        } else {
+            null
+        }
+    }
 
     suspend fun listWebhooks(agentId: String? = null): List<WebhookRecord> {
         val suffix = agentId?.trim()?.takeIf { it.isNotBlank() }?.let { "?agentId=${encodeSegment(it)}" }.orEmpty()

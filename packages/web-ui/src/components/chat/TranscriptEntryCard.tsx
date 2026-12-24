@@ -474,6 +474,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   );
   const [loading, setLoading] = useState(() => !linkPreviewCache.has(url));
   const [failed, setFailed] = useState(false);
+  const [fallbackIconBroken, setFallbackIconBroken] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
@@ -524,11 +525,17 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   if (failed || !preview || (!preview.title && !preview.description)) {
     if (!fallbackToCompactUrl) return null;
     let hostname = url;
+    let origin = '';
     try {
-      hostname = new URL(url).hostname.replace(/^www\./, '') || url;
+      const parsed = new URL(url);
+      hostname = parsed.hostname.replace(/^www\./, '') || url;
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        origin = parsed.origin;
+      }
     } catch {
       // keep raw url
     }
+    const fallbackIconSrc = preview?.faviconDataUrl || (!fallbackIconBroken && origin ? `${origin}/favicon.ico` : '');
     void lang;
     return (
       <a
@@ -538,7 +545,17 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
         data-testid="link-preview-compact-fallback"
         className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[16px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px] no-underline hover:bg-[var(--rok-bg-surface-2)]/60 transition`}
       >
-        <span className="truncate text-[var(--rok-text-primary)] font-medium">{hostname}</span>
+        <span className="inline-flex items-center gap-2 min-w-0">
+          {fallbackIconSrc && (
+            <img
+              src={fallbackIconSrc}
+              alt=""
+              onError={() => setFallbackIconBroken(true)}
+              className="w-4 h-4 rounded-[4px] shrink-0 object-contain"
+            />
+          )}
+          <span className="truncate text-[var(--rok-text-primary)] font-medium">{hostname}</span>
+        </span>
         <ExternalLink className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
       </a>
     );

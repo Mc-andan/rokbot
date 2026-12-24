@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { HostModelPicker } from '@/components/common/HostModelPicker';
 import { RokBotCheckbox } from '@/components/common/RokBotCheckbox';
 import {
   Check,
@@ -737,16 +738,27 @@ export const CodingWorkbenchView: React.FC = () => {
                   onChange={(val) => setComposerEngine(val as WorkbenchEngineId)}
                   className="rounded-[7px]"
                 />
-                <RokBotSelect
+                <HostModelPicker
+                  profiles={(activeEngineInfo?.models ?? []).map((m) => ({
+                    id: m.id,
+                    name: m.name || m.id,
+                    providerId: composerEngine,
+                    providerName: composerEngine === 'codex' ? 'Codex CLI' : 'Claude Code',
+                    model: m.id,
+                    authType: 'none' as const,
+                  }))}
+                  value={composerModel}
+                  allowInherit
+                  canAddCustom
                   size="pill"
                   ariaLabel="Model"
-                  value={composerModel}
-                  options={[
-                    { value: '', label: bi('CLI 默认模型', 'Default model', lang) },
-                    ...(activeEngineInfo?.models ?? []).map((m) => ({ value: m.id, label: m.name })),
-                  ]}
+                  title={bi('选择编码引擎模型', 'Select Coding Engine Model', lang)}
+                  inheritLabel={bi('CLI 默认模型', 'Default model', lang)}
+                  inheritDescription={bi('使用当前 CLI 默认模型配置', 'Use active CLI default model', lang)}
+                  lang={lang}
                   onChange={(val) => setComposerModel(val)}
-                  className="rounded-[7px] max-w-[160px]"
+                  onSelectCustomModelId={(modelId) => setComposerModel(modelId)}
+                  className="rounded-[7px] max-w-[180px]"
                 />
                 {composerEngine === 'codex' && (
                   <RokBotSelect

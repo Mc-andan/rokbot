@@ -527,6 +527,124 @@ public final class SettingsViewModel {
         return result
     }
 
+    public var configuredProviders: [HostModelProviderInfo] {
+        guard let rawProvs = modelConfig?["config"]?["providers"]?.array else { return [] }
+        return rawProvs.compactMap { el in
+            guard let id = el["id"]?.text, !id.isEmpty else { return nil }
+            let name = el["name"]?.text ?? id
+            let baseUrl = el["baseUrl"]?.text ?? ""
+            return HostModelProviderInfo(id: id, name: name, baseUrl: baseUrl)
+        }
+    }
+
+    public var scenarioRoutes: [String: ModelRoute] {
+        guard let rawObj = modelConfig?["config"]?["scenarioRoutes"]?.object else { return [:] }
+        var out: [String: ModelRoute] = [:]
+        for (k, v) in rawObj {
+            if let route = ModelRoute(json: v) {
+                out[k] = route
+            }
+        }
+        return out
+    }
+
+    public func fetchCatalogModels(providerId: String) async -> [HostModelCatalogItem] {
+        guard !providerId.isEmpty,
+              let resp = try? await http.fetchModelCatalog(providerId: providerId),
+              let arr = resp["models"]?.array else { return [] }
+        var seen = Set<String>()
+        var out: [HostModelCatalogItem] = []
+        for el in arr {
+            if let id = el.text?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty, !seen.contains(id) {
+                seen.insert(id)
+                out.append(HostModelCatalogItem(id: id))
+            } else if let obj = el.object {
+                let id = (obj["id"]?.text ?? obj["model"]?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let modality = obj["modality"]?.text ?? "chat"
+                let hidden = obj["hidden"]?.bool ?? false
+                guard !id.isEmpty, modality == "chat", !hidden, !seen.contains(id) else { continue }
+                seen.insert(id)
+                let name = obj["displayName"]?.text ?? obj["name"]?.text ?? id
+                let ctx = obj["contextWindowTokens"]?.int ?? 128_000
+                out.append(HostModelCatalogItem(id: id, displayName: name, contextWindowTokens: ctx, modality: modality))
+            }
+        }
+        return out
+    }
+
+    public func setScenarioModelRoute(scenarioKey: String, profileId: String?, effort: String = "default") async throws {
+        var rawResp = modelConfig
+        if rawResp == nil {
+            rawResp = try? await http.getModelConfig()
+        }
+        guard let unwrapped = rawResp,
+              var cfg = unwrapped["config"]?.object else {
+            throw RokBotError.httpStatus(400, L10n.t("无法读取模型配置", "Could not load model config"))
+        }
+        var nextScenarios = cfg["scenarioRoutes"]?.object ?? [:]
+        if let profileId, !profileId.isEmpty {
+            nextScenarios[scenarioKey] = .object([
+                "profileId": .string(profileId),
+                "effort": .string(effort.isEmpty ? "default" : effort)
+            ])
+        } else {
+            nextScenarios.removeValue(forKey: scenarioKey)
+        }
+        cfg["scenarioRoutes"] = .object(nextScenarios)
+        modelConfig = try await http.putModelConfig(.object(cfg))
+    }
+
+    public func enableCustomModelProfile(
+        providerId: String,
+        modelId: String,
+        displayName: String? = nil,
+        contextWindowTokens: Int = 128_000
+    ) async throws -> String? {
+        let cleanModel = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanModel.isEmpty, !providerId.isEmpty else { return nil }
+        var rawResp = modelConfig
+        if rawResp == nil {
+            rawResp = try? await http.getModelConfig()
+        }
+        guard let unwrapped = rawResp,
+              var cfg = unwrapped["config"]?.object else {
+            return nil
+        }
+        var profiles = cfg["profiles"]?.array ?? []
+        var existingIds = Set<String>()
+        for item in profiles {
+            if let pid = item["id"]?.text, !pid.isEmpty {
+                existingIds.insert(pid)
+            }
+            if item["providerId"]?.text == providerId && item["model"]?.text == cleanModel {
+                return item["id"]?.text
+            }
+        }
+        let slug = cleanModel.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let baseSlug = String((slug.isEmpty ? "model" : slug).prefix(40))
+        var newId = "prof-\(baseSlug)"
+        var suffix = 2
+        while existingIds.contains(newId) {
+            newId = "prof-\(baseSlug)-\(suffix)"
+            suffix += 1
+        }
+        let finalName = (displayName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? cleanModel
+        profiles.append(.object([
+            "id": .string(newId),
+            "name": .string(finalName),
+            "providerId": .string(providerId),
+            "model": .string(cleanModel),
+            "contextWindowTokens": .number(Double(max(1_000, contextWindowTokens))),
+            "efforts": .array([.string("default"), .string("low"), .string("medium"), .string("high")])
+        ]))
+        cfg["profiles"] = .array(profiles)
+        modelConfig = try await http.putModelConfig(.object(cfg))
+        try? await loadModels()
+        return newId
+    }
+
     public func loadComputers() async {
         let resp = try? await http.getComputers()
         computers = resp?["computers"]?.array ?? []

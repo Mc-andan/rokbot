@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, Clock, Cpu, ExternalLink, Loader2, RefreshCw, Search, Settings2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Clock, Cpu, ExternalLink, Loader2, RefreshCw, Settings2, X } from 'lucide-react';
 import type { AgentSummary, EffortLevel, ModelSummaryProfile } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
+import { HostModelPickerPanel, useIsNarrowViewport } from '@/components/common/HostModelPicker';
+import { ModelBrandIcon, resolveProfileBrandKey } from '@/components/common/model-brand-icons';
 
 interface QuickModelSwitcherProps {
   agent: AgentSummary;
@@ -53,7 +55,6 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState('');
   const [switching, setSwitching] = useState(false);
   const [refreshingOAuth, setRefreshingOAuth] = useState(false);
   const [applyNotice, setApplyNotice] = useState<{
@@ -62,8 +63,8 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
   } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMobile = useIsNarrowViewport(600);
 
   useEffect(() => {
     if (!modelSummary && authenticated) {
@@ -73,7 +74,6 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
 
   useEffect(() => {
     setOpen(false);
-    setSearch('');
     setApplyNotice(null);
   }, [agent.id]);
 
@@ -98,7 +98,6 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
@@ -136,34 +135,6 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
     }
     return ['default', 'low', 'medium', 'high'];
   }, [effectiveProfile]);
-
-  const groupedProfiles = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filtered = q
-      ? profiles.filter((p) =>
-          `${p.name} ${p.model} ${p.providerName} ${p.providerId}`.toLowerCase().includes(q),
-        )
-      : profiles;
-    const groups = new Map<
-      string,
-      { providerId: string; providerName: string; authType: string; items: ModelSummaryProfile[] }
-    >();
-    for (const p of filtered) {
-      const key = p.providerId || 'default';
-      const existing = groups.get(key);
-      if (existing) {
-        existing.items.push(p);
-      } else {
-        groups.set(key, {
-          providerId: key,
-          providerName: p.providerName || p.providerId || 'Provider',
-          authType: p.authType ?? 'api-key',
-          items: [p],
-        });
-      }
-    }
-    return Array.from(groups.values());
-  }, [profiles, search]);
 
   const showApplyNotice = (applied: 'immediate' | 'next_turn', label: string) => {
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -312,6 +283,12 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
       >
         {switching ? (
           <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-text-primary)] shrink-0" />
+        ) : effectiveProfile ? (
+          <ModelBrandIcon
+            brandKey={resolveProfileBrandKey(effectiveProfile, { name: effectiveProfile.providerName })}
+            fallbackLabel={displayLabel}
+            size={14}
+          />
         ) : (
           <Cpu className="w-3 h-3 text-[var(--rok-text-primary)] shrink-0" />
         )}
@@ -405,156 +382,102 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
         </span>
       )}
 
-      {open && (
-        <div
-          data-testid="quick-model-popover"
-          role="listbox"
-          aria-label={bi('选择 Bot 模型', 'Select Bot model', lang)}
-          className={`rok-pop-glass rok-pop-spring rok-popover-spring absolute ${
-            popoverDirection === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
-          } left-0 w-[310px] max-w-[calc(100vw-32px)] rounded-[16px] p-1.5 z-40 shadow-[var(--rok-shadow-popover)] border border-[var(--rok-border-subtle)] space-y-1.5`}
-        >
-          {/* Compact Search filter */}
-          {profiles.length > 0 && (
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                data-testid="quick-model-search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={bi('搜索模型或服务商…', 'Search models or providers…', lang)}
-                className="w-full h-7 pl-8 pr-2.5 rounded-[9px] bg-[var(--rok-bg-surface-2)] text-[12px] outline-none placeholder:text-[var(--rok-text-muted)]"
-              />
-            </div>
-          )}
-
-          {/* Use Host Default option */}
-          <button
-            type="button"
-            role="option"
-            aria-selected={!isCustomRoute}
-            data-testid="quick-model-option-default"
-            disabled={switching}
-            onClick={() => void handleSelectProfile(null)}
-            className={`w-full px-2.5 py-2 rounded-[10px] text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-              !isCustomRoute
-                ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
-                : 'hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
-            }`}
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
-                <span>{bi('使用 Host 默认模型', 'Use Host Default', lang)}</span>
+      {open && (() => {
+        const footerContent = (
+          <>
+            {hasAnyOAuthIssue && (canEditDefault || (isAdmin && adminModelsUrl)) && (
+              <div className="px-3 py-2 flex items-center justify-between gap-2 border-b border-[var(--rok-border-subtle)] last:border-b-0">
+                <span className="text-[11px] text-[var(--rok-warning)] truncate">
+                  {bi('部分 OAuth 授权已过期', 'OAuth credentials expired', lang)}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {canEditDefault && firstExpiredOAuthProfile && (
+                    <button
+                      type="button"
+                      data-testid="quick-model-oauth-refresh"
+                      disabled={refreshingOAuth}
+                      onClick={() => void handleRefreshOAuth(firstExpiredOAuthProfile)}
+                      className="h-6 px-2 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-2.5 h-2.5 ${refreshingOAuth ? 'animate-spin' : ''}`} />
+                      <span>{bi('刷新', 'Refresh', lang)}</span>
+                    </button>
+                  )}
+                  {isAdmin && adminModelsUrl && (
+                    <a
+                      data-testid="quick-model-admin-oauth-link"
+                      href={adminModelsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-0.5 shrink-0"
+                    >
+                      <span>{bi('后台续期', 'Admin Models', lang)}</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  )}
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--rok-text-muted)] truncate">
-                {defaultProfile
-                  ? `${defaultProfile.name} · ${defaultProfile.model}`
-                  : bi('跟随系统默认路由', 'Follow global default route', lang)}
-              </div>
-            </div>
-            {!isCustomRoute && <Check className="w-3.5 h-3.5 text-[var(--rok-accent)] shrink-0" />}
-          </button>
+            )}
 
-          {/* Profiles grouped by provider */}
-          {groupedProfiles.length > 0 ? (
-            <div className="max-h-[280px] overflow-y-auto space-y-1.5 pr-0.5">
-              {groupedProfiles.map((group) => (
-                <div key={group.providerId} className="space-y-0.5">
-                  <div className="px-2 py-0.5 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-[var(--rok-text-muted)]">
-                    <span className="truncate">{group.providerName}</span>
-                    {group.authType !== 'none' && (
-                      <span
-                        className={`px-1.5 py-0 rounded-full text-[9.5px] font-semibold ${
-                          group.authType === 'oauth'
-                            ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                            : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                        }`}
-                      >
-                        {group.authType === 'oauth' ? 'OAuth' : 'API'}
-                      </span>
-                    )}
-                  </div>
-                  {group.items.map((prof) => {
-                    const isSelected = botRoute?.profileId === prof.id;
-                    const isInherited = !botRoute && defaultRoute?.profileId === prof.id;
-                    const ctxLabel = formatContextBadge(prof.contextWindowTokens);
+            {(effectiveProfile || effectiveRoute?.profileId) && supportedEfforts.length > 0 && (
+              <div
+                data-testid="quick-model-effort-row"
+                className="px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <span className="text-[11px] font-medium text-[var(--rok-text-muted)] shrink-0">
+                  {bi('推理强度', 'Effort', lang)}
+                </span>
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-x-auto rok-no-scrollbar">
+                  {supportedEfforts.map((ef) => {
+                    const active = effectiveEffort === ef;
                     return (
                       <button
-                        key={prof.id}
+                        key={ef}
                         type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        data-testid={`quick-model-profile-${prof.id}`}
+                        data-testid={`quick-model-effort-${ef}`}
                         disabled={switching}
-                        onClick={() => void handleSelectProfile(prof)}
-                        className={`w-full px-2.5 py-1.5 rounded-[10px] text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                          isSelected
-                            ? 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
-                            : 'hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
+                        onClick={() => void handleSelectEffort(ef)}
+                        className={`h-5 px-2 rounded-full text-[10.5px] font-semibold transition cursor-pointer shrink-0 ${
+                          active
+                            ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
                         }`}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-[12.5px] font-semibold truncate">{prof.name}</span>
-                            {prof.authType && prof.authType !== 'none' && (
-                              <span
-                                className={`px-1 py-0 rounded text-[9.5px] font-semibold shrink-0 max-w-[130px] truncate ${
-                                  prof.authType === 'oauth' &&
-                                  (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error')
-                                    ? 'bg-[var(--rok-danger)]/14 text-[var(--rok-danger)]'
-                                    : prof.authType === 'oauth'
-                                      ? 'bg-[var(--rok-success)]/14 text-[var(--rok-success)]'
-                                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]'
-                                }`}
-                              >
-                                {prof.authType === 'oauth'
-                                  ? prof.accountLabel
-                                    ? `OAuth · ${prof.accountLabel}`
-                                    : 'OAuth'
-                                  : 'API'}
-                              </span>
-                            )}
-                            {prof.authType === 'oauth' &&
-                              (prof.oauthStatus === 'expired' || prof.oauthStatus === 'error') && (
-                                <span
-                                  data-testid={`quick-model-profile-expired-${prof.id}`}
-                                  className="px-1.5 py-0 rounded-full text-[9.5px] font-semibold shrink-0 bg-[var(--rok-warning)]/18 text-[var(--rok-warning)]"
-                                >
-                                  {prof.oauthStatus === 'error'
-                                    ? bi('异常', 'Error', lang)
-                                    : bi('已过期', 'Expired', lang)}
-                                </span>
-                              )}
-                            {isInherited && (
-                              <span className="text-[9.5px] px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
-                                {bi('默认', 'Default', lang)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] font-mono text-[var(--rok-text-muted)] truncate flex items-center gap-1.5">
-                            <span className="truncate">{prof.model}</span>
-                            {ctxLabel && <span className="shrink-0 opacity-75">· {ctxLabel}</span>}
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check className="w-3.5 h-3.5 text-[var(--rok-accent)] shrink-0" />
-                        )}
+                        {formatEffortLabel(ef, lang)}
                       </button>
                     );
                   })}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="px-2.5 py-3 text-center space-y-2">
-              <div className="text-[12px] text-[var(--rok-text-muted)]">
-                {profiles.length === 0
-                  ? bi('暂未配置可用模型档案', 'No model profiles configured yet', lang)
-                  : bi('未找到匹配的模型', 'No matching models', lang)}
               </div>
-              {profiles.length === 0 && (
+            )}
+          </>
+        );
+
+        const panelNode = (
+          <HostModelPickerPanel
+            profiles={profiles}
+            selectedProfileId={botRoute?.profileId ?? ''}
+            defaultProfileId={defaultRoute?.profileId ?? null}
+            allowInherit
+            inheritLabel={bi('沿用默认路由', 'Follow default route', lang)}
+            inheritDescription={
+              defaultProfile
+                ? `${defaultProfile.name} · ${defaultProfile.model}`
+                : bi('自动继承当前主模型', 'Inherit primary model', lang)
+            }
+            inheritOptionTestId="quick-model-option-default"
+            searchTestId="quick-model-search"
+            profileTestIdPrefix="quick-model-profile-"
+            lang={lang}
+            disabled={switching}
+            isMobileLayout={isMobile}
+            autoFocusSearch={!isMobile}
+            listboxLabel={bi('选择 Bot 模型', 'Select Bot model', lang)}
+            className="flex-1 min-h-0"
+            onSelectProfile={(_pid, prof) => void handleSelectProfile(prof)}
+            emptyConfiguredNode={
+              <div className="space-y-2">
+                <div>{bi('暂未配置可用模型档案', 'No model profiles configured yet', lang)}</div>
                 <button
                   type="button"
                   onClick={() => {
@@ -566,79 +489,61 @@ export const QuickModelSwitcher: React.FC<QuickModelSwitcherProps> = ({
                   <Settings2 className="w-3 h-3" />
                   <span>{bi('查看模型设置', 'Model Settings', lang)}</span>
                 </button>
-              )}
-            </div>
-          )}
+              </div>
+            }
+            footer={footerContent}
+          />
+        );
 
-          {/* Admin re-auth & inline OAuth refresh notice for expired/error OAuth profiles */}
-          {hasAnyOAuthIssue && (canEditDefault || (isAdmin && adminModelsUrl)) && (
-            <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 px-1">
-              <span className="text-[11px] text-[var(--rok-warning)] truncate">
-                {bi('部分 OAuth 授权已过期', 'OAuth credentials expired', lang)}
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
-                {canEditDefault && firstExpiredOAuthProfile && (
+        if (isMobile) {
+          return (
+            <div className="fixed inset-0 z-[160] flex items-end bg-black/45 backdrop-blur-[1px]">
+              <button
+                type="button"
+                aria-label={bi('关闭', 'Close', lang)}
+                className="absolute inset-0 w-full h-full cursor-default"
+                onClick={() => setOpen(false)}
+              />
+              <div
+                data-testid="quick-model-popover"
+                role="dialog"
+                aria-modal="true"
+                aria-label={bi('选择 Bot 模型', 'Select Bot model', lang)}
+                className="relative w-full max-h-[82vh] flex flex-col rounded-t-[20px] bg-[var(--rok-bg-card)] border-t border-[var(--rok-border)] shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)]"
+              >
+                <div className="flex justify-center pt-2 pb-1 shrink-0">
+                  <div className="w-9 h-1 rounded-full bg-[var(--rok-border)]" />
+                </div>
+                <div className="flex items-center justify-between px-4 pb-2 shrink-0">
+                  <span className="text-[15px] font-semibold text-[var(--rok-text-primary)] truncate">
+                    {bi('选择 Bot 模型', 'Select Bot model', lang)}
+                  </span>
                   <button
                     type="button"
-                    data-testid="quick-model-oauth-refresh"
-                    disabled={refreshingOAuth}
-                    onClick={() => void handleRefreshOAuth(firstExpiredOAuthProfile)}
-                    className="h-6 px-2 rounded-full bg-[var(--rok-warning)]/18 hover:bg-[var(--rok-warning)]/28 text-[var(--rok-warning)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    aria-label={bi('关闭', 'Close', lang)}
+                    onClick={() => setOpen(false)}
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
                   >
-                    <RefreshCw className={`w-2.5 h-2.5 ${refreshingOAuth ? 'animate-spin' : ''}`} />
-                    <span>{bi('刷新', 'Refresh', lang)}</span>
+                    <X className="w-4 h-4" />
                   </button>
-                )}
-                {isAdmin && adminModelsUrl && (
-                  <a
-                    data-testid="quick-model-admin-oauth-link"
-                    href={adminModelsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-[var(--rok-text-primary)] hover:underline inline-flex items-center gap-0.5 shrink-0"
-                  >
-                    <span>{bi('后台续期', 'Admin Models', lang)}</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
-                )}
+                </div>
+                {panelNode}
               </div>
             </div>
-          )}
+          );
+        }
 
-          {/* Effort selector pills */}
-          {(effectiveProfile || effectiveRoute?.profileId) && supportedEfforts.length > 0 && (
-            <div
-              data-testid="quick-model-effort-row"
-              className="pt-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2"
-            >
-              <span className="text-[11px] font-medium text-[var(--rok-text-muted)] shrink-0">
-                {bi('推理强度', 'Effort', lang)}
-              </span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-x-auto rok-no-scrollbar">
-                {supportedEfforts.map((ef) => {
-                  const active = effectiveEffort === ef;
-                  return (
-                    <button
-                      key={ef}
-                      type="button"
-                      data-testid={`quick-model-effort-${ef}`}
-                      disabled={switching}
-                      onClick={() => void handleSelectEffort(ef)}
-                      className={`h-5 px-2 rounded-full text-[10.5px] font-semibold transition cursor-pointer shrink-0 ${
-                        active
-                          ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
-                          : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
-                      }`}
-                    >
-                      {formatEffortLabel(ef, lang)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+        return (
+          <div
+            data-testid="quick-model-popover"
+            className={`rok-pop-glass rok-pop-spring rok-popover-spring absolute ${
+              popoverDirection === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
+            } left-0 w-[min(480px,calc(100vw-24px))] max-h-[430px] flex flex-col rounded-[14px] z-40 shadow-[0_18px_48px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_56px_rgba(0,0,0,0.48)] border border-[var(--rok-border)] overflow-hidden`}
+          >
+            {panelNode}
+          </div>
+        );
+      })()}
     </div>
   );
 };

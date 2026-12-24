@@ -111,6 +111,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
@@ -1495,6 +1496,114 @@ private fun InlineBotAvatarView(
     }
 }
 
+private object InlineFaviconCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<ByteArray>>()
+    private val inflight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val iconLinkRegex = Regex(
+        """<link\b[^>]*rel\s*=\s*["']?[^"'>]*(?:icon|apple-touch-icon)[^"'>]*["']?[^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val hrefAttrRegex = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    fun has(origin: String): Boolean = origin.isNotBlank() && cache.containsKey(origin)
+    fun peek(origin: String): ByteArray? = if (origin.isBlank()) null else cache[origin]?.orElse(null)
+
+    suspend fun fetch(origin: String, pageUrl: String): ByteArray? {
+        if (origin.isBlank()) return null
+        cache[origin]?.let { return it.orElse(null) }
+        val deferred = inflight.computeIfAbsent(origin) {
+            scope.async {
+                try {
+                    val bytes = downloadImageBytes("$origin/favicon.ico")
+                        ?: extractIconUrlFromHead(pageUrl)?.let { downloadImageBytes(it) }
+                    cache[origin] = java.util.Optional.ofNullable(bytes)
+                    bytes
+                } catch (_: Throwable) {
+                    cache[origin] = java.util.Optional.empty()
+                    null
+                } finally {
+                    inflight.remove(origin)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    private fun isSafePublicHttpUrl(rawUrl: String): Boolean {
+        val uri = runCatching { java.net.URI.create(rawUrl) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.trim('[', ']')?.lowercase().orEmpty()
+        if (host.isBlank() || host == "localhost" || host == "127.0.0.1" || host == "::1") return false
+        if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return false
+        return true
+    }
+
+    private fun downloadImageBytes(rawUrl: String): ByteArray? {
+        if (!isSafePublicHttpUrl(rawUrl)) return null
+        val conn = (java.net.URL(rawUrl).openConnection() as? java.net.HttpURLConnection) ?: return null
+        return try {
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 RokBotFavicon/1.0")
+            if (conn.responseCode !in 200..299) return null
+            val ct = conn.contentType?.lowercase().orEmpty()
+            val isImage = ct.startsWith("image/") ||
+                (ct.contains("octet-stream") && rawUrl.substringBefore('?').lowercase().endsWith(".ico"))
+            if (!isImage) return null
+            val maxBytes = 128 * 1024
+            conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                while (out.size() < maxBytes) {
+                    val n = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray().takeIf { it.isNotEmpty() }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun extractIconUrlFromHead(pageUrl: String): String? {
+        if (!isSafePublicHttpUrl(pageUrl)) return null
+        val conn = (java.net.URL(pageUrl).openConnection() as? java.net.HttpURLConnection) ?: return null
+        return try {
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 RokBotFavicon/1.0")
+            if (conn.responseCode !in 200..299) return null
+            val ct = conn.contentType?.lowercase().orEmpty()
+            if (ct.isNotBlank() && !ct.contains("html")) return null
+            val html = conn.inputStream.use { input ->
+                val buf = ByteArray(32 * 1024)
+                var read = 0
+                while (read < buf.size) {
+                    val n = input.read(buf, read, buf.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                String(buf, 0, read, Charsets.UTF_8)
+            }
+            val match = iconLinkRegex.find(html) ?: return null
+            val href = hrefAttrRegex.find(match.value)?.groupValues?.getOrNull(1)?.trim() ?: return null
+            if (href.startsWith("data:") || href.startsWith("javascript:")) return null
+            runCatching { java.net.URL(java.net.URL(conn.url.toString()), href).toString() }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
 @Composable
 private fun InlineLinkFaviconView(
     url: String,
@@ -1573,27 +1682,42 @@ private fun InlineLinkFaviconView(
                 )
             }
             host.isNotBlank() -> {
-                val faviconUrl = "https://www.google.com/s2/favicons?sz=64&domain=${Uri.encode(host)}"
+                val origin = remember(cleanUrl) {
+                    runCatching {
+                        val u = Uri.parse(cleanUrl)
+                        val sch = u.scheme?.lowercase().orEmpty()
+                        if ((sch == "http" || sch == "https") && !u.authority.isNullOrBlank()) "$sch://${u.authority}" else ""
+                    }.getOrDefault("")
+                }
+                var faviconBytes by remember(origin) { mutableStateOf(InlineFaviconCache.peek(origin)) }
+                LaunchedEffect(origin, cleanUrl) {
+                    if (origin.isNotBlank() && !InlineFaviconCache.has(origin)) {
+                        faviconBytes = InlineFaviconCache.fetch(origin, cleanUrl)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(18.dp)
                         .clip(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = null,
-                        tint = if (isUserBubble) bubbleTextColor.copy(alpha = 0.80f) else sand.textTertiary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    AsyncImage(
-                        model = faviconUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                    )
+                    if (faviconBytes != null) {
+                        AsyncImage(
+                            model = faviconBytes,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = null,
+                            tint = if (isUserBubble) bubbleTextColor.copy(alpha = 0.80f) else sand.textTertiary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
             else -> {
@@ -3211,7 +3335,7 @@ private fun TableCellBox(
             isActiveFindEntry = isActiveFindEntry,
             activeOccurrenceIndex = activeOccurrenceIndex,
             onClickBotChip = onClickBotChip,
-            includeFavicons = false
+            includeFavicons = true
         )
     }
 }

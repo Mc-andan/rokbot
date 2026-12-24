@@ -31,16 +31,27 @@ import androidx.compose.ui.unit.sp
 import dev.rokbot.app.ui.theme.RokBotPalette
 import kotlin.math.abs
 
+private val DEEPSEEK_DS_REGEX = Regex("(?:^|[^a-z0-9])ds(?:$|[^a-z0-9])")
+private val OPENAI_O_SERIES_REGEX = Regex("(?:^|[^a-z0-9])o[134]-")
+
 fun resolveModelBrandKey(name: String, baseUrl: String = "", extra: String = ""): String {
     val nameExtra = "$name $extra".lowercase()
     val url = baseUrl.lowercase()
     val hay = "$nameExtra $url"
     return when {
-        "copilot" in hay || "github" in hay -> "github-copilot"
-        "gemini" in hay || "google" in hay || "antigravity" in hay -> "google"
-        "anthropic" in hay || "claude" in hay -> "anthropic"
-        "deepseek" in hay -> "deepseek"
-        "qwen" in hay || "dashscope" in hay || "tongyi" in hay -> "qwen"
+        "copilot" in hay || "githubcopilot" in hay -> "github-copilot"
+        "github" in hay -> "github"
+        "gemini" in hay || "aistudio" in hay || "antigravity" in hay || "google" in hay -> "google"
+        "claude" in hay || "sonnet" in hay || "opus" in hay || "haiku" in hay || "anthropic" in hay -> "anthropic"
+        "deepseek" in hay || DEEPSEEK_DS_REGEX.containsMatchIn(nameExtra) -> "deepseek"
+        "bailian" in hay || "dashscope" in hay || "qwen" in hay || "qwq" in hay || "tongyi" in hay -> "qwen"
+        "volcengine" in hay || "doubao" in hay || "ark.cn-" in hay -> "doubao"
+        "hunyuan" in hay || "tencent" in hay || "混元" in hay -> "hunyuan"
+        "wenxin" in hay || "ernie" in hay || "qianfan" in hay || "baidu" in hay -> "wenxin"
+        "stepfun" in hay || "阶跃" in hay -> "stepfun"
+        "lingyi" in hay || "01.ai" in hay || nameExtra.trim() == "yi" -> "yi"
+        "modelscope" in hay || "魔搭" in hay -> "modelscope"
+        "mistral" in hay || "codestral" in hay -> "mistral"
         "xai" in hay || "grok" in hay -> "xai"
         "openrouter" in hay -> "openrouter"
         "groq" in hay -> "groq"
@@ -49,11 +60,24 @@ fun resolveModelBrandKey(name: String, baseUrl: String = "", extra: String = "")
         "zhipu" in hay || "glm" in hay || "bigmodel" in hay -> "zhipu"
         "minimax" in hay -> "minimax"
         "silicon" in hay -> "siliconflow"
-        "lm studio" in hay || "1234" in hay -> "lmstudio"
-        "openai" in nameExtra || "api.openai.com" in url || "chatgpt" in hay || "codex" in hay || "gpt" in hay -> "openai"
+        "lm studio" in hay || "lmstudio" in hay || "1234" in hay -> "lmstudio"
+        "openai" in nameExtra || "api.openai.com" in url || "chatgpt" in hay || "codex" in hay ||
+            "gpt" in hay || OPENAI_O_SERIES_REGEX.containsMatchIn(nameExtra) -> "openai"
         "demo" in hay -> "demo"
         else -> "custom-oauth"
     }
+}
+
+fun resolveProfileBrandKey(
+    model: String,
+    profileName: String = "",
+    providerName: String = "",
+    providerBaseUrl: String = ""
+): String {
+    val provKey = resolveModelBrandKey(providerName, providerBaseUrl)
+    if (provKey != "custom-oauth") return provKey
+    val modelKey = resolveModelBrandKey(model, extra = profileName)
+    return if (modelKey != "custom-oauth") modelKey else provKey
 }
 
 /**
@@ -67,11 +91,32 @@ fun ConnectorBrandTile(
     size: Dp = 44.dp,
     fallbackIcon: ImageVector? = null,
     fallbackTint: Color? = null,
+    compactNeutral: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
     val key = id.trim().lowercase().replace('_', '-').replace(' ', '-')
     val cornerRadius = size * 0.27f
+
+    if (compactNeutral && (key == "custom-oauth" || key == "demo")) {
+        val ch = (name.ifBlank { "C" }.trim().firstOrNull() ?: 'C').uppercaseChar()
+        Surface(
+            shape = RoundedCornerShape(cornerRadius),
+            color = colors.bgSurface2,
+            border = BorderStroke(0.5.dp, colors.border.copy(alpha = 0.7f)),
+            modifier = modifier.size(size)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = ch.toString(),
+                    color = colors.textSecondary,
+                    fontSize = (size.value * 0.52f).sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        return
+    }
 
     val spec = resolveBrandTileSpec(key, name, fallbackTint)
     val ringColor = if (spec.isDarkTile) {
@@ -226,6 +271,13 @@ private fun resolveBrandTileSpec(key: String, name: String, fallbackTint: Color?
         "minimax" -> BrandTileSpec(solidBrush(Color(0xFFE11D48)), true)
         "siliconflow" -> BrandTileSpec(solidBrush(Color(0xFF7C3AED)), true)
         "lmstudio" -> BrandTileSpec(solidBrush(Color(0xFF0284C7)), true)
+        "hunyuan" -> BrandTileSpec(solidBrush(Color(0xFF0055E9)), true)
+        "doubao" -> BrandTileSpec(Brush.linearGradient(listOf(Color(0xFF1E37FC), Color(0xFF37E1BE))), true)
+        "wenxin" -> BrandTileSpec(Brush.linearGradient(listOf(Color(0xFF0A51C3), Color(0xFF23A4FB))), true)
+        "stepfun" -> BrandTileSpec(solidBrush(Color(0xFF18181B)), true)
+        "yi" -> BrandTileSpec(solidBrush(Color(0xFF18181B)), true)
+        "modelscope" -> BrandTileSpec(solidBrush(Color(0xFF624AFF)), true)
+        "mistral" -> BrandTileSpec(Brush.linearGradient(listOf(Color(0xFFFF8205), Color(0xFFE10500))), true)
         "demo", "custom-oauth" -> BrandTileSpec(solidBrush(Color(0xFF18181B)), true)
         "aurora-theme" -> BrandTileSpec(
             Brush.linearGradient(listOf(Color(0xFF06B6D4), Color(0xFF6366F1))),

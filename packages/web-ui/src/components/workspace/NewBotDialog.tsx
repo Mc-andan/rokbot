@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BOT_AVATAR_STYLES, DEFAULT_BOT_AVATAR_STYLE } from '@rokbot/design-tokens';
 import { bi } from '@/lib/i18n';
 import { CANONICAL_SWATCH_LIST, PICKER_AVATAR_SHAPES, type AvatarShapeId } from '@/lib/avatar-shapes';
 import { focusInputElement } from '@/lib/desktop-focus';
@@ -65,12 +64,12 @@ export const NewBotDialog: React.FC = () => {
   const setOpen = useUiStore((s) => s.setNewBotOpen);
   const pushToast = useUiStore((s) => s.pushToast);
   const lang = useSessionStore((s) => s.lang);
+  const globalAvatarStyle = useUiStore((s) => s.defaultBotAvatarStyle);
   const createBot = useRosterStore((s) => s.createBot);
 
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [avatarStyle, setAvatarStyle] = useState<string>(DEFAULT_BOT_AVATAR_STYLE);
   const [avatarShape, setAvatarShape] = useState<AvatarShapeId>('blob');
   const [avatarColor, setAvatarColor] = useState<string>('#2563EB');
   const [saving, setSaving] = useState(false);
@@ -88,7 +87,6 @@ export const NewBotDialog: React.FC = () => {
     setName('');
     setTitle('');
     setDescription('');
-    setAvatarStyle(DEFAULT_BOT_AVATAR_STYLE);
     setAvatarShape('blob');
     setAvatarColor('#2563EB');
   };
@@ -105,7 +103,6 @@ export const NewBotDialog: React.FC = () => {
         description: description.trim(),
         avatarShape,
         avatarColor,
-        avatarStyle,
       });
       reset();
       setOpen(false);
@@ -130,7 +127,8 @@ export const NewBotDialog: React.FC = () => {
       title={bi('新建 Bot', 'New Bot', lang)}
       testId="new-bot-dialog"
     >
-      <form onSubmit={handleSubmit} className="p-4 space-y-4 max-h-[72vh] overflow-y-auto">
+      <form onSubmit={handleSubmit} className="flex flex-col max-h-[76vh]">
+        <div data-testid="new-bot-scroll-body" className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
         {/* Live avatar preview */}
         <div className="flex flex-col items-center gap-2 py-1">
           <div
@@ -140,7 +138,7 @@ export const NewBotDialog: React.FC = () => {
             <RokBotLivingAvatar
               id={name.trim() || 'new-bot'}
               name={name.trim() || 'New Bot'}
-              avatarStyle={avatarStyle}
+              avatarStyle={globalAvatarStyle}
               avatarShape={avatarShape}
               avatarColor={avatarColor}
               size={88}
@@ -191,7 +189,7 @@ export const NewBotDialog: React.FC = () => {
                   <RokBotLivingAvatar
                     id={`shape-${sh.id}`}
                     name={name.trim() || 'Bot'}
-                    avatarStyle={avatarStyle}
+                    avatarStyle={globalAvatarStyle}
                     avatarShape={sh.id}
                     avatarColor={avatarColor}
                     size={40}
@@ -225,29 +223,6 @@ export const NewBotDialog: React.FC = () => {
           </div>
         </div>
 
-        {/* Style pills */}
-        <div>
-          <label className={labelCls}>{bi('风格', 'Style', lang)}</label>
-          <div className="flex flex-wrap gap-1.5" data-testid="new-bot-styles">
-            {BOT_AVATAR_STYLES.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                data-testid={`new-bot-style-${st.id}`}
-                aria-pressed={avatarStyle === st.id}
-                onClick={() => setAvatarStyle(st.id)}
-                className={`h-8 px-3 rounded-full text-[13px] font-medium border cursor-pointer transition-all duration-150 ${
-                  avatarStyle === st.id
-                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] border-transparent'
-                    : 'bg-[var(--rok-bg-surface-2)] border-[var(--rok-border)] hover:border-[var(--rok-text-muted)]'
-                }`}
-              >
-                {bi(st.nameZh, st.nameEn, lang)}
-              </button>
-            ))}
-          </div>
-        </div>
-
         <div>
           <label className={labelCls}>{bi('简介头衔（可选）', 'Role / Subtitle (optional)', lang)}</label>
           <input
@@ -274,7 +249,12 @@ export const NewBotDialog: React.FC = () => {
           />
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        </div>
+
+        <div
+          data-testid="new-bot-footer"
+          className="shrink-0 flex justify-end gap-2 px-4 py-3 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]"
+        >
           <button
             type="button"
             disabled={saving}

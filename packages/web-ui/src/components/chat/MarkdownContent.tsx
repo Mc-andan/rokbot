@@ -1278,9 +1278,43 @@ type LinkPreviewData = {
 
 const hoverLinkPreviewCache = new Map<string, LinkPreviewData | null>();
 const hoverLinkPreviewInflight = new Map<string, Promise<LinkPreviewData | null>>();
+const originFaviconCache = new Map<string, string>();
 let hoverActiveFetches = 0;
 const hoverFetchQueue: Array<() => void> = [];
 const MAX_HOVER_CONCURRENCY = 4;
+
+function getSafeOrigin(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.origin;
+  } catch {
+    return '';
+  }
+}
+
+function getDirectFaviconUrl(rawUrl: string): string {
+  const origin = getSafeOrigin(rawUrl);
+  return origin ? `${origin}/favicon.ico` : '';
+}
+
+function isDirectImageUrl(rawUrl: string): boolean {
+  try {
+    const pathname = new URL(rawUrl).pathname.toLowerCase();
+    return /\.(png|jpe?g|webp|gif|avif|svg)$/.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
+function isDirectVideoUrl(rawUrl: string): boolean {
+  try {
+    const pathname = new URL(rawUrl).pathname.toLowerCase();
+    return /\.(mp4|webm|mov)$/.test(pathname);
+  } catch {
+    return false;
+  }
+}
 
 function runWithHoverLimit<T>(fn: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -1363,6 +1397,10 @@ function fetchHoverLinkPreview(url: string): Promise<LinkPreviewData | null> {
       .then((res) => {
         const useful = unwrapLinkPreviewPayload(res);
         hoverLinkPreviewCache.set(url, useful);
+        if (useful?.faviconDataUrl) {
+          const origin = getSafeOrigin(url);
+          if (origin) originFaviconCache.set(origin, useful.faviconDataUrl);
+        }
         return useful;
       })
       .catch(() => {
@@ -1390,7 +1428,9 @@ const WebLinkWithHoverCard: React.FC<{
   const closeTimerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [faviconBroken, setFaviconBroken] = useState(false);
+  const [previewFaviconBroken, setPreviewFaviconBroken] = useState(false);
+  const [fallbackFaviconBroken, setFallbackFaviconBroken] = useState(false);
+  const [heroBroken, setHeroBroken] = useState(false);
   const [preview, setPreview] = useState<LinkPreviewData | null>(() => hoverLinkPreviewCache.get(href) ?? null);
   const [coords, setCoords] = useState<{ left: number; top: number; above: boolean }>({
     left: 0,
@@ -1403,8 +1443,17 @@ const WebLinkWithHoverCard: React.FC<{
     rawLabel.trim() === href ||
     /^https?:\/\//i.test(rawLabel.trim());
   const compactLabel = isHttpUrl ? formatCompactWebLinkLabel(href, rawLabel) : '';
-  const heroImage = preview?.imageDataUrl || preview?.imageUrl || '';
-  const siteIcon = !faviconBroken && preview?.faviconDataUrl ? preview.faviconDataUrl : '';
+  const safeCanPreview = isHttpUrl && canPreviewHoverUrl(href);
+  const directMediaImage = safeCanPreview && isDirectImageUrl(href) ? href : '';
+  const directMediaVideo = safeCanPreview && isDirectVideoUrl(href) ? href : '';
+  const rawHeroImage = preview?.imageDataUrl || preview?.imageUrl || directMediaImage || '';
+  const heroImage = !heroBroken ? rawHeroImage : '';
+  const origin = safeCanPreview ? getSafeOrigin(href) : '';
+  const cachedOriginFavicon = origin ? originFaviconCache.get(origin) ?? '' : '';
+  const directFavicon = safeCanPreview ? getDirectFaviconUrl(href) : '';
+  const previewFavicon = !previewFaviconBroken ? (preview?.faviconDataUrl || cachedOriginFavicon) : '';
+  const siteIcon = previewFavicon || (!fallbackFaviconBroken ? directFavicon : '');
+  const isUsingFallbackIcon = !previewFavicon && Boolean(siteIcon);
 
   const clearTimers = () => {
     if (openTimerRef.current !== null) {
@@ -1419,37 +1468,56 @@ const WebLinkWithHoverCard: React.FC<{
 
   useEffect(() => () => clearTimers(), []);
 
-  // Only hydrate synchronously from cache on mount; defer network/IPC preview fetches until hover/focus.
+  // Automatically fetch link preview & favicon on mount so inline favicons appear immediately without hovering.
   useEffect(() => {
-    setFaviconBroken(false);
-    if (!isHttpUrl || !canPreviewHoverUrl(href)) return;
+    setPreviewFaviconBroken(false);
+    setFallbackFaviconBroken(false);
+    setHeroBroken(false);
+    if (!safeCanPreview) return;
     if (hoverLinkPreviewCache.has(href)) {
       setPreview(hoverLinkPreviewCache.get(href) ?? null);
-    } else {
-      setPreview(null);
+      return;
     }
-  }, [href, isHttpUrl]);
+    setPreview(null);
+    let cancelled = false;
+    setLoading(true);
+    void fetchHoverLinkPreview(href)
+      .then((res) => {
+        if (!cancelled && res) setPreview(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [href, safeCanPreview]);
 
   const recalcPosition = useCallback(() => {
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return;
     const cardW = 304;
-    const measuredH = cardRef.current?.offsetHeight || (heroImage ? 268 : preview ? 128 : 96);
+    const measuredH = cardRef.current?.offsetHeight || (heroImage || directMediaVideo ? 268 : preview ? 128 : 96);
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const above = vh - rect.bottom < measuredH + 16 && rect.top > measuredH + 16;
     const left = Math.max(12, Math.min(vw - cardW - 12, rect.left));
     const top = above ? Math.max(12, rect.top - measuredH - 8) : Math.min(vh - measuredH - 12, rect.bottom + 8);
     setCoords({ left, top, above });
-  }, [heroImage, preview]);
+  }, [heroImage, directMediaVideo, preview]);
 
   useEffect(() => {
     if (open) recalcPosition();
   }, [open, preview, loading, recalcPosition]);
 
   const positionAndOpen = () => {
-    if (!isHttpUrl || !canPreviewHoverUrl(href)) return;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(hover: none)')?.matches) return;
+    if (!safeCanPreview) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches
+    ) {
+      return;
+    }
     recalcPosition();
     setOpen(true);
     if (!hoverLinkPreviewCache.has(href)) {
@@ -1472,6 +1540,14 @@ const WebLinkWithHoverCard: React.FC<{
   const handleLeave = () => {
     clearTimers();
     closeTimerRef.current = window.setTimeout(() => setOpen(false), 180);
+  };
+
+  const handleFaviconError = () => {
+    if (isUsingFallbackIcon) {
+      setFallbackFaviconBroken(true);
+    } else {
+      setPreviewFaviconBroken(true);
+    }
   };
 
   const displayHost = (() => {
@@ -1500,7 +1576,8 @@ const WebLinkWithHoverCard: React.FC<{
           <img
             src={siteIcon}
             alt=""
-            onError={() => setFaviconBroken(true)}
+            loading="eager"
+            onError={handleFaviconError}
             data-testid="link-inline-favicon"
             className="w-3.5 h-3.5 inline-block mr-1 -mt-[2px] rounded-[3px] shrink-0 align-middle object-contain"
           />
@@ -1508,7 +1585,6 @@ const WebLinkWithHoverCard: React.FC<{
         {isHttpUrl && isRawUrlLabel ? compactLabel : children}
       </a>
       {open &&
-        (loading || Boolean(preview)) &&
         typeof document !== 'undefined' &&
         createPortal(
           <a
@@ -1527,15 +1603,26 @@ const WebLinkWithHoverCard: React.FC<{
             style={{ left: coords.left, top: coords.top, width: 304 }}
             className="fixed z-[80] block rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-[var(--rok-border)] shadow-[0_14px_38px_rgba(0,0,0,0.18)] overflow-hidden no-underline text-left transition-opacity"
           >
-            {heroImage && (
+            {heroImage ? (
               <div className="w-full aspect-[16/9] bg-[var(--rok-bg-surface-2)] overflow-hidden">
                 <img
                   src={heroImage}
-                  alt={preview?.title || ''}
+                  alt={preview?.title || displayHost}
+                  onError={() => setHeroBroken(true)}
                   className="w-full h-full object-cover"
                 />
               </div>
-            )}
+            ) : directMediaVideo ? (
+              <div className="w-full aspect-[16/9] bg-black overflow-hidden">
+                <video
+                  src={directMediaVideo}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            ) : null}
             <div className="p-3 space-y-1.5">
               {loading && !preview ? (
                 <div className="space-y-1.5 py-0.5">
@@ -1545,7 +1632,7 @@ const WebLinkWithHoverCard: React.FC<{
               ) : (
                 <>
                   <div className="text-[13.5px] leading-[18px] font-semibold text-[var(--rok-text-primary)] line-clamp-2">
-                    {preview?.title || displayHost}
+                    {preview?.title || (isRawUrlLabel ? displayHost : rawLabel.trim() || displayHost)}
                   </div>
                   {preview?.description && (
                     <div className="text-[12px] leading-[17px] text-[var(--rok-text-secondary)] line-clamp-3">
@@ -1560,7 +1647,7 @@ const WebLinkWithHoverCard: React.FC<{
                     <img
                       src={siteIcon}
                       alt=""
-                      onError={() => setFaviconBroken(true)}
+                      onError={handleFaviconError}
                       data-testid="link-hover-favicon"
                       className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
                     />

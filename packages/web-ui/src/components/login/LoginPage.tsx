@@ -53,7 +53,8 @@ export function parseConnectDeepLink(rawUri: string): ConnectLinkParams | null {
   } catch {
     return null;
   }
-  if (parsed.protocol.toLowerCase() !== 'rokbot-local:') return null;
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== 'rokbot-local:' && proto !== 'rokbot:') return null;
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
   if (!((host === 'connect' && (path === '' || path === '/')) || (host === '' && path === '/connect'))) {

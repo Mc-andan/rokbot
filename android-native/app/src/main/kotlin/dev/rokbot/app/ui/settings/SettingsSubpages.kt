@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -2551,6 +2552,11 @@ fun ModelSettingsSubpage(
     var activeScenarioPicker by remember { mutableStateOf<ScenarioMeta?>(null) }
     var botModelsExpanded by remember { mutableStateOf(false) }
     var activeBotModelPicker by remember { mutableStateOf<dev.rokbot.app.data.model.AgentSummary?>(null) }
+    var showDefaultModelPicker by remember { mutableStateOf(false) }
+    var modelSearchQuery by remember { mutableStateOf("") }
+    var modelScopeFilter by remember { mutableStateOf("all") }
+    var favoriteModels by remember { mutableStateOf(dev.rokbot.app.ui.chat.ModelFavoritesStore.load(context)) }
+    var catalogByProvider by remember { mutableStateOf<Map<String, List<dev.rokbot.app.data.model.CatalogModelEntry>>>(emptyMap()) }
     var switchingBotModel by remember { mutableStateOf(false) }
     var botModelSwitchError by remember { mutableStateOf<String?>(null) }
 
@@ -2579,6 +2585,18 @@ fun ModelSettingsSubpage(
     }
 
     LaunchedEffect(Unit) { reload() }
+
+    LaunchedEffect(modelResp?.config?.providers) {
+        val provs = modelResp?.config?.providers.orEmpty()
+        provs.forEach { prov ->
+            if (prov.id.isNotBlank() && !catalogByProvider.containsKey(prov.id)) {
+                val items = repository.api.fetchModelCatalogModels(prov.id)
+                if (items.isNotEmpty()) {
+                    catalogByProvider = catalogByProvider + (prov.id to items)
+                }
+            }
+        }
+    }
 
     val effectiveSummary = summaryResp ?: state.modelSummary
     val canEditDefault = effectiveSummary?.canEditDefaultRoute ?: isAdmin
@@ -2866,19 +2884,37 @@ fun ModelSettingsSubpage(
                         if (defaultProfile != null && canEditDefault) {
                             Spacer(Modifier.width(8.dp))
                             val isHeroTesting = testingProfileId == defaultProfile.id
-                            Surface(
-                                onClick = { if (!isHeroTesting) { haptics.tick(); runProfileTest(defaultProfile.id, fromHero = true) } },
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = colors.bgSurface2,
-                                border = BorderStroke(RokBotSize.border, colors.border)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalAlignment = Alignment.End
                             ) {
-                                Text(
-                                    text = if (isHeroTesting) tr("测试中…", "Testing…") else tr("测试", "Test"),
-                                    color = colors.textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                                )
+                                Surface(
+                                    onClick = { haptics.tick(); showDefaultModelPicker = true },
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = colors.accent
+                                ) {
+                                    Text(
+                                        text = tr("切换", "Switch"),
+                                        color = colors.accentText,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { if (!isHeroTesting) { haptics.tick(); runProfileTest(defaultProfile.id, fromHero = true) } },
+                                    shape = RoundedCornerShape(RokBotRadius.pill),
+                                    color = colors.bgSurface2,
+                                    border = BorderStroke(RokBotSize.border, colors.border)
+                                ) {
+                                    Text(
+                                        text = if (isHeroTesting) tr("测试中…", "Testing…") else tr("测试", "Test"),
+                                        color = colors.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -2947,22 +2983,29 @@ fun ModelSettingsSubpage(
                 }
             }
 
-            // 2. Provider-Grouped Model Cards
+            // 2. Provider-Grouped Model Cards with Host-style search, provider rail & favorite stars
             if (summaryProfiles.isNotEmpty()) {
-                val groupedByProvider = remember(summaryProfiles, providers, isZh) {
-                    val byProvKey = linkedMapOf<String, MutableList<ModelSummaryProfile>>()
-                    summaryProfiles.forEach { p ->
-                        val key = p.providerId.ifBlank { p.providerName }
-                        byProvKey.getOrPut(key) { mutableListOf() }.add(p)
-                    }
-                    byProvKey.entries.map { (key, items) ->
-                        val prov = providerById[key]
-                        val label = prov?.name?.ifBlank { prov.id }
-                            ?: items.firstOrNull()?.providerName?.takeIf { it.isNotBlank() }
-                            ?: if (isZh) "其他模型" else "Other Models"
-                        Triple(prov, label, items.toList())
-                    }
+                val (filteredGroups, _) = remember(summaryProfiles, providers, modelScopeFilter, modelSearchQuery, favoriteModels) {
+                    dev.rokbot.app.ui.chat.filterAndGroupHostModels(
+                        profiles = summaryProfiles,
+                        providers = providers,
+                        scope = modelScopeFilter,
+                        query = modelSearchQuery,
+                        favorites = favoriteModels,
+                        includeCatalog = false
+                    )
                 }
+                val railProvItems = remember(summaryProfiles, providers) {
+                    val map = linkedMapOf<String, Pair<String, String>>()
+                    providers.forEach { map[it.id] = it.name.ifBlank { it.id } to it.baseUrl }
+                    summaryProfiles.forEach { p ->
+                        val pid = p.providerId.ifBlank { "default" }
+                        if (!map.containsKey(pid)) map[pid] = p.providerName.ifBlank { pid } to ""
+                    }
+                    map.entries.map { Triple(it.key, it.value.first, it.value.second) }
+                }
+                val indigoFg = if (colors.isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+                val indigoBg = if (colors.isDark) Color(0xFF818CF8).copy(alpha = 0.20f) else Color(0xFF4F46E5).copy(alpha = 0.11f)
 
                 val expiredOAuthProfiles = remember(summaryProfiles) {
                     summaryProfiles.filter { isOAuthTokenExpired(it.authType, it.oauthStatus, it.oauthExpiresAtMs) }
@@ -3021,8 +3064,119 @@ fun ModelSettingsSubpage(
                 }
 
                 SectionLabel(tr("可用模型 (${summaryProfiles.size})", "Available Models (${summaryProfiles.size})"))
-                groupedByProvider.forEach { (prov, pName, items) ->
-                    val provBrandId = resolveModelBrandKey(pName, prov?.baseUrl.orEmpty())
+                // Compact Host-style search + provider/favorites strip
+                Surface(
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.bgCard,
+                    border = BorderStroke(RokBotSize.border, colors.border),
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (modelSearchQuery.isEmpty()) {
+                                Text(tr("筛选，或输入任意模型 ID...", "Filter, or enter any model ID..."), color = colors.textMuted, fontSize = 13.sp)
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = modelSearchQuery,
+                                onValueChange = { modelSearchQuery = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.textPrimary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (modelSearchQuery.isNotEmpty()) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = tr("清空", "Clear"),
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(16.dp).clickable { modelSearchQuery = "" }
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        onClick = { haptics.tick(); modelScopeFilter = "all" },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (modelScopeFilter == "all") indigoBg else colors.bgSurface2
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.GridView, contentDescription = null, tint = if (modelScopeFilter == "all") indigoFg else colors.textSecondary, modifier = Modifier.size(15.dp))
+                            Text(tr("全部", "All"), color = if (modelScopeFilter == "all") indigoFg else colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Surface(
+                        onClick = { haptics.tick(); modelScopeFilter = "fav" },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (modelScopeFilter == "fav") indigoBg else colors.bgSurface2
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                if (modelScopeFilter == "fav") Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                contentDescription = null,
+                                tint = if (modelScopeFilter == "fav") indigoFg else colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(tr("收藏", "Favorites"), color = if (modelScopeFilter == "fav") indigoFg else colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    railProvItems.forEach { (pid, pLabel, pBase) ->
+                        Surface(
+                            onClick = { haptics.tick(); modelScopeFilter = pid },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (modelScopeFilter == pid) indigoBg else colors.bgSurface2
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                ConnectorBrandTile(
+                                    id = resolveModelBrandKey(pLabel, pBase),
+                                    name = pLabel,
+                                    size = 16.dp,
+                                    compactNeutral = true
+                                )
+                                if (modelScopeFilter == pid) {
+                                    Text(pLabel, color = indigoFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (filteredGroups.isEmpty()) {
+                    InsetGroup {
+                        Text(
+                            text = if (modelScopeFilter == "fav") tr("暂无收藏模型，点击右侧星标收藏", "No favorite models yet") else tr("无匹配模型", "No matching models"),
+                            color = colors.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.fillMaxWidth().padding(18.dp)
+                        )
+                    }
+                }
+                filteredGroups.forEach { group ->
+                    val prov = providerById[group.providerId]
+                    val pName = group.providerName
+                    val items = group.profiles
+                    val provBrandId = resolveModelBrandKey(pName, group.providerBaseUrl)
                     val sampleItem = items.firstOrNull()
                     val groupAuthType = sampleItem?.authType ?: prov?.authType ?: "api-key"
                     InsetGroup {
@@ -3036,7 +3190,8 @@ fun ModelSettingsSubpage(
                             ConnectorBrandTile(
                                 id = provBrandId,
                                 name = pName,
-                                size = 24.dp
+                                size = 20.dp,
+                                compactNeutral = true
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(pName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -3057,26 +3212,31 @@ fun ModelSettingsSubpage(
                             val testRes = testResults[prof.id]
                             val isTesting = testingProfileId == prof.id
                             val isSwitching = busyProfileId == prof.id
-                            val ctxK = ((prof.contextWindowTokens ?: 128000).coerceAtLeast(1000) / 1000)
+                            val ctxLabel = dev.rokbot.app.ui.chat.formatShortContextWindow(prof.contextWindowTokens)
+                            val dispName = dev.rokbot.app.ui.chat.stripProviderNamePrefix(prof.name, prof.model, pName)
+                            val fk = dev.rokbot.app.ui.chat.favoriteModelKey(group.providerId, prof.model)
+                            val isFav = fk in favoriteModels
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(if (isDefault) indigoBg.copy(alpha = 0.55f) else Color.Transparent)
                                     .clickable(enabled = canEditDefault && !isDefault && busyProfileId == null) {
                                         haptics.tick()
                                         switchDefault(prof.id, activeEffort)
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = when {
-                                        isSwitching -> Icons.Rounded.Sync
-                                        isDefault -> Icons.Rounded.CheckCircle
-                                        else -> Icons.Rounded.RadioButtonUnchecked
-                                    },
-                                    contentDescription = null,
-                                    tint = if (isDefault) colors.accent else colors.textMuted,
-                                    modifier = Modifier.size(20.dp)
+                                ConnectorBrandTile(
+                                    id = dev.rokbot.app.ui.connectors.resolveProfileBrandKey(
+                                        model = prof.model,
+                                        profileName = prof.name,
+                                        providerName = pName,
+                                        providerBaseUrl = group.providerBaseUrl
+                                    ),
+                                    name = dispName,
+                                    size = 22.dp,
+                                    compactNeutral = true
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -3085,7 +3245,7 @@ fun ModelSettingsSubpage(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = prof.name.ifBlank { prof.model },
+                                            text = dispName,
                                             color = colors.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = if (isDefault) FontWeight.SemiBold else FontWeight.Medium,
@@ -3093,6 +3253,15 @@ fun ModelSettingsSubpage(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        Surface(shape = RoundedCornerShape(6.dp), color = indigoBg) {
+                                            Text(
+                                                text = if (isSwitching) "…" else if (isDefault) tr("默认", "Default") else (ctxLabel ?: "128K"),
+                                                color = indigoFg,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                         QuickAuthBadge(
                                             authType = prof.authType,
                                             accountLabel = prof.accountLabel,
@@ -3100,28 +3269,17 @@ fun ModelSettingsSubpage(
                                             oauthExpiresAtMs = prof.oauthExpiresAtMs
                                         )
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = prof.model,
-                                            color = colors.textMuted,
-                                            fontSize = 11.5.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        Text(
-                                            text = if (ctxK >= 1000) "${ctxK / 1000}M" else "${ctxK}K",
-                                            color = colors.textMuted,
-                                            fontSize = 10.5.sp
-                                        )
-                                    }
+                                    Text(
+                                        text = prof.model,
+                                        color = colors.textMuted,
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 if (canEditDefault) {
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     if (canShowAdminOAuthRefreshAction(canEditDefault, prof, hasCallback = true)) {
                                         val isRefreshingRow = refreshingOAuthProfileId == prof.id
                                         Surface(
@@ -3135,10 +3293,10 @@ fun ModelSettingsSubpage(
                                                 color = colors.warning,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
                                         }
-                                        Spacer(Modifier.width(6.dp))
+                                        Spacer(Modifier.width(4.dp))
                                     }
                                     if (testRes != null) {
                                         Surface(
@@ -3150,10 +3308,10 @@ fun ModelSettingsSubpage(
                                                 color = if (testRes.ok) colors.success else colors.danger,
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                             )
                                         }
-                                        Spacer(Modifier.width(6.dp))
+                                        Spacer(Modifier.width(4.dp))
                                     }
                                     Surface(
                                         onClick = { if (!isTesting) { haptics.tick(); runProfileTest(prof.id, fromHero = false) } },
@@ -3163,11 +3321,25 @@ fun ModelSettingsSubpage(
                                         Text(
                                             text = if (isTesting) "…" else tr("测试", "Test"),
                                             color = colors.textSecondary,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                         )
                                     }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        favoriteModels = dev.rokbot.app.ui.chat.ModelFavoritesStore.toggle(context, fk)
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                        contentDescription = if (isFav) tr("取消收藏", "Unfavorite") else tr("收藏", "Favorite"),
+                                        tint = if (isFav) Color(0xFFF59E0B) else colors.textMuted.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -3380,6 +3552,54 @@ fun ModelSettingsSubpage(
         }
     }
 
+    if (showDefaultModelPicker) {
+        dev.rokbot.app.ui.chat.HostModelPickerSheet(
+            title = tr("选择默认模型", "Select Default Model"),
+            profiles = summaryProfiles,
+            providers = providers,
+            catalogByProvider = catalogByProvider,
+            selectedProfileId = defaultProfileId.ifBlank { null },
+            defaultProfileId = defaultProfileId.ifBlank { null },
+            allowInherit = false,
+            showEffort = defaultProfile != null,
+            activeEffort = activeEffort,
+            supportedEfforts = defaultProfile?.efforts.orEmpty(),
+            isBusy = busyProfileId != null,
+            canEditDefaultRoute = canEditDefault,
+            onSelectProfile = { profileId, effort ->
+                if (!profileId.isNullOrBlank()) {
+                    showDefaultModelPicker = false
+                    switchDefault(profileId, effort)
+                }
+            },
+            onSelectEffort = { effort ->
+                if (defaultProfileId.isNotBlank()) {
+                    switchDefault(defaultProfileId, effort)
+                }
+            },
+            onEnableCustomModel = if (canEditDefault && modelResp != null) {
+                { pvId, mdId, disp, ctx ->
+                    val newPid = repository.api.enableCustomModelProfile(pvId, mdId, disp, ctx)
+                    if (!newPid.isNullOrBlank()) {
+                        showDefaultModelPicker = false
+                        switchDefault(newPid, "default")
+                    }
+                }
+            } else null,
+            onRefresh = { reload() },
+            onRefreshOAuth = { prof ->
+                runCatching {
+                    repository.api.refreshModelOAuth(
+                        profileId = prof.id,
+                        providerId = prof.providerId.takeIf { it.isNotBlank() }
+                    )
+                    Unit
+                }.onSuccess { reload() }
+            },
+            onDismiss = { showDefaultModelPicker = false }
+        )
+    }
+
     activeBotModelPicker?.let { bot ->
         val botModelState = dev.rokbot.app.ui.chat.resolveEffectiveBotModelState(
             agentId = bot.id,
@@ -3393,6 +3613,18 @@ fun ModelSettingsSubpage(
             state = botModelState,
             isBusy = switchingBotModel,
             errorMessage = botModelSwitchError,
+            providers = providers,
+            catalogByProvider = catalogByProvider,
+            onEnableCustomModel = if (canEditDefault && modelResp != null) {
+                { pvId, mdId, disp, ctx ->
+                    val newPid = repository.api.enableCustomModelProfile(pvId, mdId, disp, ctx)
+                    if (!newPid.isNullOrBlank()) {
+                        repository.switchBotModelRoute(bot.id, newPid, "default")
+                        reload()
+                        activeBotModelPicker = null
+                    }
+                }
+            } else null,
             onSelectProfile = { profileId, effort ->
                 if (switchingBotModel) return@QuickModelSwitcherSheet
                 switchingBotModel = true
@@ -3455,82 +3687,42 @@ fun ModelSettingsSubpage(
     }
 
     activeScenarioPicker?.let { scenario ->
-        ModalBottomSheet(
-            onDismissRequest = { activeScenarioPicker = null },
-            containerColor = colors.bgCard
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = tr("选择「${scenario.zh}」模型", "Model for ${scenario.en}"),
-                    color = colors.textPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                val currentPid = scenarioRoutes[scenario.key]?.profileId.orEmpty()
-                Surface(
-                    onClick = {
+        val currentPid = scenarioRoutes[scenario.key]?.profileId.orEmpty()
+        dev.rokbot.app.ui.chat.HostModelPickerSheet(
+            title = tr("选择「${scenario.zh}」模型", "Model for ${scenario.en}"),
+            profiles = summaryProfiles,
+            providers = providers,
+            catalogByProvider = catalogByProvider,
+            selectedProfileId = currentPid.ifBlank { null },
+            defaultProfileId = defaultProfileId.ifBlank { null },
+            allowInherit = true,
+            inheritTitle = tr("沿用默认路由", "Follow default route"),
+            showEffort = false,
+            onSelectProfile = { profileId, _ ->
+                val targetKey = scenario.key
+                activeScenarioPicker = null
+                scope.launch {
+                    if (repository.api.setScenarioModelRoute(targetKey, profileId)) {
+                        haptics.confirm()
+                        reload()
+                    } else haptics.reject()
+                }
+            },
+            onEnableCustomModel = if (canEditDefault && modelResp != null) {
+                { pvId, mdId, disp, ctx ->
+                    val newPid = repository.api.enableCustomModelProfile(pvId, mdId, disp, ctx)
+                    if (!newPid.isNullOrBlank()) {
                         val targetKey = scenario.key
                         activeScenarioPicker = null
-                        scope.launch {
-                            if (repository.api.setScenarioModelRoute(targetKey, null)) {
-                                haptics.confirm()
-                                reload()
-                            } else haptics.reject()
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (currentPid.isEmpty()) colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f) else colors.bgSurface2,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("沿用默认主模型", "Follow Default Route"), color = colors.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (currentPid.isEmpty()) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                        }
+                        if (repository.api.setScenarioModelRoute(targetKey, newPid)) {
+                            haptics.confirm()
+                            reload()
+                        } else haptics.reject()
                     }
                 }
-                summaryProfiles.forEach { prof ->
-                    val selected = prof.id == currentPid
-                    val provName = providerById[prof.providerId]?.name ?: prof.providerName
-                    Surface(
-                        onClick = {
-                            val targetKey = scenario.key
-                            activeScenarioPicker = null
-                            scope.launch {
-                                if (repository.api.setScenarioModelRoute(targetKey, prof.id)) {
-                                    haptics.confirm()
-                                    reload()
-                                } else haptics.reject()
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f) else colors.bgSurface2,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(prof.name.ifBlank { prof.model }, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = listOfNotNull(provName.takeIf { it.isNotBlank() }, prof.model).joinToString(" · "),
-                                    color = colors.textMuted,
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                            if (selected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-        }
+            } else null,
+            onRefresh = { reload() },
+            onDismiss = { activeScenarioPicker = null }
+        )
     }
 }

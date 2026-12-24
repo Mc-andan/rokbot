@@ -14,7 +14,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -182,6 +181,10 @@ fun CreateBotSheet(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
+    val homeState by repository.homeState.collectAsState()
+    val globalAvatarStyle = remember(homeState.avatarStyle) {
+        BotAvatarStyle.entries.find { it.id == homeState.avatarStyle } ?: BotAvatarStyle.defaultStyle
+    }
 
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
@@ -191,7 +194,6 @@ fun CreateBotSheet(
     var instructionsExpanded by remember { mutableStateOf(false) }
     var savedTemplates by remember { mutableStateOf<List<BotTemplateItem>>(emptyList()) }
     var shape by remember { mutableStateOf("blob") }
-    var avatarStyle by remember { mutableStateOf(BotAvatarStyle.orb) }
     val defaultBlueIndex = remember { CreateBotSwatches.indexOfFirst { it.id == "blue" }.coerceAtLeast(0) }
     var colorIndex by remember { mutableIntStateOf(defaultBlueIndex) }
     var creating by remember { mutableStateOf(false) }
@@ -244,7 +246,7 @@ fun CreateBotSheet(
                     description = description.trim().takeIf { it.isNotEmpty() },
                     avatarShape = shape,
                     avatarColor = activeSwatch.id,
-                    avatarStyle = avatarStyle.id,
+                    avatarStyle = null,
                     instructions = instructions.trim().takeIf { it.isNotEmpty() },
                     templateId = selectedTemplateId
                 )
@@ -478,51 +480,9 @@ fun CreateBotSheet(
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    // Compact 5-style living avatar style selector pills
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        BotAvatarStyle.entries.forEach { st ->
-                            val selected = st == avatarStyle
-                            Surface(
-                                onClick = {
-                                    if (!creating) {
-                                        haptics.tick()
-                                        avatarStyle = st
-                                    }
-                                },
-                                shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = if (selected) activeColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.bgCard,
-                                border = BorderStroke(
-                                    RokBotSize.border,
-                                    if (selected) activeColor.copy(alpha = 0.55f) else colors.border
-                                ),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (isZh) st.nameZh else st.nameEn,
-                                        color = if (selected) colors.textPrimary else colors.textSecondary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     Spacer(Modifier.height(14.dp))
 
-                    // Block 3: CharacterPicker (13 shapes 5/row 60x60/40dp + 2x6 12 ROKBOT_COLORS 44/26/34dp 220ms fold)
+                    // Block 3: CharacterPicker (shapes + 2x6 spectrum ROKBOT_COLORS)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -544,7 +504,7 @@ fun CreateBotSheet(
                                     rowShapes.forEach { (key, zh, en) ->
                                         ShapeGridCell(
                                             shapeKey = key,
-                                            avatarStyle = avatarStyle,
+                                            avatarStyle = globalAvatarStyle,
                                             label = if (isZh) zh else en,
                                             selected = shape == key,
                                             tint = activeColor,
@@ -652,7 +612,7 @@ fun CreateBotSheet(
                             ) {
                                 RokBotLivingAvatar(
                                     id = "new-bot-preview",
-                                    style = avatarStyle,
+                                    style = globalAvatarStyle,
                                     shapeKey = shape,
                                     baseColor = activeColor,
                                     size = 168.dp,

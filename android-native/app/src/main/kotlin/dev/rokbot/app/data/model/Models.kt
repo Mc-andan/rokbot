@@ -1334,6 +1334,15 @@ data class ModelSummaryProfile(
 )
 
 @Serializable
+data class CatalogModelEntry(
+    val id: String = "",
+    val displayName: String = "",
+    val contextWindowTokens: Int = 128000,
+    val modality: String = "chat",
+    val hidden: Boolean = false
+)
+
+@Serializable
 data class ActivityInboxItem(
     val id: String = "",
     val userId: String = "",

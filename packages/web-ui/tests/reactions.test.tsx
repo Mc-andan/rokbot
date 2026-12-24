@@ -236,7 +236,7 @@ describe('TranscriptEntryCard reactions & anchored popover', () => {
 });
 
 describe('NewBotDialog flagship', () => {
-  it('passes avatarShape/avatarColor/avatarStyle to createAgent', async () => {
+  it('omits per-Bot style selector, pins bottom footer, and omits avatarStyle override on createAgent', async () => {
     useUiStore.setState({ newBotOpen: true });
     useSessionStore.setState({ lang: 'zh' });
     const spy = vi.spyOn(api, 'createAgent').mockResolvedValue({
@@ -248,9 +248,13 @@ describe('NewBotDialog flagship', () => {
     expect(screen.getByTestId('new-bot-avatar-preview')).toBeInTheDocument();
     expect(screen.getByTestId('new-bot-shapes').querySelectorAll('button')).toHaveLength(20);
     expect(screen.getByTestId('new-bot-colors').querySelectorAll('button')).toHaveLength(12);
-    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
+    expect(screen.queryByTestId('new-bot-styles')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
-    expect(screen.getByTestId('new-bot-style-orb')).toHaveAttribute('aria-pressed', 'true');
+    // Pinned footer sits outside the scrolling body container
+    const scrollBody = screen.getByTestId('new-bot-scroll-body');
+    const footer = screen.getByTestId('new-bot-footer');
+    expect(scrollBody.contains(footer)).toBe(false);
+    expect(footer.contains(screen.getByTestId('new-bot-submit-btn'))).toBe(true);
 
     fireEvent.change(screen.getByTestId('new-bot-name-input'), {
       target: { value: '代码审查' },
@@ -264,8 +268,8 @@ describe('NewBotDialog flagship', () => {
       name: '代码审查',
       avatarShape: 'heart',
       avatarColor: '#DB2777',
-      avatarStyle: 'orb',
     });
+    expect(spy.mock.calls[0]![0]).not.toHaveProperty('avatarStyle');
   });
 });
 

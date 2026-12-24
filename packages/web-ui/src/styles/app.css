@@ -843,15 +843,16 @@ body,
   min-height: 0;
 }
 
-/* Subtle global sleek scrollbars (removes bulky Windows Chromium arrows & tracks) */
+/* Auto-hide scrollbars globally: hidden at rest, revealed only while scrolling (.rok-scrolling) */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(120, 120, 128, 0.22) transparent;
+  scrollbar-color: transparent transparent;
 }
 
 *::-webkit-scrollbar {
   width: 5px;
   height: 5px;
+  background: transparent;
 }
 
 *::-webkit-scrollbar-button {
@@ -865,23 +866,47 @@ body,
 }
 
 *::-webkit-scrollbar-thumb {
-  background-color: rgba(120, 120, 128, 0.22);
+  background-color: transparent;
   border-radius: 999px;
+  transition: background-color 220ms ease;
 }
 
-*::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(120, 120, 128, 0.42);
+.rok-scrolling {
+  scrollbar-color: rgba(120, 120, 128, 0.36) transparent;
+}
+
+.rok-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(120, 120, 128, 0.36);
+}
+
+.rok-scrolling::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(120, 120, 128, 0.56);
+}
+
+[data-theme="dark"] .rok-scrolling,
+.dark .rok-scrolling {
+  scrollbar-color: rgba(210, 210, 224, 0.34) transparent;
+}
+
+[data-theme="dark"] .rok-scrolling::-webkit-scrollbar-thumb,
+.dark .rok-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(210, 210, 224, 0.34);
+}
+
+[data-theme="dark"] .rok-scrolling::-webkit-scrollbar-thumb:hover,
+.dark .rok-scrolling::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(210, 210, 224, 0.54);
 }
 
 /* Hide scrollbars cleanly where horizontal tab bars or suggestion chips scroll */
 .rok-no-scrollbar,
 .no-scrollbar {
-  scrollbar-width: none;
+  scrollbar-width: none !important;
   -ms-overflow-style: none;
 }
 .rok-no-scrollbar::-webkit-scrollbar,
 .no-scrollbar::-webkit-scrollbar {
-  display: none;
+  display: none !important;
 }
 
 /* ---- Message popover: frosted reaction bar + spring entrance ---- */
@@ -1104,26 +1129,14 @@ body,
 .rok-transcript-scroller {
   overscroll-behavior-y: contain;
   overflow-anchor: none;
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(128, 128, 134, 0.28) transparent;
 }
 
 .rok-transcript-scroller::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 
 .rok-transcript-scroller::-webkit-scrollbar-track {
   background: transparent;
-}
-
-.rok-transcript-scroller::-webkit-scrollbar-thumb {
-  background-color: rgba(128, 128, 134, 0.28);
-  border-radius: 999px;
-}
-
-.rok-transcript-scroller::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(128, 128, 134, 0.48);
 }
 
 .rok-accordion {

@@ -1047,6 +1047,16 @@ fun BotDetailScreen(
                 showModelRouteSheet = false
             },
             canEditDefaultRoute = homeState.modelSummary?.canEditDefaultRoute == true,
+            onEnableCustomModel = if (homeState.modelSummary?.canEditDefaultRoute == true) {
+                { pvId, mdId, disp, ctx ->
+                    val newPid = repository.api.enableCustomModelProfile(pvId, mdId, disp, ctx)
+                    if (!newPid.isNullOrBlank()) {
+                        repository.switchBotModelRoute(agentId, newPid, "default")
+                        repository.refreshModelSummary()
+                        showModelRouteSheet = false
+                    }
+                }
+            } else null,
             onRefreshOAuth = { prof ->
                 runCatching {
                     repository.api.refreshModelOAuth(

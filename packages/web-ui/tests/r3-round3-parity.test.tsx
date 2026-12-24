@@ -178,7 +178,7 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
     expect(useRosterStore.getState().selectedAgentId).toBe('bot-1-copy');
   });
 
-  it('B3a: NewBotDialog shows full living bot avatars in shape cells and omits smart persona suggestions near name', async () => {
+  it('B3a: NewBotDialog shows full living bot avatars in shape cells, omits global style picker, and pins bottom footer', async () => {
     const createBotSpy = vi.spyOn(api, 'createAgent').mockResolvedValue({
       agent: makeAgent('bot-custom-1', 'SQL Helper'),
       transcript: [],
@@ -187,13 +187,13 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
     useUiStore.setState({ newBotOpen: true });
     render(<NewBotDialog />);
 
-    expect(screen.getByTestId('new-bot-styles').querySelectorAll('button')).toHaveLength(5);
+    expect(screen.queryByTestId('new-bot-styles')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-bot-templates')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-bot-host-templates')).not.toBeInTheDocument();
+    expect(screen.getByTestId('new-bot-scroll-body').contains(screen.getByTestId('new-bot-footer'))).toBe(false);
     // Shape buttons display full RokBotLivingAvatar widgets rather than bare outlines
     expect(screen.getByTestId('new-bot-shapes').querySelectorAll('[data-living-state]').length).toBeGreaterThanOrEqual(6);
 
-    fireEvent.click(screen.getByTestId('new-bot-style-chassis'));
     fireEvent.change(screen.getByTestId('new-bot-name-input'), {
       target: { value: 'SQL Helper' },
     });
@@ -204,9 +204,9 @@ describe('Round 3 Track B Parity (B1–B3)', () => {
       expect(createBotSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           name: 'SQL Helper',
-          avatarStyle: 'chassis',
         }),
       );
+      expect(createBotSpy.mock.calls[0]![0]).not.toHaveProperty('avatarStyle');
     });
   });
 

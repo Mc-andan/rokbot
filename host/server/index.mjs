@@ -11,6 +11,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Auth, handleConnectPair, isAdminPairedDevice, memberConsoleClosed } from "./auth.mjs";
+import { fetchLegacyLinkPreview } from "./link-preview.mjs";
 import { DeviceModelSettings, Models } from "./models.mjs";
 import { createAutoApproveStore } from "../runtime/auto-approve-rules.mjs";
 import { isConfiguredModelRouting, publicModelRouting } from "../runtime/model-routing.mjs";
@@ -3122,6 +3123,16 @@ export async function createSelfHostServer(options = {}) {
         agentId,
         ...(limitRaw !== undefined && limitRaw !== null ? { limit: Number(limitRaw) } : {}),
       });
+      return sendJson(response, 200, result);
+    }
+    if (request.method === "POST" && path === "/local/link-preview") {
+      const found = device(request, web);
+      limiter.check(`link-preview:${found.userId}`, 120);
+      connections.track(found.id, response);
+      const body = await jsonBody(request, 16 * 1024);
+      const targetUrl = typeof body?.url === "string" ? body.url.trim() : "";
+      check(targetUrl && targetUrl.length <= 2048, 400, "链接无效");
+      const result = await fetchLegacyLinkPreview(targetUrl, { cacheOnly: Boolean(body?.cacheOnly) });
       return sendJson(response, 200, result);
     }
     if (request.method === "POST" && path === "/local/messages/delete") {

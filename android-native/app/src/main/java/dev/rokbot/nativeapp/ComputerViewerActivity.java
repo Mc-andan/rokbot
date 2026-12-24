@@ -186,6 +186,56 @@ public class ComputerViewerActivity extends Activity {
 
     private static final String PREFS_VNC = "rokbot_vnc_prefs";
     private static final String KEY_POINTER_MODE = "rokbot.vncPointerMode";
+    private static final Pattern HTML_HEAD_OPEN_PATTERN =
+            Pattern.compile("<head(?:\\s[^>]*)?>", Pattern.CASE_INSENSITIVE);
+    private static final String VNC_NO_H264_PROBE_SCRIPT =
+            "<script id=\"rokbot-vnc-no-h264\">try{delete window.VideoDecoder;}catch(_e){try{Object.defineProperty(window,'VideoDecoder',{value:undefined,configurable:true});}catch(_e2){}}</script>";
+
+    public static String injectVncHtmlPatches(String html, String bridgeHtml) {
+        String bodyStr = html != null ? html : "";
+        if (!bodyStr.contains("rokbot-vnc-no-h264") && !bodyStr.contains("delete window.VideoDecoder")) {
+            java.util.regex.Matcher headOpen = HTML_HEAD_OPEN_PATTERN.matcher(bodyStr);
+            if (headOpen.find()) {
+                bodyStr = bodyStr.substring(0, headOpen.end())
+                        + VNC_NO_H264_PROBE_SCRIPT
+                        + bodyStr.substring(headOpen.end());
+            } else {
+                bodyStr = VNC_NO_H264_PROBE_SCRIPT + "\n" + bodyStr;
+            }
+        }
+        if (bridgeHtml != null && !bridgeHtml.isEmpty() && !bodyStr.contains("rokbot-vnc-embed-bridge")) {
+            int headClose = bodyStr.toLowerCase(Locale.US).indexOf("</head>");
+            if (headClose >= 0) {
+                bodyStr = bodyStr.substring(0, headClose) + "\n" + bridgeHtml + "\n" + bodyStr.substring(headClose);
+            } else {
+                bodyStr = bridgeHtml + "\n" + bodyStr;
+            }
+        }
+        return bodyStr;
+    }
+
+    public static String normalizeVncSocketPathParam(String rawVal) {
+        if (rawVal == null || rawVal.isEmpty()) return rawVal;
+        if (rawVal.matches("^(?:%2[Ff]|/){2,}.*")) {
+            String prefix = rawVal.startsWith("/") ? "/" : "%2F";
+            return prefix + rawVal.replaceFirst("^(?:%2[Ff]|/)+", "");
+        }
+        if (rawVal.matches("^vnc(?:%2[Ff]|/).*")) {
+            String prefix = rawVal.startsWith("vnc/") ? "/" : "%2F";
+            return prefix + rawVal;
+        }
+        return rawVal;
+    }
+
+    public static boolean shouldAutoBootBox(String state, String boxState, boolean autoBootAttempted, boolean bootRequested) {
+        if (autoBootAttempted || bootRequested) return false;
+        return "stopped".equalsIgnoreCase(state)
+                || "absent".equalsIgnoreCase(state)
+                || "sleeping".equalsIgnoreCase(state)
+                || "hibernating".equalsIgnoreCase(state)
+                || "stopped".equalsIgnoreCase(boxState)
+                || "absent".equalsIgnoreCase(boxState);
+    }
 
     private String mAgentId;
     private String mAgentName;
@@ -2332,7 +2382,7 @@ public class ComputerViewerActivity extends Activity {
                     continue;
                 }
                 if ("path".equals(key) && eq >= 0) {
-                    String rawVal = part.substring(eq + 1).replaceFirst("^(?:%2[Ff]|/)+", "");
+                    String rawVal = normalizeVncSocketPathParam(part.substring(eq + 1));
                     kept.add("path=" + rawVal);
                     continue;
                 }
@@ -2552,10 +2602,10 @@ public class ComputerViewerActivity extends Activity {
                     mStatusError = t.getMessage() != null ? t.getMessage() : "URL error";
                     updateStageAndChrome();
                 }
-            } else if ("stopped".equalsIgnoreCase(finalState) && !mAutoBootAttempted && !mBootRequested) {
+            } else if (shouldAutoBootBox(finalState, finalBoxState, mAutoBootAttempted, mBootRequested)) {
                 mAutoBootAttempted = true;
                 ensureDesktop();
-            } else if ("absent".equalsIgnoreCase(finalBoxState)) {
+            } else if ("absent".equalsIgnoreCase(finalState) || "absent".equalsIgnoreCase(finalBoxState)) {
                 mBootRequested = false;
                 mVncPhase = "error";
                 mStatusError = Localize.t(this, "桌面不可用", "Desktop unavailable");
@@ -2882,17 +2932,7 @@ public class ComputerViewerActivity extends Activity {
                         boolean isChunked = upHeaderStr.toLowerCase(Locale.US).contains("transfer-encoding: chunked");
                         byte[] rawBody = isChunked ? readChunkedBody(upIn) : readAllBytes(upIn);
                         String bodyStr = new String(rawBody, StandardCharsets.UTF_8);
-                        if (!bodyStr.contains("rokbot-vnc-embed-bridge")) {
-                            String bridge = loadVncBridgeAsset();
-                            if (bridge != null && !bridge.isEmpty()) {
-                                int headClose = bodyStr.toLowerCase(Locale.US).indexOf("</head>");
-                                if (headClose >= 0) {
-                                    bodyStr = bodyStr.substring(0, headClose) + "\n" + bridge + "\n" + bodyStr.substring(headClose);
-                                } else {
-                                    bodyStr = bridge + "\n" + bodyStr;
-                                }
-                            }
-                        }
+                        bodyStr = injectVncHtmlPatches(bodyStr, loadVncBridgeAsset());
                         byte[] finalBytes = bodyStr.getBytes(StandardCharsets.UTF_8);
                         String htmlHeaders = rewriteResponseHeadersForBody(upHeaderStr, finalBytes.length);
                         out.write(htmlHeaders.getBytes(StandardCharsets.ISO_8859_1));

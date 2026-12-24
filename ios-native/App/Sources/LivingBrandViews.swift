@@ -732,8 +732,8 @@ struct RokBotLivingAvatar: View {
         }
 
         switch style {
-        case .orb:
-            // #1 Official Default: Clean 2-stop 135° fluid gradient + zero rubbery idle distortion + upright 0° symmetric 1:2.19 pill eyes
+        case .orb, .official:
+            // Pure flat official color matching Grok Bot style (zero glare, zero specular sheen, zero core glow)
             let stateScale: CGFloat = state == .spawning ? CGFloat(0.94 + 0.06 * abs(sin(time * 3.0))) : 1.0
             let stateTiltDeg: Double = state == .streaming ? sin(time * 2.8) * 3.0 : 0.0
             let stateBobY: CGFloat = switch state {
@@ -751,24 +751,9 @@ struct RokBotLivingAvatar: View {
             bodyCtx.translateBy(x: -s / 2, y: -s / 2)
 
             let bodyRect = CGRect(x: 0, y: 0, width: s, height: s)
-            drawShapeBody(in: &bodyCtx, rect: bodyRect, twoStopDiagonal: true)
             let orbPath = shapeKind.path(in: bodyRect)
-            var orbGlowCtx = bodyCtx
-            orbGlowCtx.clip(to: orbPath)
-            let coreCenter = CGPoint(x: s * 0.46, y: s * 0.42)
-            orbGlowCtx.fill(
-                Path(ellipseIn: CGRect(x: coreCenter.x - s * 0.40, y: coreCenter.y - s * 0.40, width: s * 0.80, height: s * 0.80)),
-                with: .radialGradient(
-                    Gradient(colors: [Color.white.opacity(0.24), highlight.opacity(0.10), .clear]),
-                    center: coreCenter,
-                    startRadius: 0,
-                    endRadius: s * 0.40
-                )
-            )
-            orbGlowCtx.fill(
-                Path(ellipseIn: CGRect(x: s * 0.18, y: s * 0.14, width: s * 0.36, height: s * 0.20)),
-                with: .color(Color.white.opacity(0.18))
-            )
+            bodyCtx.fill(orbPath, with: .color(base))
+            bodyCtx.stroke(orbPath, with: .color(Color.black.opacity(0.06)), lineWidth: max(0.8, 1.2 * sc))
 
             let faceCx = (50.0 + cal.cxOffset) * sc
             let faceCy = cal.cy * sc
@@ -1077,31 +1062,17 @@ private enum IdleAvatarRasterCache {
             }
 
             switch style {
-            case .orb:
+            case .orb, .official:
                 let orbRect = CGRect(x: 0, y: 0, width: s, height: s)
-                fillBody(in: orbRect, twoStopDiagonal: true)
                 let orbBodyPath = shapeKind.path(in: orbRect).cgPath
                 cg.saveGState()
                 cg.addPath(orbBodyPath)
-                cg.clip()
-                let coreCenter = CGPoint(x: s * 0.46, y: s * 0.42)
-                let coreColors = [
-                    UIColor.white.withAlphaComponent(0.24).cgColor,
-                    colors.highlightUI.withAlphaComponent(0.10).cgColor,
-                    UIColor.clear.cgColor
-                ] as CFArray
-                if let coreGrad = CGGradient(colorsSpace: colorSpace, colors: coreColors, locations: [0.0, 0.55, 1.0]) {
-                    cg.drawRadialGradient(
-                        coreGrad,
-                        startCenter: coreCenter,
-                        startRadius: 0,
-                        endCenter: coreCenter,
-                        endRadius: s * 0.40,
-                        options: []
-                    )
-                }
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.18).cgColor)
-                cg.fillEllipse(in: CGRect(x: s * 0.18, y: s * 0.14, width: s * 0.36, height: s * 0.20))
+                cg.setFillColor(colors.baseUI.cgColor)
+                cg.fillPath()
+                cg.addPath(orbBodyPath)
+                cg.setStrokeColor(UIColor.black.withAlphaComponent(0.06).cgColor)
+                cg.setLineWidth(max(0.8, 1.2 * sc))
+                cg.strokePath()
                 cg.restoreGState()
                 drawPillEyes(cx: (50.0 + cal.cxOffset) * sc, cy: cal.cy * sc, spread: cal.spread * sc, eyeScale: cal.scale)
             case .chassis:
@@ -1203,20 +1174,18 @@ private struct OrbFlowingParticlesOverlay: View {
     var body: some View {
         let r1 = size * 0.39
         let canAnimate = !reduceMotion && scenePhase == .active
+        let dotSize = max(3.0, size * 0.068)
         ZStack {
-            particleDot(
-                coreSize: max(2.2, size * 0.060),
-                haloSize: max(5.4, size * 0.17),
-                haloColor: .white,
-                haloOpacity: 0.80,
-                coreOpacity: 1.0
-            )
-            .offset(y: -r1)
-            .rotationEffect(.degrees(orbiting ? 360 : 0))
-            .animation(
-                canAnimate ? .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false) : nil,
-                value: orbiting
-            )
+            Circle()
+                .fill(highlight)
+                .overlay(Circle().stroke(Color.black.opacity(0.10), lineWidth: 0.5))
+                .frame(width: dotSize, height: dotSize)
+                .offset(y: -r1)
+                .rotationEffect(.degrees(orbiting ? 360 : 0))
+                .animation(
+                    canAnimate ? .linear(duration: isActive ? 2.6 : 7.2).repeatForever(autoreverses: false) : nil,
+                    value: orbiting
+                )
         }
         .frame(width: size, height: size)
         .allowsHitTesting(false)

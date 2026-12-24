@@ -217,8 +217,6 @@ const LivingStyleSvg: React.FC<{
   const uid = useId().replace(/:/g, '');
   const topColor = mixHex(baseColor, '#FFFBF5', 0.06);
   const botColor = mixHex(baseColor, '#1D1815', 0.10);
-  const orbStart = mixHex(baseColor, '#FFFBF5', 0.05);
-  const orbEnd = mixHex(baseColor, '#1D1815', 0.09);
   const highlight = mixHex(baseColor, '#FFFDF9', 0.22);
 
   const cal = SHAPE_EYE_CALIBRATION[shapeId] ?? SHAPE_EYE_CALIBRATION.blob;
@@ -250,21 +248,6 @@ const LivingStyleSvg: React.FC<{
         <stop offset="0%" stopColor={topColor} />
         <stop offset="56%" stopColor={baseColor} />
         <stop offset="100%" stopColor={botColor} />
-      </radialGradient>
-      <radialGradient id={`${uid}-orb-fluid`} cx="38%" cy="30%" r="74%">
-        <stop offset="0%" stopColor={orbStart} />
-        <stop offset="58%" stopColor={baseColor} />
-        <stop offset="100%" stopColor={orbEnd} />
-      </radialGradient>
-      <radialGradient id={`${uid}-orb-core`} cx="46%" cy="42%" r="54%">
-        <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.30" />
-        <stop offset="55%" stopColor={highlight} stopOpacity="0.12" />
-        <stop offset="100%" stopColor="#FFFDF9" stopOpacity="0" />
-      </radialGradient>
-      <radialGradient id={`${uid}-orb-sat-glow`} cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.85" />
-        <stop offset="45%" stopColor="#FFFFFF" stopOpacity="0.30" />
-        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
       </radialGradient>
       <radialGradient id={`${uid}-gloss`} cx="36%" cy="28%" r="58%">
         <stop offset="0%" stopColor="#FFFDF9" stopOpacity="0.04" />
@@ -504,7 +487,7 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Official classic silhouette: clean studio-matte organic shape WITHOUT orbiting star dot or core flare
+  // Grok Bot classic silhouette: pure matte flat official color WITHOUT orbiting star dot or glare
   if (styleId === 'official') {
     return (
       <svg
@@ -515,9 +498,8 @@ const LivingStyleSvg: React.FC<{
         aria-hidden="true"
         style={{ overflow: 'clip' }}
       >
-        {sharedDefs}
-        <g className={motionClass}>
-          <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
+        <g className={isIdle ? '' : motionClass}>
+          <path d={shapePath} fill={baseColor} />
           <path
             d={shapePath}
             fill="none"
@@ -531,7 +513,7 @@ const LivingStyleSvg: React.FC<{
     );
   }
 
-  // Canonical #1 Official Default: 'orb' (studio matte fluid tint, drifting core, specular sheen, 3 flowing orbiting particles)
+  // Canonical #1 Default: 'orb' (pure flat official matte color matching Grok Bot style + subtle breathing + single orbiting dot, zero glare)
   const isOrbActive = isThinkingAnim || livingState === 'streaming' || livingState === 'listening';
   return (
     <svg
@@ -542,28 +524,8 @@ const LivingStyleSvg: React.FC<{
       aria-hidden="true"
       style={{ overflow: 'clip' }}
     >
-      {sharedDefs}
       <g className={motionClass}>
-        <g clipPath={`url(#${uid}-clip)`}>
-          <path d={shapePath} fill={`url(#${uid}-orb-fluid)`} />
-          <circle
-            cx="46"
-            cy="42"
-            r="40"
-            fill={`url(#${uid}-orb-core)`}
-            className={isOrbActive ? 'rok-orb-core-drift rok-orb-core-drift-active' : 'rok-orb-core-drift'}
-          />
-          <ellipse
-            cx="36"
-            cy="26"
-            rx="22"
-            ry="12"
-            transform="rotate(-18 36 26)"
-            fill="#FFFFFF"
-            fillOpacity="0.18"
-            className="rok-orb-specular"
-          />
-        </g>
+        <path d={shapePath} fill={baseColor} />
         <path
           d={shapePath}
           fill="none"
@@ -574,8 +536,7 @@ const LivingStyleSvg: React.FC<{
         {renderCalibratedFace()}
         {size >= 20 && (
           <g className={isOrbActive ? 'rok-orb-satellite rok-orb-satellite-active' : 'rok-orb-satellite'}>
-            <circle cx="50" cy="11" r="7.5" fill={`url(#${uid}-orb-sat-glow)`} opacity="0.92" />
-            <circle cx="50" cy="11" r="2.9" fill="#FFFFFF" />
+            <circle cx="50" cy="11" r="3.4" fill={highlight} stroke="rgba(0,0,0,0.10)" strokeWidth="0.6" />
           </g>
         )}
       </g>

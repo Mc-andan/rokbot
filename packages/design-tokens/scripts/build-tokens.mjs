@@ -21,7 +21,7 @@ const checkMode = process.argv.includes('--check');
 
 const t = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'tokens.json'), 'utf8'));
 
-const CANONICAL_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel'];
+const CANONICAL_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel', 'official'];
 const CANONICAL_LOGO_ANIMATION_STATES = ['idle', 'connecting', 'thinking', 'success', 'error'];
 
 const strLiteral = (s) => JSON.stringify(String(s));

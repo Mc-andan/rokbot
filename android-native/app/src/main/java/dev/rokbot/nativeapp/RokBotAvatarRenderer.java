@@ -27,6 +27,7 @@ final class RokBotAvatarRenderer {
     static final String STYLE_ANTENNA = RokBotAvatarStyle.ANTENNA;
     static final String STYLE_VISOR = RokBotAvatarStyle.VISOR;
     static final String STYLE_PIXEL = RokBotAvatarStyle.PIXEL;
+    static final String STYLE_OFFICIAL = RokBotAvatarStyle.OFFICIAL;
 
     static final class StyleInfo {
         final String id;
@@ -49,11 +50,12 @@ final class RokBotAvatarRenderer {
     }
 
     static final StyleInfo[] STYLES = new StyleInfo[] {
-        new StyleInfo(STYLE_ORB, "流体光球", "Fluid Orb", "官方灵动流体球 · 呼吸光晕 + 轨道粒子", "Official fluid orb · breathing glow + orbit", 0xFF06B6D4, "blob"),
+        new StyleInfo(STYLE_ORB, "流体光球", "Fluid Orb", "柔和纯色呼吸 + 轨道星点", "Pure matte breathing + orbiting dot", 0xFF06B6D4, "blob"),
         new StyleInfo(STYLE_CHASSIS, "机甲灵偶", "RokBot Chassis", "全形状兼容 + 脉冲信号灯", "Shape-aware + beacon", 0xFF2563EB, "blob"),
         new StyleInfo(STYLE_ANTENNA, "双天线波波", "Twin Antenna", "弹性双天线 + 玻璃面罩", "Antennas + glass visor", 0xFF8B5CF6, "cloud"),
         new StyleInfo(STYLE_VISOR, "赛博护目镜", "Cyber Visor", "极客切角框 + 扫描灯带", "Cyber visor + scanner", 0xFFF97316, "hex"),
         new StyleInfo(STYLE_PIXEL, "像素精灵", "Pixel Sprite", "点阵 LED 屏 + 节奏灯条", "LED matrix + status bar", 0xFF10B981, "star"),
+        new StyleInfo(STYLE_OFFICIAL, "Grok Bot 样式", "Grok Bot Style", "经典纯色有机形态（无轨道星点）", "Classic matte organic silhouette", 0xFF1084FE, "blob"),
     };
 
     static final class Palette {
@@ -242,6 +244,9 @@ final class RokBotAvatarRenderer {
                 break;
             case STYLE_PIXEL:
                 drawPixel(canvas, shape, size, t, blink, isActive, pal, isDark);
+                break;
+            case STYLE_OFFICIAL:
+                drawOfficialFlat(canvas, shape, size, blink, pal);
                 break;
             case STYLE_ORB:
             default:
@@ -482,6 +487,18 @@ final class RokBotAvatarRenderer {
         return (color & 0x00FFFFFF) | ((Math.max(0, Math.min(255, alpha))) << 24);
     }
 
+    private static void drawOfficialFlat(Canvas canvas, Path shape, float s, float blink, Palette pal) {
+        canvas.save();
+        canvas.scale(s / 100f, s / 100f);
+        canvas.drawPath(shape, fill(pal.mid));
+        canvas.drawPath(shape, stroke(0x0F000000, 1.2f));
+        Paint eye = fill(Color.WHITE);
+        float eyeSy = Math.max(0.1f, 1f - blink);
+        drawTiltedCapsule(canvas, eye, 40.5f, 52.5f, 9.6f, 22f, -24f, eyeSy);
+        drawTiltedCapsule(canvas, eye, 59.5f, 48.2f, 9.6f, 18.2f, -24f, eyeSy);
+        canvas.restore();
+    }
+
     private static void drawOrb(Canvas canvas, Path shape, float s,
                                 double t, float blink, boolean isActive, Palette pal, boolean isDark) {
         canvas.save();
@@ -497,39 +514,9 @@ final class RokBotAvatarRenderer {
         canvas.translate(-s / 2f, -s / 2f);
         canvas.scale(sc, sc);
 
-        int richTop = pal.top;
-        int richMid = pal.mid;
-        int richBot = pal.bot;
-        int fluidCore = mixColor(pal.top, Color.WHITE, 0.36f);
-        float driftX = (float) (Math.cos(t * 1.1) * 3.5);
-        float driftY = (float) (Math.sin(t * 0.9) * 3.5);
-
-        int save = canvas.save();
-        canvas.clipPath(shape);
-
-        Paint basePaint = fill(richMid);
-        basePaint.setShader(new LinearGradient(18f, 6f, 82f, 94f,
-                new int[] { richTop, richMid, richBot },
-                new float[] { 0f, 0.52f, 1f },
-                Shader.TileMode.CLAMP));
-        canvas.drawRect(0f, 0f, 100f, 100f, basePaint);
-
-        Paint corePaint = fill(fluidCore);
-        corePaint.setShader(new RadialGradient(44f + driftX, 38f + driftY, 40f,
-                new int[] { withAlpha(fluidCore, 118), withAlpha(pal.top, 46), 0x00FFFFFF },
-                new float[] { 0f, 0.54f, 1f },
-                Shader.TileMode.CLAMP));
-        canvas.drawCircle(44f + driftX, 38f + driftY, 42f, corePaint);
-
-        Paint specPaint = fill(Color.WHITE);
-        specPaint.setShader(new RadialGradient(34f, 22f, 26f,
-                new int[] { 0x62FFFFFF, 0x00FFFFFF },
-                new float[] { 0f, 1f },
-                Shader.TileMode.CLAMP));
-        canvas.drawCircle(34f, 22f, 26f, specPaint);
-
-        canvas.drawPath(shape, stroke(0x36FFFFFF, 2.4f));
-        canvas.restoreToCount(save);
+        // Pure flat official color matching Grok Bot style (no glare/core glow/specular sheen)
+        canvas.drawPath(shape, fill(pal.mid));
+        canvas.drawPath(shape, stroke(0x0F000000, 1.2f));
 
         Paint eye = fill(Color.WHITE);
         float eyeSy = Math.max(0.1f, 1f - blink);
@@ -539,11 +526,10 @@ final class RokBotAvatarRenderer {
         drawTiltedCapsule(canvas, eye, 59.5f + gx, 48.2f + gy, 9.6f, 18.2f, -24f, eyeSy);
 
         double satA = t * (isActive ? 2.4 : 1.0) - 0.85;
-        float satDist = 31f;
+        float satDist = 39f;
         float satX = 50f + (float) (Math.cos(satA) * satDist);
         float satY = 50f + (float) (Math.sin(satA) * satDist);
-        canvas.drawCircle(satX, satY, 5.4f, fill(0x46FFFFFF));
-        canvas.drawCircle(satX, satY, 3.0f, fill(0xE6FFFFFF));
+        canvas.drawCircle(satX, satY, 3.4f, fill(pal.accent));
         canvas.restore();
     }
 

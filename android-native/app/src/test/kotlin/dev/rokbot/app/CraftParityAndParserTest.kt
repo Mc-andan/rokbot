@@ -71,17 +71,20 @@ class CraftParityAndParserTest {
     }
 
     @Test
-    fun `fluid orb is ranked #1 official default in both Kotlin tokens and Java style store`() {
+    fun `fluid orb is ranked #1 default and Grok Bot style is included in Kotlin tokens and Java style store`() {
         assertEquals(BotAvatarStyle.orb, BotAvatarStyle.defaultStyle)
         assertEquals(BotAvatarStyle.orb, BotAvatarStyle.all.first())
         assertTrue(BotAvatarStyle.orb.isDefault)
-        assertEquals(5, BotAvatarStyle.all.size)
+        assertEquals(6, BotAvatarStyle.all.size)
+        assertEquals(BotAvatarStyle.official, BotAvatarStyle.fromId("official"))
+        assertEquals("Grok Bot 样式", BotAvatarStyle.official.nameZh)
+        assertFalse(BotAvatarStyle.official.nameZh.contains("官方"))
         assertEquals(BotAvatarStyle.orb, BotAvatarStyle.fromId("unknown-legacy"))
 
         assertEquals(RokBotAvatarStyle.ORB, RokBotAvatarStyle.DEFAULT)
         assertEquals(RokBotAvatarStyle.ORB, RokBotAvatarStyle.IDS[0])
-        assertEquals(5, RokBotAvatarStyle.IDS.size)
-        assertFalse(RokBotAvatarStyle.isValid("official"))
+        assertEquals(6, RokBotAvatarStyle.IDS.size)
+        assertTrue(RokBotAvatarStyle.isValid("official"))
         assertEquals(RokBotAvatarStyle.ORB, RokBotAvatarStyle.resolve(null))
     }
 

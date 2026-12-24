@@ -198,8 +198,8 @@ enum class BotAvatarStyle(
         id = "orb",
         nameZh = "流体光球",
         nameEn = "Fluid Orb",
-        subtitleZh = "官方灵动流体球 · 呼吸光晕 + 轨道粒子",
-        subtitleEn = "Official fluid orb · breathing glow + orbit",
+        subtitleZh = "柔和纯色呼吸 + 轨道星点",
+        subtitleEn = "Pure matte breathing + orbiting dot",
         accent = Color(0xFF06B6D4),
         isDefault = true
     ),
@@ -237,6 +237,15 @@ enum class BotAvatarStyle(
         subtitleZh = "点阵 LED 屏 + 节奏灯条",
         subtitleEn = "Dot-matrix LED + rhythm",
         accent = Color(0xFF10B981),
+        isDefault = false
+    ),
+    official(
+        id = "official",
+        nameZh = "Grok Bot 样式",
+        nameEn = "Grok Bot Style",
+        subtitleZh = "经典纯色有机形态（无轨道星点）",
+        subtitleEn = "Classic matte organic silhouette",
+        accent = Color(0xFF1084FE),
         isDefault = false
     );
 

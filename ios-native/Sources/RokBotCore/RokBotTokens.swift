@@ -185,6 +185,7 @@ public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codabl
     case antenna
     case visor
     case pixel
+    case official
 
     public var id: String { rawValue }
 
@@ -195,6 +196,7 @@ public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codabl
         case .antenna: return "双天线波波"
         case .visor: return "赛博护目镜"
         case .pixel: return "像素精灵"
+        case .official: return "Grok Bot 样式"
         }
     }
 
@@ -205,26 +207,29 @@ public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codabl
         case .antenna: return "Twin Antenna"
         case .visor: return "Cyber Visor"
         case .pixel: return "Pixel Sprite"
+        case .official: return "Grok Bot Style"
         }
     }
 
     public var subtitleZh: String {
         switch self {
-        case .orb: return "官方灵动流体球 · 呼吸光晕 + 轨道粒子"
+        case .orb: return "柔和纯色呼吸 + 轨道星点"
         case .chassis: return "全形状轮廓 + 脉冲信号灯"
         case .antenna: return "弹性双天线 + 玻璃面罩"
         case .visor: return "极客切角框 + 扫描灯带"
         case .pixel: return "点阵 LED 屏 + 节奏灯条"
+        case .official: return "经典纯色有机形态（无轨道星点）"
         }
     }
 
     public var subtitleEn: String {
         switch self {
-        case .orb: return "Official fluid orb · breathing glow + orbit"
+        case .orb: return "Pure matte breathing + orbiting dot"
         case .chassis: return "Organic contour + beacon"
         case .antenna: return "Spring antennae + visor"
         case .visor: return "Chamfered visor + scan bar"
         case .pixel: return "Dot-matrix LED + rhythm"
+        case .official: return "Classic matte organic silhouette"
         }
     }
 
@@ -235,6 +240,7 @@ public enum BotAvatarStyle: String, CaseIterable, Identifiable, Sendable, Codabl
         case .antenna: return "#7C3AED"
         case .visor: return "#F97316"
         case .pixel: return "#10B981"
+        case .official: return "#1084FE"
         }
     }
 

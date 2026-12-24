@@ -18,7 +18,8 @@ public final class RokBotAvatarStyle {
     public static final String ANTENNA = "antenna";
     public static final String VISOR = "visor";
     public static final String PIXEL = "pixel";
-    public static final String[] IDS = { ORB, CHASSIS, ANTENNA, VISOR, PIXEL };
+    public static final String OFFICIAL = "official";
+    public static final String[] IDS = { ORB, CHASSIS, ANTENNA, VISOR, PIXEL, OFFICIAL };
 
     public static final String PREF_KEY = "avatarStyle";
     public static final String DEFAULT = ORB;

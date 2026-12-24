@@ -368,27 +368,16 @@ export const AccountSettingsPanel: React.FC = () => {
     subEn: string;
     accent: string;
     isDefault?: boolean;
-  }> = [
-    ...BOT_AVATAR_STYLES.map((st) => ({
-      key: st.id,
-      styleId: st.id,
-      nameZh: st.nameZh,
-      nameEn: st.nameEn,
-      subZh: st.subtitleZh,
-      subEn: st.subtitleEn,
-      accent: st.accent,
-      isDefault: st.default,
-    })),
-    {
-      key: 'official',
-      styleId: 'official',
-      nameZh: '官方原版',
-      nameEn: 'Official',
-      subZh: '经典柔和纯色有机形态（无轨道星点）',
-      subEn: 'Classic studio-matte organic silhouette',
-      accent: '#1084FE',
-    },
-  ];
+  }> = BOT_AVATAR_STYLES.map((st) => ({
+    key: st.id,
+    styleId: st.id,
+    nameZh: st.nameZh,
+    nameEn: st.nameEn,
+    subZh: st.subtitleZh,
+    subEn: st.subtitleEn,
+    accent: st.accent,
+    isDefault: st.default,
+  }));
 
   const handleSelectBotStyle = (_choiceKey: string, styleId: BotAvatarStyleId) => {
     const nonGroupAgents = useRosterStore.getState().agents.filter((a) => !a.isGroup);
@@ -554,8 +543,8 @@ export const AccountSettingsPanel: React.FC = () => {
             </div>
             <p className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
               {bi(
-                '每个主题均完整保留全部有机轮廓与各自配色（快速添加与外观编辑同步），也可随时切回官方原版。',
-                'Every theme preserves all organic silhouettes & colors and can switch back to the official orb anytime.',
+                '每个主题均完整保留全部有机轮廓与各自配色（快速添加与外观编辑同步），也可随时切换为 Grok Bot 样式。',
+                'Every theme preserves all organic silhouettes & colors and can switch to the Grok Bot style anytime.',
                 lang,
               )}
             </p>

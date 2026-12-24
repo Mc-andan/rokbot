@@ -218,15 +218,8 @@ fun RokBotLivingAvatar(
             .size(size)
             .drawWithCache {
                 val s = this.size.minDimension
-                val cachedOrbPath = if (s > 0f && style == BotAvatarStyle.orb) {
+                val cachedBodyPath = if (s > 0f && (style == BotAvatarStyle.orb || style == BotAvatarStyle.official)) {
                     buildShapePath(normalizedShape, s)
-                } else null
-                val cachedOrbBrush = if (s > 0f && style == BotAvatarStyle.orb) {
-                    Brush.linearGradient(
-                        colors = listOf(palette.top, palette.mid),
-                        start = Offset(0f, 0f),
-                        end = Offset(s, s)
-                    )
                 } else null
                 onDrawBehind {
                     if (s <= 0f) return@onDrawBehind
@@ -256,8 +249,17 @@ fun RokBotLivingAvatar(
                                 livingState = effectiveState,
                                 pal = palette,
                                 eyeColor = eyeColor,
-                                cachedPath = cachedOrbPath,
-                                cachedBrush = cachedOrbBrush
+                                cachedPath = cachedBodyPath
+                            )
+                            BotAvatarStyle.official -> drawOfficialStyle(
+                                s = s,
+                                shapeKey = normalizedShape,
+                                t = t,
+                                blink = blink,
+                                livingState = effectiveState,
+                                pal = palette,
+                                eyeColor = eyeColor,
+                                cachedPath = cachedBodyPath
                             )
                             BotAvatarStyle.chassis -> drawChassisStyle(
                                 s = s,
@@ -578,6 +580,53 @@ private fun DrawScope.drawLivingFace(
     }
 }
 
+private fun DrawScope.drawOfficialStyle(
+    s: Float,
+    shapeKey: String,
+    t: Double,
+    blink: Float,
+    livingState: BotLivingState,
+    pal: AvatarShaderPalette,
+    eyeColor: Color,
+    cachedPath: Path? = null
+) {
+    val u = s / 100f
+    val path = cachedPath ?: buildShapePath(shapeKey, s)
+
+    val (sx, sy, tilt) = when (livingState) {
+        BotLivingState.IDLE -> Triple(1f, 1f, 0f)
+        BotLivingState.STREAMING -> Triple(1f, 1f, (sin(t * 2.2) * 3.0).toFloat())
+        BotLivingState.BLOCKED -> Triple(1f, 1f, -6f)
+        BotLivingState.DROWSY -> Triple(
+            (1.0 + 0.015 * sin(t)).toFloat(),
+            (1.0 - 0.015 * sin(t)).toFloat(),
+            0f
+        )
+        else -> Triple(
+            (1.0 + 0.018 * sin(t * 2.0)).toFloat(),
+            (1.0 + 0.018 * cos(t * 2.0)).toFloat(),
+            (sin(t * 1.4) * 0.8).toFloat()
+        )
+    }
+
+    withTransform({
+        if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
+        if (sx != 1f || sy != 1f) scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
+    }) {
+        // Pure flat official color (zero glare, zero gradient, zero orbiting dot)
+        drawPath(path = path, color = pal.mid)
+        drawPath(path = path, color = Color.Black.copy(alpha = 0.06f), style = Stroke(width = 1.2f * u))
+        drawLivingFace(
+            u = u,
+            shapeKey = shapeKey,
+            t = t,
+            blink = blink,
+            livingState = livingState,
+            eyeColor = eyeColor
+        )
+    }
+}
+
 private fun DrawScope.drawOrbStyle(
     s: Float,
     shapeKey: String,
@@ -586,16 +635,10 @@ private fun DrawScope.drawOrbStyle(
     livingState: BotLivingState,
     pal: AvatarShaderPalette,
     eyeColor: Color,
-    cachedPath: Path? = null,
-    cachedBrush: Brush? = null
+    cachedPath: Path? = null
 ) {
     val u = s / 100f
     val path = cachedPath ?: buildShapePath(shapeKey, s)
-    val brush = cachedBrush ?: Brush.linearGradient(
-        colors = listOf(pal.top, pal.mid),
-        start = Offset(0f, 0f),
-        end = Offset(s, s)
-    )
 
     val (sx, sy, tilt) = when (livingState) {
         BotLivingState.IDLE -> Triple(1f, 1f, 0f)
@@ -621,32 +664,9 @@ private fun DrawScope.drawOrbStyle(
         if (tilt != 0f) rotate(degrees = tilt, pivot = Offset(s / 2f, s / 2f))
         if (sx != 1f || sy != 1f) scale(scaleX = sx, scaleY = sy, pivot = Offset(s / 2f, s / 2f))
     }) {
-        // Clean luminous 2-stop 135 deg fluid gradient + drifting fluid core + soft specular sheen
-        drawPath(path = path, brush = brush)
-        clipPath(path) {
-            val coreCenter = Offset(
-                x = (0.46f + 0.06f * cos(t).toFloat()) * s,
-                y = (0.42f + 0.05f * sin(t).toFloat()) * s
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.28f),
-                        pal.accent.copy(alpha = 0.12f),
-                        Color.Transparent
-                    ),
-                    center = coreCenter,
-                    radius = 0.42f * s
-                ),
-                radius = 0.42f * s,
-                center = coreCenter
-            )
-            drawOval(
-                color = Color.White.copy(alpha = 0.18f),
-                topLeft = Offset(0.18f * s, 0.14f * s),
-                size = Size(0.36f * s, 0.20f * s)
-            )
-        }
+        // Pure flat official color matching Grok Bot style (no glare/core glow/specular sheen)
+        drawPath(path = path, color = pal.mid)
+        drawPath(path = path, color = Color.Black.copy(alpha = 0.06f), style = Stroke(width = 1.2f * u))
 
         drawLivingFace(
             u = u,
@@ -658,40 +678,25 @@ private fun DrawScope.drawOrbStyle(
         )
     }
 
-    // 3 flowing orbiting luminous particle dots safely inside 0..s box
+    // Single clean orbiting dot safely inside 0..s box (no large blurred glare halo)
     if (s >= 18f * density) {
         val cx = s * 0.5f
         val cy = s * 0.5f
-        fun drawParticle(angleRad: Double, orbitR: Float, haloR: Float, coreR: Float, haloColor: Color, haloAlpha: Float, coreAlpha: Float) {
-            val px = cx + cos(angleRad).toFloat() * orbitR
-            val py = cy + sin(angleRad).toFloat() * orbitR
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        haloColor.copy(alpha = haloAlpha),
-                        haloColor.copy(alpha = haloAlpha * 0.3f),
-                        Color.Transparent
-                    ),
-                    center = Offset(px, py),
-                    radius = haloR
-                ),
-                radius = haloR,
-                center = Offset(px, py)
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = coreAlpha),
-                radius = coreR,
-                center = Offset(px, py)
-            )
-        }
-        drawParticle(
-            angleRad = t - PI / 2.0,
-            orbitR = 0.39f * s,
-            haloR = 0.085f * s,
-            coreR = 0.030f * s,
-            haloColor = Color.White,
-            haloAlpha = 0.78f,
-            coreAlpha = 1f
+        val angleRad = t - PI / 2.0
+        val orbitR = 0.39f * s
+        val px = cx + cos(angleRad).toFloat() * orbitR
+        val py = cy + sin(angleRad).toFloat() * orbitR
+        val dotR = 0.034f * s
+        drawCircle(
+            color = pal.accent,
+            radius = dotR,
+            center = Offset(px, py)
+        )
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.10f),
+            radius = dotR,
+            center = Offset(px, py),
+            style = Stroke(width = 0.6f * u)
         )
     }
 }

@@ -107,7 +107,7 @@ struct AvatarStyleView: View {
                                             size: 56,
                                             isActive: idx == 0
                                         )
-                                        .shadow(color: Color(rokHex: item.hex).opacity(scheme == .dark ? 0.28 : 0.16), radius: 8, y: 4)
+                                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.18 : 0.06), radius: 4, y: 2)
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -120,7 +120,7 @@ struct AvatarStyleView: View {
                                         .font(.system(size: 18, weight: .bold))
                                         .foregroundStyle(p.textPrimary)
                                     if selectedStyle.isDefault {
-                                        Text(L10n.t("官方默认", "Official"))
+                                        Text(L10n.t("默认", "Default"))
                                             .font(.system(size: 11, weight: .bold))
                                             .foregroundStyle(p.accentText)
                                             .padding(.horizontal, 8)
@@ -140,7 +140,7 @@ struct AvatarStyleView: View {
 
                     // 5 Canonical Living Styles (`orb` #1 official default!)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L10n.t("5 款灵动样式", "5 Living Styles"))
+                        Text(L10n.t("Bot 图标样式", "Bot Icon Styles"))
                             .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
                             .foregroundStyle(p.textSecondary)
                             .padding(.leading, 4)
@@ -286,6 +286,7 @@ struct AvatarStyleView: View {
         case .antenna: return ("cloud", "#9159FE")
         case .visor: return ("hex", "#FF6700")
         case .pixel: return ("star", "#00C972")
+        case .official: return ("blob", "#1084FE")
         }
     }
 
@@ -315,7 +316,7 @@ struct AvatarStyleView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                         if style.isDefault {
-                            Text(L10n.t("官方默认", "Official"))
+                            Text(L10n.t("默认", "Default"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(p.textSecondary)
                                 .padding(.horizontal, 7)

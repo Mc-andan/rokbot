@@ -1588,6 +1588,7 @@ struct VNCWebRepresentable: UIViewRepresentable {
         let resizeGuardScript = WKUserScript(
             source: """
             (function() {
+              try { delete window.VideoDecoder; } catch (_e) {}
               if (window.__rokbotResizeGuard) return;
               window.__rokbotResizeGuard = true;
               window.addEventListener('error', function(e) {

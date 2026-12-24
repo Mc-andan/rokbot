@@ -247,6 +247,7 @@ fun AvatarStyleScreen(
                         BotAvatarStyle.antenna -> "cloud"
                         BotAvatarStyle.visor -> "hex"
                         BotAvatarStyle.pixel -> "star"
+                        BotAvatarStyle.official -> "blob"
                     }
                     Row(
                         modifier = Modifier
@@ -295,7 +296,7 @@ fun AvatarStyleScreen(
                                         color = colors.bgSurface2
                                     ) {
                                         Text(
-                                            text = tr("官方默认", "Official"),
+                                            text = tr("默认", "Default"),
                                             color = colors.textSecondary,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -439,8 +440,8 @@ fun AvatarStyleScreen(
                     )
                 } else {
                     tr(
-                        "作用于 App 内所有未单独定制的 Bot 图标：Bot 列表、对话页、Bot 详情、搜索与通知。默认采用「流体光球」官方灵动样式。",
-                        "Applies as the default across Bot list, chats, Bot detail, search, and notifications. Fluid Orb is the official default."
+                        "作用于 App 内所有未单独定制的 Bot 图标：Bot 列表、对话页、Bot 详情、搜索与通知。默认采用「流体光球」样式，也可随时切换为 Grok Bot 样式。",
+                        "Applies as the default across Bot list, chats, Bot detail, search, and notifications. Defaults to Fluid Orb, or switch to Grok Bot Style anytime."
                     )
                 },
                 color = colors.textMuted,

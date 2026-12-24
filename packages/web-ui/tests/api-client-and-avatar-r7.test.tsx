@@ -1,6 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BOT_AVATAR_STYLES } from '@rokbot/design-tokens';
 import type { AgentSummary } from '@rokbot/protocol';
 import {
   ALL_AVATAR_SHAPES,
@@ -308,16 +309,35 @@ describe('LivingAvatar & avatar-shapes R7 parity', () => {
     expect(screen.getByTestId('group-avatar-grp-custom')).toBeInTheDocument();
   });
 
-  it('renders official style WITHOUT orbital star dot and deduplicates identical toasts', () => {
+  it('renders Grok Bot style WITHOUT orbital star dot, matches Fluid Orb flat fill, and deduplicates identical toasts', () => {
+    const officialMeta = BOT_AVATAR_STYLES.find((s) => s.id === 'official');
+    expect(officialMeta?.nameZh).toBe('Grok Bot 样式');
+    expect(officialMeta?.nameEn).toBe('Grok Bot Style');
+    expect(officialMeta?.nameZh).not.toContain('官方原版');
+
     const { container } = render(
       <RokBotLivingAvatar
         id="bot-official"
         name="Official Bot"
         avatarStyle="official"
+        avatarColor="#1084FE"
+        size={48}
+      />,
+    );
+    const { container: orbContainer } = render(
+      <RokBotLivingAvatar
+        id="bot-orb"
+        name="Orb Bot"
+        avatarStyle="orb"
+        avatarColor="#1084FE"
         size={48}
       />,
     );
     expect(container.querySelector('.rok-orb-satellite')).toBeNull();
+    expect(container.querySelector('path[fill="#1084FE"]')).toBeTruthy();
+    expect(orbContainer.querySelector('path[fill="#1084FE"]')).toBeTruthy();
+    expect(orbContainer.querySelector('.rok-orb-core-drift')).toBeNull();
+    expect(orbContainer.querySelector('.rok-orb-specular')).toBeNull();
 
     useUiStore.setState({ toasts: [] });
     useUiStore.getState().pushToast('Bot 图标风格已更新', 'success');

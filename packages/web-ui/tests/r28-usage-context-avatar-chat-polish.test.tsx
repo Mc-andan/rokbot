@@ -208,22 +208,28 @@ describe('Round 28: Colorful Usage & Context, Fluid Orb, Shapes & Silky Chat', (
     expect(screen.getByTestId('usage-composition-bar')).toBeTruthy();
   });
 
-  it('renders animated Fluid Orb with drifting core, specular gloss, orbiting satellite, and 20 borderless halo shapes', () => {
+  it('renders matte Fluid Orb matching official color (zero glare/specular/core glow), single orbiting dot, and 20 borderless halo shapes', () => {
     const { container } = render(
       <RokBotLivingAvatar id="orb-test" name="Orb" avatarStyle="orb" avatarShape="blob" avatarColor="#1084FE" size={48} />,
     );
+    const { container: officialContainer } = render(
+      <RokBotLivingAvatar id="off-test" name="Official" avatarStyle="official" avatarShape="blob" avatarColor="#1084FE" size={48} />,
+    );
     expect(container.querySelector('.rok-living-breathe-idle')).toBeTruthy();
-    expect(container.querySelector('.rok-orb-core-drift')).toBeTruthy();
-    expect(container.querySelector('.rok-orb-specular')).toBeTruthy();
+    expect(container.querySelector('.rok-orb-core-drift')).toBeNull();
+    expect(container.querySelector('.rok-orb-specular')).toBeNull();
     expect(container.querySelector('.rok-orb-satellite')).toBeTruthy();
     expect(container.querySelector('.rok-orb-satellite-2')).toBeNull();
     expect(container.querySelector('.rok-orb-satellite-3')).toBeNull();
+    expect(container.querySelector('path[fill="#1084FE"]')).toBeTruthy();
+    expect(officialContainer.querySelector('path[fill="#1084FE"]')).toBeTruthy();
 
-    // Even when idleAnimated={false} (e.g. Sidebar / Transcript rows), Fluid Orb still shows its single flowing particle
+    // Even when idleAnimated={false} (e.g. Sidebar / Transcript rows), Fluid Orb still shows its single clean orbiting dot
     const { container: staticOrb } = render(
       <RokBotLivingAvatar id="orb-static-row" name="Orb" avatarStyle="orb" avatarShape="blob" avatarColor="#1084FE" size={38} idleAnimated={false} />,
     );
-    expect(staticOrb.querySelector('.rok-orb-core-drift')).toBeTruthy();
+    expect(staticOrb.querySelector('.rok-orb-core-drift')).toBeNull();
+    expect(staticOrb.querySelector('.rok-orb-specular')).toBeNull();
     expect(staticOrb.querySelector('.rok-orb-satellite')).toBeTruthy();
     expect(staticOrb.querySelector('.rok-orb-satellite-2')).toBeNull();
     expect(staticOrb.querySelector('.rok-orb-satellite-3')).toBeNull();

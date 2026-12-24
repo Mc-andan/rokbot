@@ -37,8 +37,12 @@ export function withVncQueryParams(
       u.searchParams.set(key, String(val));
     }
     const existingPath = u.searchParams.get('path');
-    if (existingPath && existingPath.startsWith('/')) {
-      u.searchParams.set('path', existingPath.replace(/^\/+/, ''));
+    if (existingPath) {
+      if (/^\/{2,}/.test(existingPath)) {
+        u.searchParams.set('path', `/${existingPath.replace(/^\/+/, '')}`);
+      } else if (/^vnc\/(?:desktop|fork)\/websockify(?:\?|$)/.test(existingPath)) {
+        u.searchParams.set('path', `/${existingPath}`);
+      }
     }
     return isRelative ? `${u.pathname}${u.search}${u.hash}` : u.toString();
   } catch {

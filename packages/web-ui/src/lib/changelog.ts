@@ -18,6 +18,30 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.19',
+    date: '2026-12-24',
+    highlightsZh: [
+      '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子；移动端恢复「Grok Bot 样式」选项。',
+      '修复云电脑（VNC）在多端连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder、保留 websockify 路径前导斜杠，并在 Android 端自动拉起未启动桌面。',
+    ],
+    highlightsEn: [
+      'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and restored the "Grok Bot Style" option on mobile.',
+      'Fixed cloud computer (VNC) rendering and connection reliability: disabled incompatible WebCodecs VideoDecoder before noVNC boots, preserved leading slashes on websockify paths, and auto-booted absent/stopped desktops on Android.',
+    ],
+    items: [
+      {
+        zh: '流体光球去除高光炫光特效，保持柔和纯色呼吸与单星环粒子；移动端恢复「Grok Bot 样式」选项。',
+        en: 'Removed specular glare from the Fluid Orb avatar style for a clean matte finish with a single orbital particle, and restored the "Grok Bot Style" option on mobile.',
+        platforms: ['all'],
+      },
+      {
+        zh: '修复云电脑（VNC）在多端连接与显示异常：禁用不兼容的 WebCodecs VideoDecoder、保留 websockify 路径前导斜杠，并在 Android 端自动拉起未启动桌面。',
+        en: 'Fixed cloud computer (VNC) rendering and connection reliability: disabled incompatible WebCodecs VideoDecoder before noVNC boots, preserved leading slashes on websockify paths, and auto-booted absent/stopped desktops on Android.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.18',
     date: '2026-12-24',
     highlightsZh: [

@@ -622,16 +622,19 @@ struct HTTPClientTests {
 
 @Suite("Living Brand & Fluid Orb Default")
 struct LivingBrandTests {
-    @Test("Fluid Orb (orb) is #1 official default style")
+    @Test("Fluid Orb (orb) is #1 default style and Grok Bot style (official) is included")
     func fluidOrbIsDefault() {
         #expect(BotAvatarStyle.defaultStyle == .orb)
         #expect(RokBotAvatarStyles.defaultStyle == .orb)
-        #expect(RokBotAvatarStyles.all == [.orb, .chassis, .antenna, .visor, .pixel])
+        #expect(RokBotAvatarStyles.all == [.orb, .chassis, .antenna, .visor, .pixel, .official])
         #expect(RokBotAvatarStyles.all.first == .orb)
         #expect(BotAvatarStyle.orb.isDefault == true)
         #expect(BotAvatarStyle.from(id: nil) == .orb)
         #expect(BotAvatarStyle.from(id: "unknown-legacy") == .orb)
         #expect(BotAvatarStyle.from(id: "visor") == .visor)
+        #expect(BotAvatarStyle.from(id: "official") == .official)
+        #expect(BotAvatarStyle.official.nameZh == "Grok Bot 样式")
+        #expect(!BotAvatarStyle.official.nameZh.contains("官方"))
 
         let minimalAgent = AgentSummary(json: ["id": "bot-1", "name": "Helper"])!
         #expect(minimalAgent.avatarStyle == .orb)

@@ -48,10 +48,8 @@ type MigratePkgSummary = {
   counts?: Record<string, number>;
 };
 
-const STYLE_CHOICES: Array<{ id: BotAvatarStyleId; zh: string; en: string }> = [
-  ...BOT_AVATAR_STYLES.map((st) => ({ id: st.id, zh: st.nameZh, en: st.nameEn })),
-  { id: 'official', zh: '官方原版', en: 'Official' },
-];
+const STYLE_CHOICES: Array<{ id: BotAvatarStyleId; zh: string; en: string }> =
+  BOT_AVATAR_STYLES.map((st) => ({ id: st.id, zh: st.nameZh, en: st.nameEn }));
 
 export const OnboardingTour: React.FC = () => {
   const open = useUiStore((s) => s.onboardingOpen);

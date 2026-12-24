@@ -478,6 +478,62 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
     };
   }, [agentId, isGroup, usageRange]);
 
+  const liveRefreshRef = useRef<{
+    agentId: string | null;
+    wasRunning: boolean;
+    lastActivityAtMs: number;
+    entryCount: number;
+  }>({ agentId: null, wasRunning: false, lastActivityAtMs: 0, entryCount: 0 });
+
+  useEffect(() => {
+    if (!agentId || isGroup) {
+      liveRefreshRef.current = { agentId: null, wasRunning: false, lastActivityAtMs: 0, entryCount: 0 };
+      return;
+    }
+    const isRunning = Boolean(agent?.isRunning);
+    const lastActivity = Number(agent?.lastActivityAtMs ?? 0);
+    const prev = liveRefreshRef.current;
+    if (prev.agentId !== agentId) {
+      liveRefreshRef.current = {
+        agentId,
+        wasRunning: isRunning,
+        lastActivityAtMs: lastActivity,
+        entryCount: chatEntriesCount,
+      };
+      return;
+    }
+    const finishedRun = prev.wasRunning && !isRunning;
+    const advancedActivity = lastActivity > prev.lastActivityAtMs;
+    const grewEntries = chatEntriesCount > prev.entryCount;
+    liveRefreshRef.current = {
+      agentId,
+      wasRunning: isRunning,
+      lastActivityAtMs: Math.max(prev.lastActivityAtMs, lastActivity),
+      entryCount: Math.max(prev.entryCount, chatEntriesCount),
+    };
+    if (!finishedRun && !advancedActivity && !grewEntries) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      loadContext(true);
+      const key = detailCacheKeys.usageReport(agentId, usageRange);
+      void fetchWithSwr(
+        key,
+        () => api.getUsageReport({ range: usageRange, agent: agentId, limit: 200 }),
+        { force: true },
+      )
+        .then((res) => {
+          if (!cancelled) setUsageReport(res);
+        })
+        .catch(() => undefined);
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [agentId, isGroup, agent?.isRunning, agent?.lastActivityAtMs, chatEntriesCount, usageRange, loadContext]);
+
   useEffect(() => {
     if (!agentId) return;
     if (tab === 'skills') {
@@ -2470,7 +2526,7 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                   {bi('形状', 'Shape', lang)}
                 </span>
                 <span className="text-[11px] text-[var(--rok-text-muted)]">
-                  {bi('流体光球 · 官方默认', 'Fluid Orb · Official Default', lang)}
+                  {bi('流体光球 · 默认', 'Fluid Orb · Default', lang)}
                 </span>
               </div>
 

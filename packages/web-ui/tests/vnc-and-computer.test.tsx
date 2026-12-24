@@ -6,6 +6,7 @@ import { ChatPane } from '@/components/chat/ChatPane';
 import { TranscriptEntryCard } from '@/components/chat/TranscriptEntryCard';
 import { BotScreenPreviewCard } from '@/components/computer/BotScreenPreviewCard';
 import { CloudComputerModal } from '@/components/computer/CloudComputerModal';
+import { withVncQueryParams } from '@/components/computer/vnc-helpers';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
 import { ComputersSettingsPanel } from '@/components/settings/SettingsPanelsB';
 import { useChatStore } from '@/stores/chat-store';
@@ -461,5 +462,22 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
     const boxdNode = screen.getByTestId('computer-node-boxd-primary');
     expect(boxdNode).toHaveTextContent('BoxD Execution Computer');
     expect(boxdNode).toHaveTextContent('boxd');
+  });
+
+  it('withVncQueryParams preserves leading slash on /vnc/*/websockify and repairs stripped paths', () => {
+    const preserved = withVncQueryParams(
+      '/vnc/fork/vnc.html?path=%2Fvnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dabc&ticket=abc',
+      { resize: 'scale', autoconnect: 'true' },
+    );
+    expect(new URL(preserved, 'http://host').searchParams.get('path')).toBe('/vnc/fork/websockify?token=9&ticket=abc');
+
+    const collapsed = withVncQueryParams('/vnc/desktop/vnc.html?path=%2F%2Fvnc%2Fdesktop%2Fwebsockify', {});
+    expect(new URL(collapsed, 'http://host').searchParams.get('path')).toBe('/vnc/desktop/websockify');
+
+    const repaired = withVncQueryParams('/vnc/fork/vnc.html?path=vnc%2Ffork%2Fwebsockify%3Ftoken%3D9', {});
+    expect(new URL(repaired, 'http://host').searchParams.get('path')).toBe('/vnc/fork/websockify?token=9');
+
+    const bare = withVncQueryParams('/vnc/desktop/vnc.html?path=websockify', {});
+    expect(new URL(bare, 'http://host').searchParams.get('path')).toBe('websockify');
   });
 });

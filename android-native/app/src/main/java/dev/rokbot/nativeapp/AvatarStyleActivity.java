@@ -110,8 +110,8 @@ public class AvatarStyleActivity extends Activity {
 
         TextView foot = new TextView(this);
         foot.setText(Localize.t(this,
-                "作用于 App 内所有 Bot 图标：Bot 列表、对话页、Bot 详情与编辑、创建新 Bot、搜索、分享面板和通知。默认使用「流体光球」官方灵动样式。",
-                "Applies to every Bot icon in the app: the Bot list, chats, Bot details and editing, Create New Bot, search, the share sheet and notifications. Fluid Orb is the official default."));
+                "作用于 App 内所有 Bot 图标：Bot 列表、对话页、Bot 详情与编辑、创建新 Bot、搜索、分享面板和通知。默认使用「流体光球」样式，也可切换为 Grok Bot 样式。",
+                "Applies to every Bot icon in the app: the Bot list, chats, Bot details and editing, Create New Bot, search, the share sheet and notifications. Defaults to Fluid Orb, or switch to Grok Bot Style anytime."));
         foot.setTextColor(p.textMuted);
         foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         foot.setLineSpacing(0f, 1.15f);
@@ -150,7 +150,7 @@ public class AvatarStyleActivity extends Activity {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView name = new TextView(this);
         String nameText = Localize.t(this, info.zh, info.en);
-        if (RokBotAvatarRenderer.STYLE_ORB.equals(info.id)) nameText += Localize.t(this, " · 官方默认", " · Official Default");
+        if (RokBotAvatarRenderer.STYLE_ORB.equals(info.id)) nameText += Localize.t(this, " · 默认", " · Default");
         name.setText(nameText);
         name.setTextColor(p.textPrimary);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);

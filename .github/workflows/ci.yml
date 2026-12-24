@@ -5,6 +5,10 @@ on:
     branches: [main, 'feat/**']
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   node-workspace:
     runs-on: ubuntu-latest
@@ -45,6 +49,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
       - name: Run Android unit tests
         working-directory: android-native
         run: ./gradlew :app:testDebugUnitTest --no-daemon

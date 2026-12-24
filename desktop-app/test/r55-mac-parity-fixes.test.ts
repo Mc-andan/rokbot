@@ -47,18 +47,24 @@ describe('r55 macOS desktop parity fixes', () => {
   });
 
   it('checkUpdateManifest rejects cross-architecture macOS updates (arm64 vs x64)', async () => {
-    const wrongArch = process.arch === 'arm64' ? 'x64' : 'arm64';
-    const info = await checkUpdateManifest({
-      currentVersion: '0.1.6',
-      platform: 'darwin',
-      hostBridge: { request: vi.fn() } as unknown as HostBridge,
-      manifestUrl: 'https://updates.rokbot.cosfoc.com/mac.json',
-      fetchImpl: vi.fn(async () => ({
-        ok: true,
-        json: async () => ({ version: '0.1.7', arch: wrongArch, zipUrl: 'https://example.com/app.zip' }),
-      })) as unknown as typeof fetch,
-    });
-    expect(info.available).toBe(false);
+    const origPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    try {
+      const wrongArch = process.arch === 'arm64' ? 'x64' : 'arm64';
+      const info = await checkUpdateManifest({
+        currentVersion: '0.1.6',
+        platform: 'darwin',
+        hostBridge: { request: vi.fn() } as unknown as HostBridge,
+        manifestUrl: 'https://updates.rokbot.cosfoc.com/mac.json',
+        fetchImpl: vi.fn(async () => ({
+          ok: true,
+          json: async () => ({ version: '0.1.7', arch: wrongArch, zipUrl: 'https://example.com/app.zip' }),
+        })) as unknown as typeof fetch,
+      });
+      expect(info.available).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true });
+    }
   });
 
   it('UpdaterController.onAppIdle calls applyUpdate instead of plain relaunch when staged', async () => {

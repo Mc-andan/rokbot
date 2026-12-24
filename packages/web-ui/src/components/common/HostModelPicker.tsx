@@ -516,7 +516,10 @@ export const HostModelPickerPanel: React.FC<HostModelPickerPanelProps> = ({
                         </span>
                       )}
                       {isOAuthIssue && (
-                        <span className="text-[10px] px-1.5 py-[1px] rounded-[6px] font-semibold bg-[var(--rok-warning)]/18 text-[var(--rok-warning)] whitespace-nowrap shrink-0">
+                        <span
+                          data-testid={profileTestIdPrefix ? `${profileTestIdPrefix}expired-${prof.id}` : undefined}
+                          className="text-[10px] px-1.5 py-[1px] rounded-[6px] font-semibold bg-[var(--rok-warning)]/18 text-[var(--rok-warning)] whitespace-nowrap shrink-0"
+                        >
                           {prof.oauthStatus === 'error'
                             ? bi('异常', 'Error', lang)
                             : bi('已过期', 'Expired', lang)}

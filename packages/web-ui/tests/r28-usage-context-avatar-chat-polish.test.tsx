@@ -286,6 +286,7 @@ describe('Round 28: Colorful Usage & Context, Fluid Orb, Shapes & Silky Chat', (
     );
     expect(css).toMatch(/\.rok-living-breathe-idle\s*\{[^}]*animation:\s*rok-orb-breathe-idle/s);
     expect(css).toMatch(/\.rok-menu-opaque\s*\{[^}]*backdrop-filter:\s*none/s);
-    expect(css).toMatch(/\.rok-transcript-scroller\s*\{[^}]*scrollbar-gutter:\s*stable/s);
+    expect(css).toMatch(/\.rok-transcript-scroller\s*\{[^}]*overflow-anchor:\s*none/s);
+    expect(css).toMatch(/\.rok-scrolling\s*\{[^}]*scrollbar-color:/s);
   });
 });

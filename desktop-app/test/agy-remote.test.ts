@@ -88,7 +88,12 @@ setInterval(() => {}, 1000);
     });
     services.push(svc);
     await svc.start();
-    await new Promise((r) => setTimeout(r, 350));
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const cur = svc.getStatus();
+      if (cur.tailcatLink === mockLink && cur.tunnelUnsupported) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     const st = svc.getStatus();
     expect(st.running).toBe(true);

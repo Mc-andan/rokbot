@@ -512,10 +512,19 @@ describe('Round 66 — Legacy Host One-Click Migration', () => {
     // Group ID intentionally sorts BEFORE member ID to verify two-pass FK binding
     const groupId = '0000-group-chat';
     const memberId = 'zzzz-member-bot';
+    const blankAgentId = '1111-blank-new-agent';
+    const blankBotId = '2222-blank-new-bot';
+    const emptyNamedId = '3333-empty-hacker-news';
     const groupDir = path.join(hostDataDir, 'agents', groupId);
     const memberDir = path.join(hostDataDir, 'agents', memberId);
+    const blankAgentDir = path.join(hostDataDir, 'agents', blankAgentId);
+    const blankBotDir = path.join(hostDataDir, 'agents', blankBotId);
+    const emptyNamedDir = path.join(hostDataDir, 'agents', emptyNamedId);
 
     fs.mkdirSync(path.join(groupDir), { recursive: true });
+    fs.mkdirSync(blankAgentDir, { recursive: true });
+    fs.mkdirSync(blankBotDir, { recursive: true });
+    fs.mkdirSync(emptyNamedDir, { recursive: true });
     fs.mkdirSync(path.join(memberDir, 'assets'), { recursive: true });
     fs.mkdirSync(path.join(memberDir, 'attachments'), { recursive: true });
     fs.mkdirSync(path.join(memberDir, 'automations', 'daily-cron'), { recursive: true });
@@ -589,6 +598,19 @@ describe('Round 66 — Legacy Host One-Click Migration', () => {
       }),
     );
     fs.writeFileSync(
+      path.join(dataDir, 'suggestions-settings.json'),
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        aiEnabled: true,
+        completionEnabled: true,
+        learningEnabled: true,
+        localCompletionEnabled: true,
+        quickPhrases: [{ id: 'p_abc123', text: '进展如何' }],
+        updatedAt: '2026-12-02T19:24:14.275Z',
+      }),
+    );
+    fs.writeFileSync(
       path.join(dataDir, 'suggestions-habits.json'),
       JSON.stringify({ version: 1, agents: { [memberId]: { profile: { frequent: [{ key: '在吗', text: '在吗', count: 3, at: 1796000000000 }] } } } }),
     );
@@ -651,7 +673,40 @@ describe('Round 66 — Legacy Host One-Click Migration', () => {
     );
     oldDb.close();
 
-    const { server } = await startTargetHost();
+    // Blank draft New Agent (hex-encoded kv.metadata, numeric createdAt, empty profile) -> should be skipped
+    fs.writeFileSync(path.join(blankAgentDir, 'profile.json'), JSON.stringify({ name: 'New Agent', description: '', title: '' }));
+    const blankDb = new Database(path.join(blankAgentDir, 'store.db'));
+    blankDb.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;');
+    blankDb.exec('CREATE TABLE transcript_entries (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry TEXT NOT NULL) STRICT;');
+    blankDb.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(
+      'metadata',
+      Buffer.from(JSON.stringify({ agentId: blankAgentId, name: 'New Agent', createdAt: 1795092967136 }), 'utf8').toString('hex'),
+    );
+    blankDb.close();
+
+    // Blank draft New Bot (namedBy: app, 0 messages) -> should be skipped
+    fs.writeFileSync(path.join(blankBotDir, 'profile.json'), JSON.stringify({ name: 'New Bot', description: '', title: '', namedBy: 'app' }));
+    const blankBotDb = new Database(path.join(blankBotDir, 'store.db'));
+    blankBotDb.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;');
+    blankBotDb.exec('CREATE TABLE transcript_entries (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry TEXT NOT NULL) STRICT;');
+    blankBotDb.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(
+      'metadata',
+      Buffer.from(JSON.stringify({ agentId: blankBotId, name: 'New Agent', createdAt: 1794761396424 }), 'utf8').toString('hex'),
+    );
+    blankBotDb.close();
+
+    // Legitimate empty user-named bot (hex-encoded kv.metadata, numeric createdAt) -> MUST be kept with historical ts
+    fs.writeFileSync(path.join(emptyNamedDir, 'profile.json'), JSON.stringify({ name: 'Hacker News', description: 'HN helper', title: 'HN', namedBy: 'user' }));
+    const emptyNamedDb = new Database(path.join(emptyNamedDir, 'store.db'));
+    emptyNamedDb.exec('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;');
+    emptyNamedDb.exec('CREATE TABLE transcript_entries (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry TEXT NOT NULL) STRICT;');
+    emptyNamedDb.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(
+      'metadata',
+      Buffer.from(JSON.stringify({ agentId: emptyNamedId, name: 'New Agent', createdAt: 1794762628178 }), 'utf8').toString('hex'),
+    );
+    emptyNamedDb.close();
+
+    const { server, baseUrl } = await startTargetHost();
     const admin = server.db.getFirstAdminUser()!;
     const { parseLegacyDataDirectory, importLegacyHostBundle } = await import('../src/server/legacy-migrate.js');
     const bundle = await parseLegacyDataDirectory(dataDir, { includeTranscripts: true, includeAttachments: true, includeUsage: true });
@@ -669,7 +724,13 @@ describe('Round 66 — Legacy Host One-Click Migration', () => {
     });
 
     expect(res.ok).toBe(true);
-    expect(res.restored.agents).toBe(2);
+    expect(res.restored.agents).toBe(3);
+    expect(server.db.getAgentRecord(blankAgentId)).toBeNull();
+    expect(server.db.getAgentRecord(blankBotId)).toBeNull();
+    expect(server.db.getAgentRecord(emptyNamedId)?.name).toBe('Hacker News');
+    expect(server.db.getAgentRecord(emptyNamedId)?.createdAtMs).toBe(1794762628178);
+    expect(server.db.getAgentRecord(emptyNamedId)?.lastActivityAtMs).toBe(1794762628178);
+    expect(res.warnings.some((w) => w.includes('已跳过 2 个旧版空白草稿'))).toBe(true);
     expect(res.restored.assets).toBe(1);
     expect(res.restored.tasks).toBe(1);
     expect(res.restored.voiceCalls).toBe(1);
@@ -705,7 +766,25 @@ describe('Round 66 — Legacy Host One-Click Migration', () => {
     expect(cvRow.html).toContain('legacy-bundle-ok');
     expect(cvRow.html).toContain('<div id="root"></div>');
     // Primary password preserved & user profile updated
-    expect(server.auth.login({ username: 'admin', password: 'LegacyAdmin!999', deviceName: 'Verify', platform: 'web' }, 'http://127.0.0.1').user.displayName).toBe('IKUN');
+    const legacyLogin = server.auth.login({ username: 'admin', password: 'LegacyAdmin!999', deviceName: 'Verify', platform: 'web' }, 'http://127.0.0.1');
+    expect(legacyLogin.user.displayName).toBe('IKUN');
+    // Custom quick phrases migrated to both global 'suggestions' and per-user 'suggestions:<uid>' scopes
+    const globalSugg = JSON.parse((server.db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get('suggestions') as { settings_json: string }).settings_json) as { quickPhrases: Array<{ id: string; text: string }> };
+    expect(globalSugg.quickPhrases).toEqual([{ id: 'p_abc123', text: '进展如何' }]);
+    const userSuggRow = server.db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get(`suggestions:${admin.id}`) as { settings_json: string };
+    expect((JSON.parse(userSuggRow.settings_json) as { quickPhrases: Array<{ id: string; text: string }> }).quickPhrases).toEqual([{ id: 'p_abc123', text: '进展如何' }]);
+    const suggSettingsRes = await fetch(`${baseUrl}/local/suggestions/settings`, {
+      headers: { Authorization: `Bearer ${legacyLogin.token}` },
+    });
+    expect(suggSettingsRes.status).toBe(200);
+    const suggSettingsBody = (await suggSettingsRes.json()) as { quickPhrases: Array<{ id: string; text: string }> };
+    expect(suggSettingsBody.quickPhrases).toEqual([{ id: 'p_abc123', text: '进展如何' }]);
+    const suggPhrasesRes = await fetch(`${baseUrl}/local/suggestions/phrases`, {
+      headers: { Authorization: `Bearer ${legacyLogin.token}` },
+    });
+    expect(suggPhrasesRes.status).toBe(200);
+    const suggPhrasesBody = (await suggPhrasesRes.json()) as { quickPhrases: Array<{ id: string; text: string }> };
+    expect(suggPhrasesBody.quickPhrases).toEqual([{ id: 'p_abc123', text: '进展如何' }]);
     // Docker internal URLs rewritten
     expect(server.db.getModelConfigRow().config.providers[0]?.baseUrl).toBe('http://127.0.0.1:18000/v1');
     expect(fs.readFileSync(path.join(server.db.dataDir, 'media.json'), 'utf8')).toContain('http://127.0.0.1:18765/v1');

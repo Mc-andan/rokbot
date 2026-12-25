@@ -511,6 +511,102 @@ function readMemoryDir(memoryDir: string): string {
   return parts.join('\n\n').trim();
 }
 
+function parseLegacyKvValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    if (/^[0-9a-f]+$/i.test(raw) && raw.length >= 2 && raw.length % 2 === 0) {
+      try {
+        return JSON.parse(Buffer.from(raw, 'hex').toString('utf8'));
+      } catch {
+        // fall through to raw string
+      }
+    }
+    return raw;
+  }
+}
+
+function isLegacyBlankDraftAgent(input: {
+  agentId: string;
+  isGroup: boolean;
+  transcriptCount: number;
+  automationsCount: number;
+  attachmentsCount: number;
+  assetsCount: number;
+  tasksCount: number;
+  voiceCallsCount: number;
+  memory: string;
+  instructions: string;
+  hasAvatar: boolean;
+  referencedAgentIds: Set<string>;
+  profile: Record<string, unknown>;
+  kvMeta: Record<string, unknown>;
+}): boolean {
+  if (input.isGroup) return false;
+  if (
+    input.transcriptCount > 0 ||
+    input.automationsCount > 0 ||
+    input.attachmentsCount > 0 ||
+    input.assetsCount > 0 ||
+    input.tasksCount > 0 ||
+    input.voiceCallsCount > 0
+  ) {
+    return false;
+  }
+  if (input.memory.trim() || input.instructions.trim() || input.hasAvatar) return false;
+  if (input.referencedAgentIds.has(input.agentId)) return false;
+  const description = typeof input.profile.description === 'string' ? input.profile.description.trim() : '';
+  const title = typeof input.profile.title === 'string' ? input.profile.title.trim() : '';
+  if (description || title) return false;
+  const namedBy = typeof input.profile.namedBy === 'string' ? input.profile.namedBy : '';
+  if (namedBy === 'user') return false;
+  const rawName =
+    typeof input.profile.name === 'string'
+      ? input.profile.name
+      : typeof input.kvMeta.name === 'string'
+        ? input.kvMeta.name
+        : '';
+  const name = rawName.trim();
+  return name === '' || name === 'New Agent' || name === 'New Bot';
+}
+
+function normalizeLegacySuggestionsSettings(raw: Record<string, unknown>): {
+  enabled: boolean;
+  aiEnabled: boolean;
+  completionEnabled: boolean;
+  learningEnabled: boolean;
+  localCompletionEnabled: boolean;
+  quickPhrases: Array<{ id: string; text: string }>;
+  updatedAt: string;
+} {
+  const seen = new Set<string>();
+  const quickPhrases: Array<{ id: string; text: string }> = [];
+  if (Array.isArray(raw.quickPhrases)) {
+    for (const item of raw.quickPhrases) {
+      const rawText = typeof item === 'string' ? item : isPlainObject(item) ? item.text : undefined;
+      if (typeof rawText !== 'string') continue;
+      const text = rawText.replace(/\s+/g, ' ').trim();
+      if (!text || text.length > 200) continue;
+      const key = text.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rawId = isPlainObject(item) && typeof item.id === 'string' ? item.id.trim() : '';
+      const id = rawId && /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : `p_${uuid().slice(0, 12)}`;
+      quickPhrases.push({ id, text });
+      if (quickPhrases.length >= 50) break;
+    }
+  }
+  return {
+    enabled: raw.enabled !== false,
+    aiEnabled: raw.aiEnabled !== false,
+    completionEnabled: raw.completionEnabled !== false,
+    learningEnabled: raw.learningEnabled !== false,
+    localCompletionEnabled: raw.localCompletionEnabled !== false,
+    quickPhrases,
+    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt.trim() ? raw.updatedAt.trim() : new Date().toISOString(),
+  };
+}
+
 function readLegacyAgentStoreDb(
   agentDir: string,
   warnings: string[],
@@ -534,11 +630,7 @@ function readLegacyAgentStoreDb(
       const rows = db.prepare('SELECT key, value FROM kv').all() as Array<{ key: string; value: string }>;
       for (const row of rows) {
         if (!wanted.has(row.key)) continue;
-        try {
-          kv[row.key] = JSON.parse(row.value);
-        } catch {
-          kv[row.key] = row.value;
-        }
+        kv[row.key] = parseLegacyKvValue(row.value);
       }
     } catch {
       // kv table absent
@@ -839,7 +931,27 @@ export async function parseLegacyDataDirectory(
     }
   }
 
+  // Pre-load host-data/settings.json so blank-draft filtering never skips pinned/sectioned agents.
+  const hostDataSettings = safeReadJson(path.join(hostDataDir, 'settings.json'));
+  const referencedAgentIds = new Set<string>();
+  if (isPlainObject(hostDataSettings)) {
+    if (Array.isArray(hostDataSettings.pinnedAgentIds)) {
+      for (const id of hostDataSettings.pinnedAgentIds) {
+        if (typeof id === 'string' && id.trim()) referencedAgentIds.add(id.trim());
+      }
+    }
+    if (Array.isArray(hostDataSettings.sidebarSections)) {
+      for (const sec of hostDataSettings.sidebarSections) {
+        if (!isPlainObject(sec) || !Array.isArray(sec.agentIds)) continue;
+        for (const id of sec.agentIds) {
+          if (typeof id === 'string' && id.trim()) referencedAgentIds.add(id.trim());
+        }
+      }
+    }
+  }
+
   // 6. agents/*
+  let skippedBlankDrafts = 0;
   const agentsRoot = path.join(hostDataDir, 'agents');
   if (fs.existsSync(agentsRoot) && fs.statSync(agentsRoot).isDirectory()) {
     for (const agentId of fs.readdirSync(agentsRoot).sort()) {
@@ -971,19 +1083,72 @@ export async function parseLegacyDataDirectory(
       }
 
       const kvMeta = isPlainObject(sqliteData.kv.metadata) ? sqliteData.kv.metadata : {};
+      const profileObjForCheck = isPlainObject(profileJson) ? profileJson : {};
+      if (
+        isLegacyBlankDraftAgent({
+          agentId,
+          isGroup,
+          transcriptCount: sqliteData.transcriptEntries.length,
+          automationsCount: automations.length,
+          attachmentsCount: attachments.length,
+          assetsCount: assets.length,
+          tasksCount: tasks.length,
+          voiceCallsCount: voiceCalls.length,
+          memory,
+          instructions,
+          hasAvatar: Boolean(avatarImage),
+          referencedAgentIds,
+          profile: profileObjForCheck,
+          kvMeta,
+        })
+      ) {
+        skippedBlankDrafts += 1;
+        continue;
+      }
+
       const metaCreatedMs =
-        typeof kvMeta.createdAtMs === 'number' && Number.isFinite(kvMeta.createdAtMs)
-          ? kvMeta.createdAtMs
-          : typeof kvMeta.createdAt === 'string'
-            ? Date.parse(kvMeta.createdAt) || 0
+        typeof kvMeta.createdAtMs === 'number' && Number.isFinite(kvMeta.createdAtMs) && kvMeta.createdAtMs > 0
+          ? Math.floor(kvMeta.createdAtMs)
+          : typeof kvMeta.createdAt === 'number' && Number.isFinite(kvMeta.createdAt) && kvMeta.createdAt > 0
+            ? Math.floor(kvMeta.createdAt)
+            : typeof kvMeta.createdAt === 'string'
+              ? Date.parse(kvMeta.createdAt) || 0
+              : 0;
+      const unreadObj = isPlainObject(sqliteData.kv.unreadState) ? sqliteData.kv.unreadState : {};
+      const unreadTs =
+        typeof unreadObj.lastActivityAt === 'number' && Number.isFinite(unreadObj.lastActivityAt) && unreadObj.lastActivityAt > 0
+          ? Math.floor(unreadObj.lastActivityAt)
+          : typeof unreadObj.lastViewedAt === 'number' && Number.isFinite(unreadObj.lastViewedAt) && unreadObj.lastViewedAt > 0
+            ? Math.floor(unreadObj.lastViewedAt)
             : 0;
-      const createdAtMs = Number.isFinite(minTs) && minTs > 0 ? minTs : metaCreatedMs > 0 ? metaCreatedMs : undefined;
+      let storeMtimeMs = 0;
+      if (metaCreatedMs <= 0 && unreadTs <= 0) {
+        try {
+          const storePath = path.join(agentDir, 'store.db');
+          if (fs.existsSync(storePath)) {
+            const mt = Math.floor(fs.statSync(storePath).mtimeMs);
+            if (Number.isFinite(mt) && mt > 0) storeMtimeMs = mt;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const createdAtMs =
+        Number.isFinite(minTs) && minTs > 0
+          ? minTs
+          : metaCreatedMs > 0
+            ? metaCreatedMs
+            : unreadTs > 0
+              ? unreadTs
+              : storeMtimeMs > 0
+                ? storeMtimeMs
+                : undefined;
       const lastActivityAtMs = maxTs > 0 ? maxTs : createdAtMs;
 
       bundle.agents.push({
         id: agentId,
         ownerUserId: ownerByAgent.get(agentId) ?? 'default',
-        profile: isPlainObject(profileJson) ? profileJson : {},
+        profile: profileObjForCheck,
         settings: isPlainObject(settingsJson) ? settingsJson : {},
         metadata: kvMeta,
         origin: typeof sqliteData.kv.origin === 'string' ? sqliteData.kv.origin : 'user',
@@ -1001,6 +1166,9 @@ export async function parseLegacyDataDirectory(
         ...(createdAtMs ? { createdAtMs } : {}),
         ...(lastActivityAtMs ? { lastActivityAtMs } : {}),
       });
+    }
+    if (skippedBlankDrafts > 0) {
+      bundle.warnings.push(`已跳过 ${skippedBlankDrafts} 个旧版空白草稿 Bot（无对话记录且未命名）`);
     }
   }
 
@@ -1187,7 +1355,6 @@ export async function parseLegacyDataDirectory(
   if (suggObj) settings.suggestions = suggObj;
   const promptCat = safeReadJson(path.join(dataDir, 'prompt-catalog.json'));
   if (promptCat) settings.prompts = isPlainObject(promptCat) && promptCat.entries ? promptCat.entries : promptCat;
-  const hostDataSettings = safeReadJson(path.join(hostDataDir, 'settings.json'));
   if (hostDataSettings) settings.hostDataSettings = hostDataSettings;
   const agentSectionsObj = safeReadJson(path.join(dataDir, 'agent-sections.json'));
   if (agentSectionsObj) settings.agentSections = agentSectionsObj;
@@ -2833,6 +3000,76 @@ export function importLegacyHostBundle(
     if (isPlainObject(bundle.settings.profile)) patch.profile = bundle.settings.profile;
     if (Object.keys(patch).length > 0) {
       deps.db.setHostSettings(actorUserId, 'admin', patch);
+      restored.settings = 1;
+    }
+    if (isPlainObject(bundle.settings.suggestions)) {
+      const normalizedSugg = normalizeLegacySuggestionsSettings(bundle.settings.suggestions);
+      const isDefaultSeeded = (rawRow: { settings_json: string } | undefined): boolean => {
+        if (!rawRow) return false;
+        try {
+          const parsed = JSON.parse(rawRow.settings_json) as Record<string, unknown>;
+          const qp = Array.isArray(parsed.quickPhrases) ? (parsed.quickPhrases as Array<{ id?: unknown; text?: unknown }>) : [];
+          return (
+            qp.length === 2 &&
+            qp[0]?.id === 'qp-1' &&
+            qp[0]?.text === 'Summarize our status' &&
+            qp[1]?.id === 'qp-2' &&
+            qp[1]?.text === 'Run checks and report'
+          );
+        } catch {
+          return false;
+        }
+      };
+      const applySuggestionsScope = (scope: string, allowOverwriteSeededGlobal: boolean): void => {
+        const existingRow = deps.db.db
+          .prepare('SELECT settings_json FROM host_settings WHERE scope = ?')
+          .get(scope) as { settings_json: string } | undefined;
+        if (conflictStrategy === 'overwrite' || !existingRow) {
+          deps.db.setJsonScope(scope, normalizedSugg);
+          return;
+        }
+        if (conflictStrategy === 'skip') {
+          if (allowOverwriteSeededGlobal && isDefaultSeeded(existingRow)) {
+            deps.db.setJsonScope(scope, normalizedSugg);
+          }
+          return;
+        }
+        // merge: migrated quickPhrases first + existing non-default custom phrases
+        let existingObj: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(existingRow.settings_json) as unknown;
+          if (isPlainObject(parsed)) existingObj = parsed;
+        } catch {
+          existingObj = {};
+        }
+        const existingParsed = normalizeLegacySuggestionsSettings(existingObj);
+        const existingIsDefault = isDefaultSeeded(existingRow);
+        const seenTexts = new Set<string>();
+        const mergedPhrases: Array<{ id: string; text: string }> = [];
+        const addPhrase = (p: { id: string; text: string }) => {
+          const key = p.text.toLowerCase();
+          if (seenTexts.has(key) || mergedPhrases.length >= 50) return;
+          seenTexts.add(key);
+          mergedPhrases.push(p);
+        };
+        for (const p of normalizedSugg.quickPhrases) addPhrase(p);
+        if (!existingIsDefault) {
+          for (const p of existingParsed.quickPhrases) addPhrase(p);
+        }
+        deps.db.setJsonScope(scope, {
+          ...normalizedSugg,
+          quickPhrases: mergedPhrases,
+        });
+      };
+
+      applySuggestionsScope('suggestions', true);
+      const targetUserIds = new Set<string>([actorUserId]);
+      for (const uid of userIdMap.values()) {
+        if (uid) targetUserIds.add(uid);
+      }
+      for (const uid of targetUserIds) {
+        applySuggestionsScope(`suggestions:${uid}`, false);
+      }
       restored.settings = 1;
     }
     if (isPlainObject(bundle.settings.tenantUserSettings)) {

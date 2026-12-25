@@ -2416,11 +2416,6 @@ export class AgentKernel {
             // do not persist or broadcast standalone reasoning cards to clients.
             reasoningAccum += event.delta;
           } else if (event.type === 'text') {
-            if (!emittedVisibleInStep) {
-              emittedVisibleInStep = true;
-              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-            }
-
             if (textLoopDetector.push(event.delta)) {
               stepLoopDetected = true;
               if (textAccum.length === 0 && event.delta.trim().length > 0) {
@@ -2433,31 +2428,44 @@ export class AgentKernel {
             }
 
             if (!streamingRepliesEnabled || (turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
-              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-              if (textTs === null) textTs = Date.now();
               textAccum += event.delta;
-              if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
-                markedComposing = true;
-                this.db.updateAgentFields(convId, { isComposingMessage: true });
-                const rec = this.db.getAgentRecord(convId);
-                if (rec) {
-                  this.bus.publish(
-                    'agent-upserted',
-                    { agent: this.db.toAgentSummary(rec) },
-                    { ownerUserId: conversation.ownerUserId, agentId: convId },
-                  );
+              if (textAccum.trim().length > 0) {
+                if (!emittedVisibleInStep) {
+                  emittedVisibleInStep = true;
+                  if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+                }
+                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+                if (textTs === null) textTs = Date.now();
+                if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+                  markedComposing = true;
+                  this.db.updateAgentFields(convId, { isComposingMessage: true });
+                  const rec = this.db.getAgentRecord(convId);
+                  if (rec) {
+                    this.bus.publish(
+                      'agent-upserted',
+                      { agent: this.db.toAgentSummary(rec) },
+                      { ownerUserId: conversation.ownerUserId, agentId: convId },
+                    );
+                  }
                 }
               }
             } else if (!textEntryId) {
-              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-              if (textTs === null) textTs = Date.now();
               textAccum += event.delta;
-              if (
+              if (textAccum.trim().length === 0) {
+                // Buffer whitespace-only chunks so models like DeepSeek never create blank bubbles.
+              } else if (
                 sentViaToolInTurn > 0 &&
                 (textAccum.trim().length < 32 || isSilentSentinelText(textAccum, { afterSend: true }))
               ) {
                 // Buffer short post-send prose so silent sentinels or bare confirmations never flash in chat.
               } else {
+                if (!emittedVisibleInStep) {
+                  emittedVisibleInStep = true;
+                  if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+                }
+                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+                if (textTs === null) textTs = Date.now();
+                textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
                 textEntryId = `reply-${uuid().slice(0, 12)}`;
                 const created = this.db.appendTranscriptEntry(convId, {
                   kind: 'send-message',
@@ -2584,7 +2592,7 @@ export class AgentKernel {
         if (
           !stepLoopDetected &&
           !signal.aborted &&
-          !textAccum &&
+          textAccum.trim().length === 0 &&
           toolCalls.length === 0 &&
           inlineCompactionRetries < MAX_INLINE_COMPACTION_RETRIES &&
           isInputTokenLimitError({ status: errStatus, code: errCode, message: errMsg })
@@ -2622,7 +2630,7 @@ export class AgentKernel {
         if (
           !stepLoopDetected &&
           !signal.aborted &&
-          !textAccum &&
+          textAccum.trim().length === 0 &&
           toolCalls.length === 0 &&
           turnState.canRetryProviderDecode(err)
         ) {
@@ -2633,7 +2641,7 @@ export class AgentKernel {
         }
         if (stepLoopDetected) {
           // Handled cleanly below without aborting parent turn.
-        } else if (!signal.aborted && !textAccum && toolCalls.length === 0) {
+        } else if (!signal.aborted && textAccum.trim().length === 0 && toolCalls.length === 0) {
           turnState.recordAbandonedStep(errMsg);
           throw err;
         } else {
@@ -2690,8 +2698,9 @@ export class AgentKernel {
 
       // Finalize open text entry (or emit buffered non-streaming reply as a single message)
       const suppressTrailingText =
+        textAccum.trim().length === 0 ||
         (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
-        (textAccum.trim().length > 0 && isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 }));
+        isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
       if (suppressTrailingText) {
         if (textEntryId) {
           this.db.db.prepare('DELETE FROM transcript_entries WHERE agent_id = ? AND id = ?').run(convId, textEntryId);
@@ -2722,6 +2731,7 @@ export class AgentKernel {
         );
         if (textAccum.trim().length > 0) deliveredUserVisibleInTurn = true;
       } else if (textAccum.trim().length > 0) {
+        textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
         textEntryId = `reply-${uuid().slice(0, 12)}`;
         const doneMsg = this.db.appendTranscriptEntry(convId, {
           kind: 'send-message',
@@ -2811,7 +2821,7 @@ export class AgentKernel {
       }
       messages.push({
         role: 'assistant',
-        content: textAccum,
+        content: textAccum.trim().length > 0 ? textAccum : '',
         toolCalls,
         ...(reasoningAccum ? { reasoning: reasoningAccum } : {}),
         ...(reasoningAccum && lastCandidateOrigin ? { reasoningOrigin: lastCandidateOrigin } : {}),

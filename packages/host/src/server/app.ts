@@ -371,8 +371,34 @@ export class HostServer {
       externalDir: opts.tailcatExternalDir,
       binaryPath: opts.tailcatBinaryPath,
     });
+    let cachedRelayCfg: { ts: number; relay: string; derpMapURL: string } | null = null;
     this.agyRuntime = createAgyRuntimeContext({
       tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
+      getTailcatRelayConfig: () => {
+        const now = Date.now();
+        if (cachedRelayCfg && now - cachedRelayCfg.ts < 30_000) {
+          return { relay: cachedRelayCfg.relay, derpMapURL: cachedRelayCfg.derpMapURL };
+        }
+        const cfg = this.tailcat.getConfig();
+        let relay = cfg.relay?.trim() || '';
+        let derpMapURL = cfg.derpMapURL?.trim() || '';
+        if (!relay && !derpMapURL) {
+          relay = process.env.ROKBOT_TAILCAT_RELAY?.trim() || '';
+          derpMapURL = process.env.ROKBOT_TAILCAT_DERP_MAP_URL?.trim() || '';
+        }
+        if (!relay && !derpMapURL) {
+          try {
+            const raw = fs.readFileSync(path.join(os.homedir(), 'rokbot-tailcat', 'state', 'tailcat.json'), 'utf8');
+            const parsed = JSON.parse(raw) as { relay?: unknown; derpMapURL?: unknown };
+            if (typeof parsed.relay === 'string') relay = parsed.relay.trim();
+            if (typeof parsed.derpMapURL === 'string') derpMapURL = parsed.derpMapURL.trim();
+          } catch {
+            // optional external runner state file
+          }
+        }
+        cachedRelayCfg = { ts: now, relay, derpMapURL };
+        return { relay, derpMapURL };
+      },
     });
     this.pluginTriggers = new PluginTriggerEngine(this.db, {
       bus: this.bus,

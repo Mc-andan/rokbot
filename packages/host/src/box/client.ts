@@ -54,10 +54,13 @@ export interface BoxRuntimeConfig {
   hostFullFs: boolean;
   hostGuiEnabled: boolean;
   hostVncUrl: string;
+  hostVncUsername: string;
+  hostVncPassword: string;
 }
 
-export interface PublicBoxRuntimeConfig extends Omit<BoxRuntimeConfig, 'remoteToken'> {
+export interface PublicBoxRuntimeConfig extends Omit<BoxRuntimeConfig, 'remoteToken' | 'hostVncPassword'> {
   hasRemoteToken: boolean;
+  hasHostVncPassword: boolean;
 }
 
 export interface ResolvedExecutionCapabilities {
@@ -165,6 +168,8 @@ export interface VncTargetResult {
   isDisabled: boolean;
   boxId?: string;
   reason?: string;
+  vncUsername?: string;
+  vncPassword?: string;
 }
 
 export class BoxdError extends Error {
@@ -568,6 +573,8 @@ export class BoxManager {
       hostFullFs?: boolean;
       hostGuiEnabled?: boolean;
       hostVncUrl?: string;
+      hostVncUsername?: string;
+      hostVncPassword?: string;
       hostVersion?: string;
       fetchImpl?: typeof fetch;
     } = {},
@@ -636,18 +643,25 @@ export class BoxManager {
       hostVncUrl: typeof stored.hostVncUrl === 'string'
         ? stored.hostVncUrl.trim()
         : (this.opts.hostVncUrl ?? process.env.ROKBOT_HOST_BOX_VNC_URL ?? '').trim(),
+      hostVncUsername: typeof stored.hostVncUsername === 'string'
+        ? stored.hostVncUsername.trim()
+        : (this.opts.hostVncUsername ?? process.env.ROKBOT_HOST_BOX_VNC_USERNAME ?? '').trim(),
+      hostVncPassword: typeof stored.hostVncPassword === 'string'
+        ? stored.hostVncPassword
+        : (this.opts.hostVncPassword ?? process.env.ROKBOT_HOST_BOX_VNC_PASSWORD ?? ''),
     };
   }
 
   getPublicConfig(): PublicBoxRuntimeConfig {
-    const { remoteToken, ...rest } = this.getConfig();
+    const { remoteToken, hostVncPassword, ...rest } = this.getConfig();
     return {
       ...rest,
       hasRemoteToken: Boolean(remoteToken),
+      hasHostVncPassword: Boolean(hostVncPassword),
     };
   }
 
-  updateConfig(patch: Partial<BoxRuntimeConfig>): BoxRuntimeConfig {
+  updateConfig(patch: Partial<BoxRuntimeConfig> & { clearHostVncPassword?: boolean }): BoxRuntimeConfig {
     const current = this.getConfig();
     const nextMode = patch.mode !== undefined ? BoxManager.normalizeMode(patch.mode) : current.mode;
     if (!nextMode) {
@@ -659,6 +673,13 @@ export class BoxManager {
       patch.remoteToken.trim() !== '••••••••'
         ? patch.remoteToken
         : current.remoteToken;
+    const nextHostVncPassword = patch.clearHostVncPassword
+      ? ''
+      : typeof patch.hostVncPassword === 'string' &&
+          patch.hostVncPassword !== '' &&
+          patch.hostVncPassword !== '••••••••'
+        ? patch.hostVncPassword
+        : current.hostVncPassword;
 
     const next: BoxRuntimeConfig = {
       mode: nextMode,
@@ -678,6 +699,9 @@ export class BoxManager {
       hostFullFs: typeof patch.hostFullFs === 'boolean' ? patch.hostFullFs : current.hostFullFs,
       hostGuiEnabled: typeof patch.hostGuiEnabled === 'boolean' ? patch.hostGuiEnabled : current.hostGuiEnabled,
       hostVncUrl: typeof patch.hostVncUrl === 'string' ? patch.hostVncUrl.trim() : current.hostVncUrl,
+      hostVncUsername:
+        typeof patch.hostVncUsername === 'string' ? patch.hostVncUsername.trim() : current.hostVncUsername,
+      hostVncPassword: nextHostVncPassword,
     };
 
     this.db.setJsonScope('box_config', next);
@@ -2184,6 +2208,8 @@ export class BoxManager {
         isHost: true,
         isDisabled: false,
         boxId: 'host',
+        ...(cfg.hostVncUsername ? { vncUsername: cfg.hostVncUsername } : {}),
+        ...(cfg.hostVncPassword ? { vncPassword: cfg.hostVncPassword } : {}),
       };
     }
     if (resolved.kind === 'unavailable' || !resolved.endpoint) {

@@ -464,6 +464,60 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
     expect(boxdNode).toHaveTextContent('boxd');
   });
 
+  it('CloudComputerModal covers the iframe with a connecting overlay until the bridge reports connected', async () => {
+    vi.spyOn(api, 'getForeverBoxStatus').mockResolvedValue({
+      agentId: 'bot-1',
+      state: 'running',
+      vncUrl: '/vnc/desktop/vnc.html?ticket=main-1',
+    });
+    const origResolve = api.transport.resolveVncUrl;
+    api.transport.resolveVncUrl = vi.fn(async (p: string) => `http://127.0.0.1:18990${p}`);
+
+    try {
+      useUiStore.getState().openComputerModal('bot-1', { initialInteractive: false });
+      render(<CloudComputerModal />);
+
+      await screen.findByTestId('novnc-iframe');
+      expect(screen.getByTestId('computer-connecting-overlay')).toBeInTheDocument();
+      expect(screen.getByTestId('computer-connecting-overlay')).toHaveTextContent('正在连接远程桌面…');
+      expect(screen.queryByTestId('computer-hold-frame-overlay')).not.toBeInTheDocument();
+
+      // Pre-connect `disconnected` from the bridge must not flash the lost-connection overlay
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { rokbotVnc: 1, phase: 'disconnected', connected: false },
+          }),
+        );
+      });
+      expect(screen.getByTestId('computer-connecting-overlay')).toBeInTheDocument();
+      expect(screen.queryByTestId('computer-hold-frame-overlay')).not.toBeInTheDocument();
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { rokbotVnc: 1, phase: 'connected', connected: true },
+          }),
+        );
+      });
+      expect(screen.queryByTestId('computer-connecting-overlay')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('computer-hold-frame-overlay')).not.toBeInTheDocument();
+
+      // After a real connection dropped, the lost-connection overlay returns as before
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { rokbotVnc: 1, phase: 'disconnected', connected: false },
+          }),
+        );
+      });
+      expect(screen.queryByTestId('computer-connecting-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('computer-hold-frame-overlay')).toBeInTheDocument();
+    } finally {
+      api.transport.resolveVncUrl = origResolve;
+    }
+  });
+
   it('withVncQueryParams preserves leading slash on /vnc/*/websockify and repairs stripped paths', () => {
     const preserved = withVncQueryParams(
       '/vnc/fork/vnc.html?path=%2Fvnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dabc&ticket=abc',

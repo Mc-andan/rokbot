@@ -228,6 +228,7 @@ export const CloudComputerModal: React.FC = () => {
   const watchHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bridgeReadyRef = useRef(false);
+  const hasConnectedOnceRef = useRef(false);
   const pointerModeRef = useRef<VncPointerMode>(pointerMode);
   pointerModeRef.current = pointerMode;
   const viewOnlyResyncCountRef = useRef(0);
@@ -365,6 +366,7 @@ export const CloudComputerModal: React.FC = () => {
     setInteractive(initInteractive);
     setActiveWindowIndex(computerModal.windowIndex);
     setVncPhase('connecting');
+    hasConnectedOnceRef.current = false;
     setHoldFrameUrl(null);
     setLatencyMs(null);
     setWatchHintActive(false);
@@ -457,6 +459,7 @@ export const CloudComputerModal: React.FC = () => {
 
   useEffect(() => {
     bridgeReadyRef.current = false;
+    hasConnectedOnceRef.current = false;
     viewOnlyResyncCountRef.current = 0;
   }, [stageVncSrc]);
 
@@ -504,15 +507,24 @@ export const CloudComputerModal: React.FC = () => {
         rawPhase === 'disconnected' ||
         rawPhase === 'error'
       ) {
-        setVncPhase(rawPhase === 'reconnected' ? 'connected' : rawPhase);
         if (rawPhase === 'connected' || rawPhase === 'reconnected') {
+          hasConnectedOnceRef.current = true;
+          setVncPhase('connected');
           setHoldFrameUrl(null);
+        } else if (rawPhase === 'disconnected' && !hasConnectedOnceRef.current) {
+          // Before the first successful connection noVNC already reports
+          // `disconnected`; keep the connecting overlay up instead of
+          // flashing the "connection lost" overlay.
+          setVncPhase('connecting');
+        } else {
+          setVncPhase(rawPhase);
         }
       } else if (data.connected === true) {
+        hasConnectedOnceRef.current = true;
         setVncPhase('connected');
         setHoldFrameUrl(null);
       } else if (data.connected === false) {
-        setVncPhase('disconnected');
+        setVncPhase(hasConnectedOnceRef.current ? 'disconnected' : 'connecting');
       }
 
       if (typeof data.viewOnly === 'boolean' && data.connected === true) {
@@ -912,6 +924,7 @@ export const CloudComputerModal: React.FC = () => {
   const isError = box?.state === 'error' || vncPhase === 'error';
   const showHoldFrameOverlay =
     isLive && (vncPhase === 'reconnecting' || vncPhase === 'disconnected' || vncPhase === 'error');
+  const showConnectingOverlay = isLive && vncPhase === 'connecting';
   const hasActiveHandoff = Boolean(box?.handoff);
   const subjectLabel = agent?.name ? `${agent.name}` : bi('桌面', 'desktop', lang);
   const windows = box?.windows ?? [];
@@ -1094,6 +1107,19 @@ export const CloudComputerModal: React.FC = () => {
                     onClick={triggerWatchHalo}
                     className="absolute inset-0 z-10 cursor-pointer"
                   />
+                )}
+                {showConnectingOverlay && (
+                  <div
+                    data-testid="computer-connecting-overlay"
+                    className="absolute inset-0 z-30 bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 overflow-hidden"
+                  >
+                    <div className="relative z-10 flex flex-col items-center gap-3 px-5 py-4 rounded-[18px] bg-[#1c1c1f]/90 border border-white/15 shadow-2xl text-center">
+                      <Loader2 className="w-5 h-5 text-white/80 animate-spin" />
+                      <div className="text-[13.5px] font-semibold text-white">
+                        {bi('正在连接远程桌面…', 'Connecting to desktop…', lang)}
+                      </div>
+                    </div>
+                  </div>
                 )}
                 {showHoldFrameOverlay && (
                   <div

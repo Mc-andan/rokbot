@@ -5230,49 +5230,59 @@ private struct UpdatesSettingsView: View {
         Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "34") ?? 34
     }
 
+    private var isTestFlightBuild: Bool {
+        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+    }
+
     var body: some View {
         Form {
             Section(L10n.t("iOS 客户端更新", "iOS App Update")) {
                 LabeledContent(L10n.t("当前版本", "Current version"), value: "\(currentVersion) (\(currentBuild))")
                 LabeledContent(L10n.t("Host 版本", "Host version"), value: hostVersion)
-                if let m = latestManifest {
-                    LabeledContent(
-                        L10n.t("最新版本", "Latest version"),
-                        value: "\(m.versionName)\(m.versionCode.map { " (\($0))" } ?? "")"
-                    )
-                    if let notes = m.releaseNotes, !notes.isEmpty {
-                        Text(notes)
+                if isTestFlightBuild {
+                    Text(L10n.t("当前为 TestFlight 公测版，应用更新将通过 TestFlight 自动推送。", "You are running a TestFlight beta build. App updates are delivered via TestFlight."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    if let m = latestManifest {
+                        LabeledContent(
+                            L10n.t("最新版本", "Latest version"),
+                            value: "\(m.versionName)\(m.versionCode.map { " (\($0))" } ?? "")"
+                        )
+                        if let notes = m.releaseNotes, !notes.isEmpty {
+                            Text(notes)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let targetStr = (m.provisioned ? m.itmsServicesUrl : nil) ?? m.downloadUrl,
+                           let url = URL(string: targetStr) {
+                            Button {
+                                openURL(url)
+                            } label: {
+                                Label(
+                                    m.provisioned
+                                        ? L10n.t("OTA 一键安装", "Install OTA")
+                                        : L10n.t("前往下载页面 / IPA", "Download IPA"),
+                                    systemImage: "arrow.down.circle.fill"
+                                )
+                            }
+                        }
+                    }
+                    Button {
+                        Task { await checkNow() }
+                    } label: {
+                        HStack {
+                            Text(L10n.t("检查更新", "Check for updates"))
+                            Spacer()
+                            if isChecking { ProgressView() }
+                        }
+                    }
+                    .disabled(isChecking)
+                    if let statusText {
+                        Text(statusText)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if let targetStr = (m.provisioned ? m.itmsServicesUrl : nil) ?? m.downloadUrl,
-                       let url = URL(string: targetStr) {
-                        Button {
-                            openURL(url)
-                        } label: {
-                            Label(
-                                m.provisioned
-                                    ? L10n.t("OTA 一键安装", "Install OTA")
-                                    : L10n.t("前往下载页面 / IPA", "Download IPA"),
-                                systemImage: "arrow.down.circle.fill"
-                            )
-                        }
-                    }
-                }
-                Button {
-                    Task { await checkNow() }
-                } label: {
-                    HStack {
-                        Text(L10n.t("检查更新", "Check for updates"))
-                        Spacer()
-                        if isChecking { ProgressView() }
-                    }
-                }
-                .disabled(isChecking)
-                if let statusText {
-                    Text(statusText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
 

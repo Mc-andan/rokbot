@@ -37,10 +37,10 @@
 ## 產品展示
 
 <div align="center">
-  <a href="docs/assets/rokbot-intro-zh.mp4">
-    <img src="docs/assets/intro-poster-zh.png" alt="RokBot 產品宣傳片" width="90%" />
+  <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=0.1.25-studio2">
+    <img src="docs/assets/intro-poster-zh.png" alt="點擊播放 RokBot 1080p 中文產品宣傳片（1:31）" width="90%" />
   </a>
-  <p><sub>點擊封面觀看宣傳片 — <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (1:31)</a> · <a href="docs/assets/rokbot-intro.mp4">English (1:32)</a></sub></p>
+  <p><strong>▶ 點擊上方封面立即播放 1080p 宣傳片</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=0.1.25-studio2">中文版 (1:31)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=0.1.25-studio2">English (1:32)</a> · <a href="https://rokbot.cosfoc.com/#video">官網播放頁</a></p>
 </div>
 
 | 桌面端工作台 | 行動端原生體驗 |

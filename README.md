@@ -37,10 +37,10 @@
 ## Product Showcase
 
 <div align="center">
-  <a href="docs/assets/rokbot-intro.mp4">
-    <img src="docs/assets/intro-poster.png" alt="RokBot Launch Film" width="90%" />
+  <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=0.1.25-studio2">
+    <img src="docs/assets/intro-poster.png" alt="Watch the RokBot Launch Film (1080p, 1:32)" width="90%" />
   </a>
-  <p><sub>Click the poster to watch the launch film — <a href="docs/assets/rokbot-intro.mp4">English (1:32)</a> · <a href="docs/assets/rokbot-intro-zh.mp4">中文版 (1:31)</a></sub></p>
+  <p><strong>▶ Click the cover to play 1080p HD video</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=0.1.25-studio2">English (1:32)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=0.1.25-studio2">中文版 (1:31)</a> · <a href="https://rokbot.cosfoc.com/en/#video">Watch on Website</a></p>
 </div>
 
 | Desktop Workspace | Mobile App Experience |

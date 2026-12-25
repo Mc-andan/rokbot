@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { BoxMode } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
+import { fetchWithTransientRetry } from '../util/fetch-retry.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
 import { HostLocalBoxClient, type BoxClientLike } from './host-local-box.js';
 import {
@@ -177,13 +178,22 @@ export class BoxdClient implements BoxClientLike {
 
   private async requestJson<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
     const url = `${base.replace(/\/+$/, '')}${path}`;
-    const res = await this.fetchImpl(url, {
-      ...init,
-      headers: {
-        ...this.authHeaders(init.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(init.headers as Record<string, string> | undefined),
+    const isReadMethod = !init.method || init.method.toUpperCase() === 'GET';
+    const res = await fetchWithTransientRetry(
+      this.fetchImpl,
+      url,
+      {
+        ...init,
+        headers: {
+          ...this.authHeaders(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(init.headers as Record<string, string> | undefined),
+        },
       },
-    });
+      {
+        delaysMs: isReadMethod ? [250, 750] : [250],
+        signal: init.signal ?? undefined,
+      },
+    );
     const text = await res.text();
     let parsed: unknown = null;
     if (text) {
@@ -320,7 +330,12 @@ export class BoxdClient implements BoxClientLike {
       scale: String(scale),
     });
     const url = `${this.endpoint.windowBaseUrl.replace(/\/+$/, '')}/v1/screenshot?${qs}`;
-    const res = await this.fetchImpl(url, { headers: this.authHeaders() });
+    const res = await fetchWithTransientRetry(
+      this.fetchImpl,
+      url,
+      { headers: this.authHeaders() },
+      { delaysMs: [250, 750] },
+    );
     if (!res.ok) throw new BoxdError(res.status, 'unavailable', `screenshot HTTP ${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     return {

@@ -554,7 +554,7 @@ export class AgentKernel {
       (params) => this.sendAgentMessage(params),
       {
         fetchImpl: webhookFetchImpl,
-        sendToUserFn: ({ agentId, userId, content, requestId, author }) => {
+        sendToUserFn: ({ agentId, userId, content, requestId, author, replyTo }) => {
           const ag = this.db.getAgentRecord(agentId);
           const ownerId = ag?.ownerUserId ?? userId;
           const entry = this.db.appendTranscriptEntry(agentId, {
@@ -563,6 +563,7 @@ export class AgentKernel {
             streaming: false,
             ...(requestId ? { requestId } : {}),
             ...(author ? { author } : {}),
+            ...(replyTo ? { replyTo } : {}),
             message: { type: 'text', content },
             timestampMs: Date.now(),
           });
@@ -672,7 +673,7 @@ export class AgentKernel {
           }
           return { ok: true, agent: summary as unknown as Record<string, unknown> };
         },
-        updateAgentFn: ({ userId, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar }) => {
+        updateAgentFn: ({ userId, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar, voiceId, voiceSpeed, voiceLanguage }) => {
           const userRole = this.db.getUserById(userId)?.role ?? 'member';
           const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
           if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
@@ -686,6 +687,20 @@ export class AgentKernel {
           if (avatarStyle !== undefined && avatarStyle) patch.avatarStyle = normalizeAvatarStyle(avatarStyle);
           if (notifyOnUpdatesEnabled !== undefined) patch.notifyOnUpdatesEnabled = notifyOnUpdatesEnabled;
           if (isHiddenFromSidebar !== undefined) patch.isHiddenFromSidebar = isHiddenFromSidebar;
+          if (voiceId !== undefined || voiceSpeed !== undefined || voiceLanguage !== undefined) {
+            const nextVoice: Record<string, unknown> = { ...(existing.voice ?? {}) };
+            if (typeof voiceId === 'string' && voiceId.trim()) {
+              nextVoice.id = voiceId.trim();
+              nextVoice.voiceId = voiceId.trim();
+            }
+            if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
+              nextVoice.speed = Math.round(Math.max(0.5, Math.min(2.0, voiceSpeed)) * 100) / 100;
+            }
+            if (typeof voiceLanguage === 'string') {
+              nextVoice.language = voiceLanguage.trim();
+            }
+            patch.voice = nextVoice;
+          }
           const updated = this.db.updateAgentFields(targetId, patch);
           if (!updated) return { ok: false, error: `Agent not found: ${targetId}` };
           const summary = this.db.toAgentSummary(updated, false);
@@ -816,7 +831,7 @@ export class AgentKernel {
           }
           return { ok: true, memberIds: nextIds };
         },
-        postToGroupFn: ({ fromAgentId, userId, groupId, message, triggerReplies }) => {
+        postToGroupFn: ({ fromAgentId, userId, groupId, message, triggerReplies, replyTo }) => {
           const userRole = this.db.getUserById(userId)?.role ?? 'member';
           const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
           if (!groupRec || !groupRec.isGroup) {
@@ -828,6 +843,7 @@ export class AgentKernel {
             id: `send-${uuid().slice(0, 12)}`,
             streaming: false,
             author: { id: fromAgentId, name: sender?.name ?? fromAgentId, kind: 'agent' },
+            ...(replyTo ? { replyTo } : {}),
             message: { type: 'text', content: message },
             timestampMs: Date.now(),
           });
@@ -1398,19 +1414,8 @@ export class AgentKernel {
         if (turnOpts?.isOnboarding) {
           console.warn(`[rokbot-host] onboarding kickstart failed for ${agentId}: ${errorMsg}`);
         } else {
-          const errEntry = this.db.appendTranscriptEntry(agentId, {
-            kind: 'send-message',
-            id: `err-${uuid().slice(0, 12)}`,
-            streaming: false,
-            requestId,
-            message: { type: 'text', content: errorMsg.startsWith('Turn error:') ? errorMsg : `Turn error: ${errorMsg}` },
-            timestampMs: Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId, entry: errEntry },
-            { ownerUserId: agent.ownerUserId, agentId },
-          );
+          // Turn error is rendered from the turn-ended(status: 'error') entry across all clients;
+          // avoid appending a duplicate err-* send-message bubble.
           const errAct = this.db.createActivityItem({
             userId: agent.ownerUserId,
             agentId,
@@ -2098,14 +2103,17 @@ export class AgentKernel {
 
       if (e.kind === 'send-message') {
         flushPending();
+        if (typeof e.id === 'string' && e.id.startsWith('err-')) continue;
         const sm = e as {
           author?: { id?: string; name?: string };
+          voice_memo?: boolean;
           message?: {
             type?: string;
             content?: string;
             text?: string;
             widget?: Record<string, unknown>;
             form?: Record<string, unknown>;
+            attachments?: Array<{ kind?: string; transcript?: string; mimeType?: string }>;
           };
           respondedValue?: unknown;
           formResolution?: Record<string, unknown> | null;
@@ -2132,9 +2140,19 @@ export class AgentKernel {
           continue;
         }
         const txt = sm.message?.content ?? sm.message?.text;
-        if (txt) {
+        const voiceTranscripts = Array.isArray(sm.message?.attachments)
+          ? sm.message.attachments
+              .filter((a) => typeof a?.transcript === 'string' && a.transcript.trim().length > 0)
+              .map((a) => a.transcript!.trim())
+          : [];
+        const resolvedTxt = txt?.trim()
+          ? txt
+          : voiceTranscripts.length > 0
+            ? `[Voice note]: ${voiceTranscripts.join(' ')}`
+            : '';
+        if (resolvedTxt) {
           const authorName = sm.author?.name?.trim();
-          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${txt}` : txt;
+          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${resolvedTxt}` : resolvedTxt;
           msgs.push({ role: 'assistant', content: formatted });
         }
         continue;

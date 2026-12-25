@@ -5804,7 +5804,7 @@ export async function handleAdminApi(
       outcome: 'allowed',
       detail: { role: item.role, maxUses: item.maxUses },
     });
-    const publicBase = deps.origin ?? `${url.protocol}//${url.host}`;
+    const publicBase = (deps.origin ?? `${url.protocol}//${url.host}`).replace(/\/+$/, '');
     sendJson(res, 201, { ok: true, invite: item, inviteUrl: `${publicBase}/invite/${token}` });
     return true;
   }

@@ -67,6 +67,7 @@ import {
   type AgyRuntimeContext,
 } from '../plugins/agy-remote.js';
 import { handlePublicFederationIncoming } from './federation.js';
+import { renderInvitePageHtml, resolveInviteToken, type InviteTokenRecord } from './invite-page.js';
 import { LinkPreviewService, type DnsLookupFn } from './link-preview.js';
 import { LocalExecBridge } from './local-exec.js';
 import { handleLocalRoute } from './local-routes.js';
@@ -148,6 +149,8 @@ export interface HostServerOptions {
   hostBoxFullFs?: boolean;
   hostBoxGuiEnabled?: boolean;
   hostBoxVncUrl?: string;
+  hostBoxVncUsername?: string;
+  hostBoxVncPassword?: string;
   linkPreviewLookupFn?: DnsLookupFn;
   allowPrivateUpdateUpstream?: boolean;
   dockerSocketPath?: string;
@@ -291,6 +294,8 @@ export class HostServer {
       hostFullFs: opts.hostBoxFullFs,
       hostGuiEnabled: opts.hostBoxGuiEnabled,
       hostVncUrl: opts.hostBoxVncUrl,
+      hostVncUsername: opts.hostBoxVncUsername,
+      hostVncPassword: opts.hostBoxVncPassword,
       hostVersion: HOST_VERSION,
       fetchImpl: opts.fetchImpl as typeof fetch | undefined,
     });
@@ -647,12 +652,104 @@ export class HostServer {
   }
 
   private getOrigin(req: IncomingMessage): string {
+    const rawXf = req.headers['x-forwarded-proto'];
     const proto =
-      typeof req.headers['x-forwarded-proto'] === 'string'
-        ? req.headers['x-forwarded-proto']
-        : 'http';
+      typeof rawXf === 'string' && rawXf.trim()
+        ? rawXf.split(',')[0]!.trim().toLowerCase()
+        : isHttpsRequest(req)
+          ? 'https'
+          : 'http';
     const host = req.headers.host ?? `127.0.0.1:${this.actualPort}`;
     return `${proto}://${host}`;
+  }
+
+  private async handleInviteRedeem(
+    req: IncomingMessage,
+    res: ServerResponse,
+    token: string,
+    publicOrigin: string,
+  ): Promise<void> {
+    const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+    this.rateLimiter.consumeOrThrow(
+      `invite-accept:${remoteIp}`,
+      15,
+      60_000,
+      'too many invite attempts; retry later',
+    );
+    const invites = this.db.getJsonScope<InviteTokenRecord[]>('invite_tokens', []);
+    const resolution = resolveInviteToken(invites, token);
+    if (!resolution.ok) {
+      throw new HttpError(resolution.status, resolution.message, undefined, {
+        error: resolution.message,
+        reason: resolution.reason,
+      });
+    }
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : username;
+    const autoLogin = body.autoLogin === true;
+    const rawDeviceName = typeof body.deviceName === 'string' ? body.deviceName.trim() : '';
+    const safeDeviceName = (rawDeviceName || 'Web Browser').slice(0, 80);
+
+    const user = this.auth.createUser({
+      username,
+      displayName: displayName || username,
+      password,
+      role: resolution.role,
+    });
+    const latestInvites = this.db.getJsonScope<InviteTokenRecord[]>('invite_tokens', []);
+    this.db.setJsonScope(
+      'invite_tokens',
+      latestInvites.map((i) => (i.id === resolution.invite.id ? { ...i, uses: (i.uses ?? 0) + 1 } : i)),
+    );
+    this.db.recordSecurityAudit({
+      eventType: 'invite_redeemed',
+      actorUserId: user.id,
+      targetId: resolution.invite.id,
+      remoteIp,
+      outcome: 'allowed',
+      detail: { username: user.username, role: user.role },
+    });
+
+    let autoLoginResult: { deviceId: string; token: string } | null = null;
+    const headers: Record<string, string> = {};
+    if (autoLogin) {
+      try {
+        const loginRes = this.auth.login(
+          {
+            username: user.username,
+            password,
+            platform: 'web',
+            clientKind: 'web',
+            deviceName: safeDeviceName,
+          },
+          publicOrigin,
+          remoteIp,
+        );
+        autoLoginResult = { deviceId: loginRes.deviceId, token: loginRes.token };
+        headers['Set-Cookie'] = cookie(WEB_COOKIE_NAME, loginRes.token, {
+          maxAgeSec: 30 * 86400,
+          sameSite: 'Strict',
+          secure: isHttpsRequest(req),
+        });
+      } catch {
+        // User creation already succeeded; client can still sign in manually via /web/login
+      }
+    }
+
+    sendJson(
+      res,
+      201,
+      {
+        ok: true,
+        user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
+        webLoginUrl: `${publicOrigin}/web/login`,
+        webAppUrl: `${publicOrigin}/web/`,
+        ...(autoLoginResult ? { autoLoggedIn: true, deviceId: autoLoginResult.deviceId } : {}),
+      },
+      headers,
+    );
   }
 
   private getPublicOrigin(req: IncomingMessage): string {
@@ -1109,66 +1206,122 @@ export class HostServer {
         return;
       }
 
-      const inviteMatch = /^\/invite\/([^/]+)$/.exec(pathname);
-      if (inviteMatch && (method === 'GET' || method === 'POST')) {
-        const token = decodeURIComponent(inviteMatch[1]!);
-        const invites = this.db.getJsonScope<Array<{
-          id: string;
-          token: string;
-          label?: string;
-          role?: 'admin' | 'member';
-          maxUses?: number;
-          uses?: number;
-          expiresAtMs?: number | null;
-          revokedAtMs?: number | null;
-          createdAtMs: number;
-        }>>('invite_tokens', []);
-        const inv = invites.find((i) => i.token === token);
-        const now = Date.now();
-        if (
-          !inv ||
-          inv.revokedAtMs ||
-          (inv.expiresAtMs && inv.expiresAtMs <= now) ||
-          (typeof inv.maxUses === 'number' && inv.maxUses > 0 && (inv.uses ?? 0) >= inv.maxUses)
-        ) {
-          throw notFound('invite not found or expired');
+      const publicInviteApiMatch = /^\/api\/public\/invites\/([^/]+)(?:\/(accept))?\/?$/.exec(pathname);
+      if (publicInviteApiMatch) {
+        let token: string;
+        try {
+          token = decodeURIComponent(publicInviteApiMatch[1]!);
+        } catch {
+          throw badRequest('invalid invite token');
         }
-        if (method === 'GET') {
+        const action = publicInviteApiMatch[2] ?? '';
+        if (!action && method === 'GET') {
+          const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+          this.rateLimiter.consumeOrThrow(
+            `invite-inspect:${remoteIp}`,
+            60,
+            60_000,
+            'too many invite requests; retry later',
+          );
+          const invites = this.db.getJsonScope<InviteTokenRecord[]>('invite_tokens', []);
+          const resolution = resolveInviteToken(invites, token);
+          if (!resolution.ok) {
+            throw new HttpError(resolution.status, resolution.message, undefined, {
+              error: resolution.message,
+              reason: resolution.reason,
+            });
+          }
           sendJson(res, 200, {
             ok: true,
-            label: inv.label ?? 'Account Invite',
-            role: inv.role === 'admin' ? 'admin' : 'member',
+            label: resolution.label,
+            role: resolution.role,
             authMode: 'account-password',
-            expiresAtMs: inv.expiresAtMs ?? null,
+            expiresAtMs: resolution.invite.expiresAtMs ?? null,
+            maxUses: resolution.maxUses,
+            uses: resolution.uses,
+            remainingUses: resolution.remainingUses,
+            hostName: os.hostname(),
+            webLoginUrl: `${publicOrigin}/web/login`,
           });
           return;
         }
-        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
-        const username = typeof body.username === 'string' ? body.username.trim() : '';
-        const password = typeof body.password === 'string' ? body.password : '';
-        const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : username;
-        const user = this.auth.createUser({
-          username,
-          displayName,
-          password,
-          role: inv.role === 'admin' ? 'admin' : 'member',
-        });
-        this.db.setJsonScope(
-          'invite_tokens',
-          invites.map((i) => (i.id === inv.id ? { ...i, uses: (i.uses ?? 0) + 1 } : i)),
+        if (action === 'accept' && method === 'POST') {
+          await this.handleInviteRedeem(req, res, token, publicOrigin);
+          return;
+        }
+        throw new HttpError(405, 'method not allowed');
+      }
+
+      const inviteMatch = /^\/invite\/([^/]+)\/?$/.exec(pathname);
+      if (inviteMatch && (method === 'GET' || method === 'HEAD' || method === 'POST')) {
+        let token: string;
+        try {
+          token = decodeURIComponent(inviteMatch[1]!);
+        } catch {
+          throw badRequest('invalid invite token');
+        }
+        if (method === 'POST') {
+          await this.handleInviteRedeem(req, res, token, publicOrigin);
+          return;
+        }
+        const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+        this.rateLimiter.consumeOrThrow(
+          `invite-inspect:${remoteIp}`,
+          60,
+          60_000,
+          'too many invite requests; retry later',
         );
-        this.db.recordSecurityAudit({
-          eventType: 'invite_redeemed',
-          actorUserId: user.id,
-          targetId: inv.id,
-          remoteIp: req.socket.remoteAddress ?? null,
-          outcome: 'allowed',
-          detail: { username: user.username, role: user.role },
+        const invites = this.db.getJsonScope<InviteTokenRecord[]>('invite_tokens', []);
+        const resolution = resolveInviteToken(invites, token);
+        const acceptHeader = String(req.headers.accept ?? '').toLowerCase();
+        const prefersJson =
+          url.searchParams.get('format') === 'json' ||
+          (acceptHeader.includes('application/json') && !acceptHeader.includes('text/html'));
+        if (prefersJson) {
+          if (!resolution.ok) {
+            throw new HttpError(resolution.status, resolution.message, undefined, {
+              error: resolution.message,
+              reason: resolution.reason,
+            });
+          }
+          if (method === 'HEAD') {
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            });
+            res.end();
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            label: resolution.label,
+            role: resolution.role,
+            authMode: 'account-password',
+            expiresAtMs: resolution.invite.expiresAtMs ?? null,
+            maxUses: resolution.maxUses,
+            uses: resolution.uses,
+            remainingUses: resolution.remainingUses,
+            hostName: os.hostname(),
+            webLoginUrl: `${publicOrigin}/web/login`,
+          });
+          return;
+        }
+        const webDist = this.resolveWebDistDir();
+        const webClientAvailable = Boolean(webDist && fs.existsSync(path.join(webDist, 'index.html')));
+        const html = renderInvitePageHtml({
+          token,
+          hostName: os.hostname(),
+          publicOrigin,
+          webClientAvailable,
+          resolution,
         });
-        sendJson(res, 201, {
-          ok: true,
-          user: { id: user.id, username: user.username, displayName: user.displayName, role: user.role },
+        res.writeHead(resolution.ok ? 200 : resolution.status, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
         });
+        res.end(method === 'HEAD' ? undefined : html);
         return;
       }
 

@@ -8,6 +8,7 @@ import {
   type BoxManager,
   type ResolvedExecutionCapabilities,
 } from '../box/client.js';
+import { HostLocalBoxClient } from '../box/host-local-box.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
@@ -190,7 +191,7 @@ function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecutionCap
       return spec;
   }
 }
-const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_edit_file', 'box_mkdir']);
+const BOX_MUTATING_TOOLS = new Set(['box_exec', 'await_shell', 'box_write_file', 'box_edit_file', 'box_mkdir']);
 const BOX_READ_ONLY_TOOLS = new Set([
   'box_list_files',
   'box_read_file',
@@ -1832,9 +1833,9 @@ export interface ToolRunnerHooks {
   };
   runSubagentFn?: RunSubagentFn;
   spawnBackgroundSubagentFn?: SpawnBackgroundSubagentFn;
-  awaitSubagentFn?: (subagentId: string, timeoutMs?: number) => Promise<unknown>;
-  steerSubagentFn?: (subagentId: string, message: string) => { ok: boolean; queued: boolean; reason?: string };
-  stopSubagentFn?: (subagentId: string, reason?: string) => boolean;
+  awaitSubagentFn?: (subagentId: string, timeoutMs?: number, parentAgentId?: string) => Promise<unknown>;
+  steerSubagentFn?: (subagentId: string, message: string, parentAgentId?: string) => { ok: boolean; queued: boolean; reason?: string };
+  stopSubagentFn?: (subagentId: string, reason?: string, parentAgentId?: string) => boolean;
   listSubagentsFn?: (parentAgentId: string) => unknown[];
   onTasksChanged?: (agentId: string) => void;
   onSkillReview?: (agentId: string, reviewId: string) => void;
@@ -1930,8 +1931,8 @@ export function buildActionSignature(toolName: string, args: Record<string, unkn
       path: args.path,
     });
   }
-  if (toolName === 'box_exec') {
-    return `box_exec:${extractCommandBinary(String(args.command ?? ''))}`;
+  if (toolName === 'box_exec' || toolName === 'await_shell') {
+    return `${toolName}:${extractCommandBinary(String(args.command ?? ''))}`;
   }
   if (toolName === 'box_gui_action') {
     return `box_gui_action:${String(args.action ?? 'default')}`;
@@ -1978,7 +1979,7 @@ export class ToolRunner {
   }
 
   getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string }): ToolSpec[] {
-    const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
+    const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0' || this.hooks.isDemoLlmMode?.() === false;
     const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(
       opts?.conversationAgentId ?? agentId,
       opts?.userId,
@@ -2000,7 +2001,7 @@ export class ToolRunner {
       .map((s) => adaptToolSpecForExecutionEnv(s, caps));
     const seen = new Set(specs.map((s) => s.name));
 
-    if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
+    if (this.cuaRelay && this.cuaRelay.isCuaPluginEnabled()) {
       for (const spec of CUA_KERNEL_TOOL_SPECS) {
         if (botPerms?.tools[spec.name] === 'deny') continue;
         if (!seen.has(spec.name)) {
@@ -2218,7 +2219,10 @@ export class ToolRunner {
         };
       }
       const auto = settings.autoReviewInstructions;
-      const cmdStr = toolName === 'box_exec' ? String(args.command ?? '') : `${toolName} ${JSON.stringify(args)}`;
+      const cmdStr =
+        toolName === 'box_exec' || toolName === 'await_shell'
+          ? String(args.command ?? '')
+          : `${toolName} ${JSON.stringify(args)}`;
       if (auto?.isEnabled) {
         const blockList = Array.isArray(auto.blockInstructions) ? auto.blockInstructions : [];
         const allowList = Array.isArray(auto.allowInstructions) ? auto.allowInstructions : [];
@@ -2330,7 +2334,12 @@ export class ToolRunner {
   ): NonNullable<ToolExecutionResult['imageAttachment']> {
     const attDir = path.join(this.db.agentsDir, agentId, 'attachments');
     fs.mkdirSync(attDir, { recursive: true });
-    const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${fileName}`;
+    const safeName =
+      path
+        .basename(fileName)
+        .replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_')
+        .slice(0, 80) || 'image.png';
+    const storedName = `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`;
     const absPath = path.join(attDir, storedName);
     fs.writeFileSync(absPath, buf);
 
@@ -2795,12 +2804,15 @@ export class ToolRunner {
       let bytes: Buffer | null = null;
       const agentRoot = path.resolve(this.db.agentsDir, convId);
       const resolvedLocal = path.resolve(rawPath);
-      if (
-        fs.existsSync(resolvedLocal) &&
-        resolvedLocal.startsWith((fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot) + path.sep)
-      ) {
-        bytes = fs.readFileSync(fs.realpathSync(resolvedLocal));
-      } else {
+      if (fs.existsSync(resolvedLocal)) {
+        const lst = fs.lstatSync(resolvedLocal);
+        const realRoot = fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot;
+        const realLocal = !lst.isSymbolicLink() && lst.isFile() ? fs.realpathSync(resolvedLocal) : '';
+        if (realLocal && realLocal.startsWith(realRoot + path.sep)) {
+          bytes = fs.readFileSync(realLocal);
+        }
+      }
+      if (!bytes) {
         const readAvatar = await this.withBoxClientRetry(convId, userId, (client) =>
           client.readFileChunk(rawPath, 0, MAX_AVATAR_BYTES + 1),
         );
@@ -2858,7 +2870,7 @@ export class ToolRunner {
     }
 
     if (toolName === 'DeleteSkill') {
-      const skillId = String(args.id ?? '').trim();
+      const skillId = String(args.id ?? args.skillId ?? '').trim();
       if (!skillId) return { output: { error: 'id is required' }, isError: true };
       const info = this.db.db
         .prepare('DELETE FROM skills WHERE id = ? AND agent_id = ?')
@@ -3054,7 +3066,7 @@ export class ToolRunner {
       if (!this.hooks.scheduler) {
         return { output: { error: 'Scheduler not configured' }, isError: true };
       }
-      const deleted = this.hooks.scheduler.deleteAutomation(convId, id);
+      const deleted = this.hooks.scheduler.deleteAutomation(agentId, id);
       return { output: { ok: deleted, deleted, id }, isError: !deleted };
     }
 
@@ -3064,15 +3076,15 @@ export class ToolRunner {
       if (!this.hooks.scheduler) {
         return { output: { error: 'Scheduler not configured' }, isError: true };
       }
-      const updated = this.hooks.scheduler.updateAutomation(convId, id, { enabled: Boolean(args.enabled) });
+      const updated = this.hooks.scheduler.updateAutomation(agentId, id, { enabled: Boolean(args.enabled) });
       return { output: { ok: true, routine: updated } };
     }
 
     if (toolName === 'InspectRoutineSchedule') {
       const targetId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : '';
       const list = this.hooks.scheduler
-        ? this.hooks.scheduler.listForAgent(convId)
-        : (this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(convId) as Array<Record<string, unknown>>);
+        ? this.hooks.scheduler.listForAgent(agentId)
+        : (this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(agentId) as Array<Record<string, unknown>>);
       const filtered = targetId
         ? list.filter((r) => String((r as { id?: unknown }).id ?? '') === targetId)
         : list;
@@ -3121,9 +3133,9 @@ export class ToolRunner {
 
     if (toolName === 'ListRoutines' || toolName === 'list_routines') {
       if (this.hooks.scheduler) {
-        return { output: { routines: this.hooks.scheduler.listForAgent(convId) } };
+        return { output: { routines: this.hooks.scheduler.listForAgent(agentId) } };
       }
-      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(convId);
+      const rows = this.db.db.prepare('SELECT * FROM automations WHERE agent_id = ?').all(agentId);
       return { output: { routines: rows } };
     }
 
@@ -3765,7 +3777,7 @@ export class ToolRunner {
       const allowedRoots = [
         fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot,
         fs.existsSync(userMemRoot) ? fs.realpathSync(userMemRoot) : userMemRoot,
-        path.resolve(this.db.userMemoryDir),
+        fs.existsSync(this.db.userMemoryDir) ? fs.realpathSync(this.db.userMemoryDir) : path.resolve(this.db.userMemoryDir),
       ];
       if (!fs.existsSync(resolved)) {
         return { output: { error: 'host file not found' }, isError: true };
@@ -3778,22 +3790,38 @@ export class ToolRunner {
       if (!allowedRoots.some((root) => realResolved.startsWith(root + path.sep) || realResolved === root)) {
         return { output: { error: 'hostPath outside allowed agent/memory directories' }, isError: true };
       }
-      const buf = fs.readFileSync(resolved);
+      const buf = fs.readFileSync(realResolved);
       const base = path.basename(resolved);
       const boxPath =
         typeof args.boxPath === 'string' && args.boxPath.trim()
           ? args.boxPath.trim()
           : `/workspace/${base}`;
-      const writeRes = await this.withBoxClientRetry(convId, userId, (client) =>
-        client.writeFileChunk({
-          path: boxPath,
-          offset: 0,
-          data: buf.toString('base64'),
-          truncate: true,
-          mkdirs: true,
-          final: true,
-        }),
-      );
+      const CHUNK_SIZE = 4 * 1024 * 1024;
+      const writeRes = await this.withBoxClientRetry(convId, userId, async (client) => {
+        let last: unknown = null;
+        if (buf.length === 0) {
+          return client.writeFileChunk({
+            path: boxPath,
+            offset: 0,
+            data: '',
+            truncate: true,
+            mkdirs: true,
+            final: true,
+          });
+        }
+        for (let offset = 0; offset < buf.length; offset += CHUNK_SIZE) {
+          const end = Math.min(buf.length, offset + CHUNK_SIZE);
+          last = await client.writeFileChunk({
+            path: boxPath,
+            offset,
+            data: buf.subarray(offset, end).toString('base64'),
+            truncate: offset === 0,
+            mkdirs: offset === 0,
+            final: end >= buf.length,
+          });
+        }
+        return last;
+      });
       if (writeRes.missing) {
         return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
       }
@@ -3957,8 +3985,12 @@ export class ToolRunner {
       }
       const explicitSkillId = typeof args.skillId === 'string' && args.skillId.trim() ? args.skillId.trim() : null;
       const existing = explicitSkillId
-        ? (this.db.db.prepare('SELECT id, description, content FROM skills WHERE id = ?').get(explicitSkillId) as Record<string, unknown> | undefined)
-        : (this.db.db.prepare('SELECT id, description, content FROM skills WHERE agent_id = ? AND name = ?').get(convId, skillName) as Record<string, unknown> | undefined);
+        ? (this.db.db
+            .prepare('SELECT id, description, content FROM skills WHERE id = ? AND agent_id = ?')
+            .get(explicitSkillId, agentId) as Record<string, unknown> | undefined)
+        : (this.db.db
+            .prepare('SELECT id, description, content FROM skills WHERE agent_id = ? AND name = ?')
+            .get(agentId, skillName) as Record<string, unknown> | undefined);
       const reviewId = `srev-${uuid().slice(0, 12)}`;
       const now = Date.now();
       this.db.db
@@ -3969,7 +4001,7 @@ export class ToolRunner {
         .run(
           reviewId,
           existing ? String(existing.id) : null,
-          convId,
+          agentId,
           skillName,
           typeof args.description === 'string' ? args.description : existing ? String(existing.description ?? '') : '',
           proposedContent,
@@ -3977,7 +4009,7 @@ export class ToolRunner {
           typeof args.reason === 'string' ? args.reason : '',
           now,
         );
-      this.hooks.onSkillReview?.(convId, reviewId);
+      this.hooks.onSkillReview?.(agentId, reviewId);
       return {
         output: { ok: true, queued: true, reviewId, skillName, status: 'pending' },
       };
@@ -4062,23 +4094,34 @@ export class ToolRunner {
     }
 
     if (toolName === 'load_skill') {
-      const skillId = typeof args.skillId === 'string' ? args.skillId.trim() : '';
+      const skillId = typeof (args.skillId ?? args.id) === 'string' ? String(args.skillId ?? args.id).trim() : '';
       const name = typeof args.name === 'string' ? args.name.trim() : '';
+      if (!skillId && !name) return { output: { error: 'skillId or name is required' }, isError: true };
       type SkillRow = { id: string; name: string; description: string; content: string };
       let row: SkillRow | undefined;
       if (skillId) {
         row = this.db.db
           .prepare(
-            'SELECT id, name, description, content FROM skills WHERE id = ? OR LOWER(name) = LOWER(?) ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1',
+            `SELECT id, name, description, content FROM skills
+             WHERE (agent_id = ? OR (agent_id IS NULL AND published = 1))
+               AND (id = ? OR LOWER(name) = LOWER(?))
+             ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END,
+                      CASE WHEN agent_id = ? THEN 0 ELSE 1 END
+             LIMIT 1`,
           )
-          .get(skillId, skillId, skillId) as SkillRow | undefined;
+          .get(agentId, skillId, skillId, skillId, agentId) as SkillRow | undefined;
       }
       if (!row && name) {
         row = this.db.db
           .prepare(
-            'SELECT id, name, description, content FROM skills WHERE LOWER(name) = LOWER(?) OR id = ? ORDER BY CASE WHEN LOWER(name) = LOWER(?) THEN 0 ELSE 1 END LIMIT 1',
+            `SELECT id, name, description, content FROM skills
+             WHERE (agent_id = ? OR (agent_id IS NULL AND published = 1))
+               AND (LOWER(name) = LOWER(?) OR id = ?)
+             ORDER BY CASE WHEN LOWER(name) = LOWER(?) THEN 0 ELSE 1 END,
+                      CASE WHEN agent_id = ? THEN 0 ELSE 1 END
+             LIMIT 1`,
           )
-          .get(name, name, name) as SkillRow | undefined;
+          .get(agentId, name, name, name, agentId) as SkillRow | undefined;
       }
       if (!row) return { output: { error: 'skill not found' }, isError: true };
       return { output: { ok: true, id: row.id, name: row.name, description: row.description, content: row.content } };
@@ -4294,10 +4337,12 @@ export class ToolRunner {
       const content = String(args.content ?? '');
       const docId = typeof args.docId === 'string' && args.docId.trim() ? args.docId.trim() : undefined;
       const format = typeof args.format === 'string' ? args.format : 'markdown';
-      const saved = docId
-        ? this.db.updateLibraryDoc(docId, { title, content, format }) ??
-          this.db.createLibraryDoc({ agentId: convId, userId, title, content, format })
-        : this.db.createLibraryDoc({ agentId: convId, userId, title, content, format });
+      const existing = docId ? this.db.getLibraryDoc(docId) : null;
+      const saved =
+        existing && existing.agentId === convId
+          ? this.db.updateLibraryDoc(existing.id, { title, content, format }) ??
+            this.db.createLibraryDoc({ agentId: convId, userId, title, content, format })
+          : this.db.createLibraryDoc({ agentId: convId, userId, title, content, format });
       return { output: { ok: true, doc: saved } };
     }
 
@@ -4342,9 +4387,17 @@ export class ToolRunner {
     if (toolName === 'search_transcripts') {
       const query = String(args.query ?? '').trim();
       const targetAgentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
-      const agents = targetAgentId
-        ? [this.db.getAgentRecord(targetAgentId)].filter((a): a is NonNullable<typeof a> => Boolean(a))
-        : this.db.listAgentRecordsForUser(userId, 'member');
+      const userRole = this.db.getUserById(userId)?.role ?? 'member';
+      let agents: NonNullable<ReturnType<typeof this.db.getAgentRecord>>[];
+      if (targetAgentId) {
+        if (!this.db.canUserAccessAgent(userId, userRole, targetAgentId)) {
+          return { output: { error: 'agent not found or inaccessible' }, isError: true };
+        }
+        const rec = this.db.getAgentRecord(targetAgentId);
+        agents = rec ? [rec] : [];
+      } else {
+        agents = this.db.listAgentRecordsForUser(userId, userRole);
+      }
       const res = this.db.searchTranscriptEntries({
         agents,
         query,
@@ -4393,7 +4446,7 @@ export class ToolRunner {
       if (!subagentId) return { output: { error: 'subagentId required' }, isError: true };
       if (!this.hooks.awaitSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
       const timeoutMs = typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? args.timeoutMs : undefined;
-      const outcome = await this.hooks.awaitSubagentFn(subagentId, timeoutMs);
+      const outcome = await this.hooks.awaitSubagentFn(subagentId, timeoutMs, agentId);
       if (outcome === null) {
         return { output: { ok: false, subagentId, status: 'unknown_or_timeout' }, isError: false };
       }
@@ -4405,7 +4458,7 @@ export class ToolRunner {
       const message = String(args.message ?? '').trim();
       if (!subagentId || !message) return { output: { error: 'subagentId and message required' }, isError: true };
       if (!this.hooks.steerSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
-      const res = this.hooks.steerSubagentFn(subagentId, message);
+      const res = this.hooks.steerSubagentFn(subagentId, message, agentId);
       return { output: res, isError: !res.ok };
     }
 
@@ -4414,7 +4467,7 @@ export class ToolRunner {
       if (!subagentId) return { output: { error: 'subagentId required' }, isError: true };
       if (!this.hooks.stopSubagentFn) return { output: { error: 'Subagent runtime unavailable' }, isError: true };
       const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
-      const stopped = this.hooks.stopSubagentFn(subagentId, reason);
+      const stopped = this.hooks.stopSubagentFn(subagentId, reason, agentId);
       return { output: { ok: stopped, subagentId, status: stopped ? 'aborted' : 'not-running' } };
     }
 
@@ -4456,11 +4509,11 @@ export class ToolRunner {
       const now = Date.now();
       this.db.db
         .prepare(
-          `INSERT INTO proactive_configs (agent_id, enabled, cooldown_minutes, prompt_hint, updated_at_ms)
+          `INSERT INTO proactive_configs (agent_id, enabled, cooldown_minutes, custom_hint, updated_at_ms)
            VALUES (?, ?, 60, ?, ?)
            ON CONFLICT(agent_id) DO UPDATE SET
              enabled = excluded.enabled,
-             prompt_hint = excluded.prompt_hint,
+             custom_hint = excluded.custom_hint,
              updated_at_ms = excluded.updated_at_ms`,
         )
         .run(convId, enabled ? 1 : 0, promptHint, now);
@@ -4684,6 +4737,12 @@ export class ToolRunner {
               return { output: { error: 'path and non-empty oldString are required' }, isError: true };
             }
             const readRes = await client.readFileChunk(filePath, 0, 4 * 1024 * 1024);
+            if (!readRes.eof) {
+              return {
+                output: { error: `File exceeds 4 MiB edit limit (${readRes.size ?? 'unknown'} bytes): ${filePath}` },
+                isError: true,
+              };
+            }
             const original = Buffer.from(readRes.data, 'base64').toString('utf8');
             const occurrences = original.split(oldString).length - 1;
             if (occurrences === 0) {
@@ -4717,7 +4776,9 @@ export class ToolRunner {
 
           if (toolName === 'box_glob') {
             const pattern = String(args.pattern ?? '').trim();
-            const basePath = String(args.path ?? '/workspace').trim() || '/workspace';
+            const rawBasePath = String(args.path ?? '/workspace').trim() || '/workspace';
+            const basePath =
+              client instanceof HostLocalBoxClient ? client.resolvePath(rawBasePath) : rawBasePath;
             const maxResults =
               typeof args.maxResults === 'number' ? Math.max(1, Math.min(500, Math.floor(args.maxResults))) : 100;
             if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
@@ -4742,7 +4803,9 @@ export class ToolRunner {
 
           if (toolName === 'box_grep') {
             const pattern = String(args.pattern ?? '');
-            const searchPath = String(args.path ?? '/workspace').trim() || '/workspace';
+            const rawSearchPath = String(args.path ?? '/workspace').trim() || '/workspace';
+            const searchPath =
+              client instanceof HostLocalBoxClient ? client.resolvePath(rawSearchPath) : rawSearchPath;
             const glob = typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : '';
             const caseInsensitive = args.caseInsensitive === true;
             const maxResults =
@@ -4856,7 +4919,8 @@ export class ToolRunner {
       const action = this.normalizeCuaAction(toolName);
       const computerId = typeof args.computerId === 'string' && args.computerId ? args.computerId : 'local';
       const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : 15_000;
-      const result = await this.cuaRelay.dispatchCommand(computerId, action, args, timeoutMs);
+      const userRole = this.db.getUserById(userId)?.role ?? 'member';
+      const result = await this.cuaRelay.dispatchCommand(computerId, action, args, timeoutMs, { userId, role: userRole });
 
       if (result.screenshotBase64) {
         const buf = Buffer.from(result.screenshotBase64, 'base64');
@@ -4899,12 +4963,20 @@ export class ToolRunner {
               : undefined;
         if (!md && !docJson && typeof args.canvasId === 'string' && args.canvasId.trim()) {
           const cRow = this.db.db
-            .prepare('SELECT title, content FROM canvases WHERE id = ?')
-            .get(args.canvasId.trim()) as { title?: string; content?: string } | undefined;
+            .prepare('SELECT title, html, source_tsx FROM canvases WHERE id = ? AND agent_id = ?')
+            .get(args.canvasId.trim(), convId) as { title?: string; html?: string; source_tsx?: string } | undefined;
           if (!cRow) {
             return { output: { ok: false, error: `Canvas not found: ${args.canvasId}` }, isError: true };
           }
-          md = `# ${cRow.title ?? 'Document'}\n\n${cRow.content ?? ''}`;
+          const bodyText = cRow.html
+            ? cRow.html
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+            : String(cRow.source_tsx ?? '');
+          md = `# ${cRow.title ?? 'Document'}\n\n${bodyText}`;
         }
         const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
         const preset =
@@ -4921,9 +4993,10 @@ export class ToolRunner {
             : undefined;
         const rawName =
           typeof args.fileName === 'string' && args.fileName.trim()
-            ? args.fileName.trim()
+            ? path.basename(args.fileName.trim()).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 80)
             : `${(title || 'document').replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 60)}.pdf`;
-        const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+        const safeBase = rawName || 'document.pdf';
+        const safeName = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
         const attDir = path.join(this.db.agentsDir, convId, 'attachments');
         const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
 
@@ -4988,12 +5061,12 @@ export class ToolRunner {
         const nextArgs: Record<string, unknown> = { ...args };
         if (typeof nextArgs.canvasId === 'string' && nextArgs.canvasId.trim() && !nextArgs.html && !nextArgs.url) {
           const cRow = this.db.db
-            .prepare('SELECT title, content, compiled_html FROM canvases WHERE id = ?')
-            .get(nextArgs.canvasId.trim()) as { title?: string; content?: string; compiled_html?: string } | undefined;
+            .prepare('SELECT title, html, source_tsx FROM canvases WHERE id = ? AND agent_id = ?')
+            .get(nextArgs.canvasId.trim(), convId) as { title?: string; html?: string; source_tsx?: string } | undefined;
           if (!cRow) {
             return { output: { ok: false, error: `Canvas not found: ${nextArgs.canvasId}` }, isError: true };
           }
-          nextArgs.html = cRow.compiled_html || cRow.content || '';
+          nextArgs.html = cRow.html || '';
           if (!nextArgs.title && cRow.title) nextArgs.title = cRow.title;
         }
         const fetchImpl = this.hooks.fetchImpl;
@@ -5013,9 +5086,10 @@ export class ToolRunner {
           const pdfBuf = Buffer.from(res.output.pdfBase64, 'base64');
           const rawName =
             typeof args.fileName === 'string' && args.fileName.trim()
-              ? args.fileName.trim()
+              ? path.basename(args.fileName.trim()).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 80)
               : `${String(res.output.title || args.title || 'oasis-page').replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 60)}.pdf`;
-          const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+          const safeBase = rawName || 'oasis-page.pdf';
+          const safeName = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
           const attDir = path.join(this.db.agentsDir, convId, 'attachments');
           fs.mkdirSync(attDir, { recursive: true });
           const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
@@ -5039,9 +5113,10 @@ export class ToolRunner {
         const pngBuf = Buffer.from(res.output.pngBase64, 'base64');
         const rawName =
           typeof args.fileName === 'string' && args.fileName.trim()
-            ? args.fileName.trim()
+            ? path.basename(args.fileName.trim()).replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]+/g, '_').slice(0, 80)
             : `oasis-render-${Date.now()}.png`;
-        const safeName = rawName.toLowerCase().endsWith('.png') ? rawName : `${rawName}.png`;
+        const safeBase = rawName || `oasis-render-${Date.now()}.png`;
+        const safeName = safeBase.toLowerCase().endsWith('.png') ? safeBase : `${safeBase}.png`;
         const dims = readImageDimensions(pngBuf);
         const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
         const att = this.saveImageAttachment(convId, userId, safeName, pngBuf, 'image/png', dims?.width ?? 0, dims?.height ?? 0, caption);

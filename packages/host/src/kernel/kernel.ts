@@ -611,9 +611,9 @@ export class AgentKernel {
         },
         runSubagentFn: (params) => this.runSubagent(params),
         spawnBackgroundSubagentFn: (params) => this.spawnBackgroundSubagent(params),
-        awaitSubagentFn: (subagentId, timeoutMs) => this.awaitSubagent(subagentId, timeoutMs),
-        steerSubagentFn: (subagentId, message) => this.steerSubagent(subagentId, message),
-        stopSubagentFn: (subagentId, reason) => this.stopSubagent(subagentId, reason),
+        awaitSubagentFn: (subagentId, timeoutMs, parentAgentId) => this.awaitSubagent(subagentId, timeoutMs, parentAgentId),
+        steerSubagentFn: (subagentId, message, parentAgentId) => this.steerSubagent(subagentId, message, parentAgentId),
+        stopSubagentFn: (subagentId, reason, parentAgentId) => this.stopSubagent(subagentId, reason, parentAgentId),
         listSubagentsFn: (parentAgentId) => this.listSubagents(parentAgentId),
         onSkillReview: (agentId, reviewId) => {
           const ag = this.db.getAgentRecord(agentId);
@@ -4702,16 +4702,16 @@ export class AgentKernel {
     return this.subagents.listSubagents(parentAgentId);
   }
 
-  awaitSubagent(subagentId: string, timeoutMs?: number) {
-    return this.subagents.awaitSubagent(subagentId, timeoutMs);
+  awaitSubagent(subagentId: string, timeoutMs?: number, parentAgentId?: string) {
+    return this.subagents.awaitSubagent(subagentId, timeoutMs, parentAgentId);
   }
 
-  steerSubagent(subagentId: string, message: string) {
-    return this.subagents.steerSubagent(subagentId, message);
+  steerSubagent(subagentId: string, message: string, parentAgentId?: string) {
+    return this.subagents.steerSubagent(subagentId, message, parentAgentId);
   }
 
-  stopSubagent(subagentId: string, reason?: string): boolean {
-    return this.subagents.abortSubagent(subagentId, reason);
+  stopSubagent(subagentId: string, reason?: string, parentAgentId?: string): boolean {
+    return this.subagents.abortSubagent(subagentId, reason, parentAgentId);
   }
 
   async runVoiceTurn(

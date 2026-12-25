@@ -29,6 +29,7 @@ import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
 import { runBoxBrowserAction, validateBrowserUrl, validateUploadPaths } from './box-browser.js';
+import { DeferredInteractionPauseError } from './engine/tool-framework.js';
 import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
@@ -2368,6 +2369,36 @@ export class ToolRunner {
       author?: { id: string; name: string; kind: 'agent' };
     },
   ): Promise<ToolExecutionResult> {
+    try {
+      return await this.executeInner(agentId, userId, toolName, args, opts);
+    } catch (err) {
+      if (
+        (err instanceof Error && err.name === 'AbortError') ||
+        err instanceof DeferredInteractionPauseError
+      ) {
+        throw err;
+      }
+      return {
+        output: {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        isError: true,
+      };
+    }
+  }
+
+  private async executeInner(
+    agentId: string,
+    userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    opts?: {
+      conversationAgentId?: string;
+      requestId?: string;
+      author?: { id: string; name: string; kind: 'agent' };
+    },
+  ): Promise<ToolExecutionResult> {
     const convId = opts?.conversationAgentId ?? agentId;
 
     if (toolName === 'demo_calculator') {
@@ -2431,17 +2462,39 @@ export class ToolRunner {
         return { output: { error: 'tasks array or title is required' }, isError: true };
       }
       let snapshot = null;
+      let succeeded = 0;
+      const failed: Array<{ title?: string; key?: string; error: string }> = [];
       for (const item of rawList) {
-        snapshot = this.db.mutateAgentTask(agentId, {
-          op: 'create',
-          key: typeof item.key === 'string' ? item.key : undefined,
-          title: String(item.title ?? ''),
-          status: typeof item.status === 'string' ? item.status : undefined,
-          notes: typeof item.notes === 'string' ? item.notes : undefined,
-          pinned: Boolean(item.pinned),
-        });
+        try {
+          snapshot = this.db.mutateAgentTask(agentId, {
+            op: 'create',
+            key: typeof item.key === 'string' ? item.key : undefined,
+            title: String(item.title ?? ''),
+            status: typeof item.status === 'string' ? item.status : undefined,
+            notes: typeof item.notes === 'string' ? item.notes : undefined,
+            pinned: Boolean(item.pinned),
+          });
+          succeeded += 1;
+        } catch (err) {
+          failed.push({
+            ...(typeof item.title === 'string' ? { title: item.title } : {}),
+            ...(typeof item.key === 'string' ? { key: item.key } : {}),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      this.hooks.onTasksChanged?.(agentId);
+      if (succeeded > 0) this.hooks.onTasksChanged?.(agentId);
+      if (failed.length > 0) {
+        return {
+          output: {
+            ok: false,
+            error: failed.map((f) => f.error).join('; '),
+            failed,
+            ...(snapshot ? { snapshot } : {}),
+          },
+          isError: true,
+        };
+      }
       return { output: { ok: true, snapshot } };
     }
 
@@ -2455,19 +2508,41 @@ export class ToolRunner {
         return { output: { error: 'updates array or id/key is required' }, isError: true };
       }
       let snapshot = null;
+      let succeeded = 0;
+      const failed: Array<{ id?: string; key?: string; error: string }> = [];
       for (const item of rawUpdates) {
-        snapshot = this.db.mutateAgentTask(agentId, {
-          op: 'update',
-          id: typeof item.id === 'string' ? item.id : undefined,
-          key: typeof item.key === 'string' ? item.key : undefined,
-          title: typeof item.title === 'string' ? item.title : undefined,
-          status: typeof item.status === 'string' ? item.status : undefined,
-          notes: typeof item.notes === 'string' ? item.notes : undefined,
-          done: typeof item.done === 'boolean' ? item.done : undefined,
-          pinned: typeof item.pinned === 'boolean' ? item.pinned : undefined,
-        });
+        try {
+          snapshot = this.db.mutateAgentTask(agentId, {
+            op: 'update',
+            id: typeof item.id === 'string' ? item.id : undefined,
+            key: typeof item.key === 'string' ? item.key : undefined,
+            title: typeof item.title === 'string' ? item.title : undefined,
+            status: typeof item.status === 'string' ? item.status : undefined,
+            notes: typeof item.notes === 'string' ? item.notes : undefined,
+            done: typeof item.done === 'boolean' ? item.done : undefined,
+            pinned: typeof item.pinned === 'boolean' ? item.pinned : undefined,
+          });
+          succeeded += 1;
+        } catch (err) {
+          failed.push({
+            ...(typeof item.id === 'string' ? { id: item.id } : {}),
+            ...(typeof item.key === 'string' ? { key: item.key } : {}),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      this.hooks.onTasksChanged?.(agentId);
+      if (succeeded > 0) this.hooks.onTasksChanged?.(agentId);
+      if (failed.length > 0) {
+        return {
+          output: {
+            ok: false,
+            error: failed.map((f) => f.error).join('; '),
+            failed,
+            ...(snapshot ? { snapshot } : {}),
+          },
+          isError: true,
+        };
+      }
       return { output: { ok: true, snapshot } };
     }
 

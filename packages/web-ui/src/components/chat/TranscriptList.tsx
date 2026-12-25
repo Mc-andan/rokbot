@@ -492,6 +492,22 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   }, [agentId, transcriptRows]);
 
   const firstItemIndex = Math.max(0, BASE_FIRST_INDEX - prependedCount);
+  const virtuosoEpochRef = useRef<{ agentId: string; prevFirstIdx: number; epoch: number }>({
+    agentId,
+    prevFirstIdx: firstItemIndex,
+    epoch: 0,
+  });
+  let firstItemIndexIncreased = false;
+  if (virtuosoEpochRef.current.agentId !== agentId) {
+    virtuosoEpochRef.current = { agentId, prevFirstIdx: firstItemIndex, epoch: 0 };
+  } else if (firstItemIndex > virtuosoEpochRef.current.prevFirstIdx) {
+    virtuosoEpochRef.current.epoch += 1;
+    virtuosoEpochRef.current.prevFirstIdx = firstItemIndex;
+    firstItemIndexIncreased = true;
+  } else {
+    virtuosoEpochRef.current.prevFirstIdx = firstItemIndex;
+  }
+  const virtuosoEpoch = virtuosoEpochRef.current.epoch;
 
   const hasFailedSend =
     agentOutbox.length > 0 || optimistic.some((o) => o.status === 'failed');
@@ -603,7 +619,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   } | null>(null);
   if (
     renderItems.length > 0 &&
-    (!initialTopMostRef.current || initialTopMostRef.current.agentId !== agentId)
+    (firstItemIndexIncreased || !initialTopMostRef.current || initialTopMostRef.current.agentId !== agentId)
   ) {
     initialTopMostRef.current = {
       agentId,
@@ -905,6 +921,42 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
       pinToBottom({ settleMs: 450 });
     }
   }, [agentId, loadingInitial, renderItems.length, pinToBottom]);
+
+  const prevIsActiveRef = useRef(isActive);
+  useLayoutEffect(() => {
+    const becameActive = isActive && !prevIsActiveRef.current;
+    prevIsActiveRef.current = isActive;
+    if (!becameActive || renderItems.length === 0) return;
+    const el = scrollerElRef.current;
+    if (!el) return;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (scrollModeRef.current === 'pinned-bottom') {
+      if (el.scrollTop > maxScrollTop + 8 || maxScrollTop - el.scrollTop > 48) {
+        scrollToBottom('auto');
+      }
+      pinToBottom({ settleMs: 250 });
+    } else if (el.scrollTop > maxScrollTop + 8) {
+      el.scrollTop = maxScrollTop;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+  }, [isActive, renderItems.length, pinToBottom, scrollToBottom]);
+
+  const autoBackfillRef = useRef<{ agentId: string; count: number }>({ agentId, count: 0 });
+  if (autoBackfillRef.current.agentId !== agentId) {
+    autoBackfillRef.current = { agentId, count: 0 };
+  }
+  useEffect(() => {
+    if (
+      entries.length > 0 &&
+      renderItems.length === 0 &&
+      nextBeforeSeq !== null &&
+      !loadingOlder &&
+      autoBackfillRef.current.count < 4
+    ) {
+      autoBackfillRef.current.count += 1;
+      void loadOlder(agentId);
+    }
+  }, [agentId, entries.length, renderItems.length, nextBeforeSeq, loadingOlder, loadOlder]);
 
   // Force-scroll immediately on user send even if scrolled up, clean monotonic settle (zero double-bounce)
   useLayoutEffect(() => {
@@ -1335,7 +1387,9 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
 
   const showInitialSkeleton =
     renderItems.length === 0 &&
-    (loadingInitial || (!hasEntriesBucket && Boolean(agentPreviewText?.trim())));
+    (loadingInitial ||
+      (!hasEntriesBucket && Boolean(agentPreviewText?.trim())) ||
+      (entries.length > 0 && nextBeforeSeq !== null && autoBackfillRef.current.count < 4));
 
   if (showInitialSkeleton) {
     const trimmedPreview = agentPreviewText?.trim() ?? '';
@@ -1380,7 +1434,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
         </div>
       ) : (
         <Virtuoso
-          key={agentId}
+          key={`${agentId}:${virtuosoEpoch}`}
           ref={virtuosoRef}
           scrollerRef={attachScroller}
           className="flex-1 rok-transcript-scroller overflow-x-hidden"

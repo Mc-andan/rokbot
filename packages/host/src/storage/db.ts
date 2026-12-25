@@ -996,7 +996,21 @@ export class HostDatabase {
   toAgentSummary(rec: AgentRecord, slimAvatar = false): AgentSummary {
     const tail = this.getTranscriptTail(rec.id, undefined, 48).entries;
     const chatEntries = tail.filter(isChatEntry);
-    const newestChat = chatEntries.length > 0 ? chatEntries[chatEntries.length - 1]! : null;
+    let newestChat = chatEntries.length > 0 ? chatEntries[chatEntries.length - 1]! : null;
+    if (!newestChat) {
+      const fallbackRow = this.db
+        .prepare(
+          `SELECT payload_json FROM transcript_entries
+           WHERE agent_id = ? AND branched = 0
+             AND kind IN ('message', 'send-message', 'agent-message', 'user-attachment', 'voice-call', 'voice-call-receipt')
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(rec.id) as { payload_json: string } | undefined;
+      if (fallbackRow) {
+        const parsed = safeJsonParse<TolerantTranscriptEntry | null>(fallbackRow.payload_json, null);
+        if (parsed && isChatEntry(parsed)) newestChat = parsed;
+      }
+    }
     const newestAny = tail.length > 0 ? tail[tail.length - 1]! : null;
 
     let lastEntry: LastEntry | null = null;
@@ -1362,6 +1376,121 @@ export class HostDatabase {
     return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
   }
 
+  getTranscriptWindowForDisplay(
+    agentId: string,
+    beforeSeq?: number,
+    limit = 80,
+  ): { entries: TolerantTranscriptEntry[]; nextBeforeSeq?: number } {
+    const capped = Math.max(1, Math.min(500, limit));
+    const hasBefore = beforeSeq !== undefined;
+    const visWhere =
+      "kind NOT IN ('reasoning', 'thinking', 'tool-call', 'tool-result', 'turn-started', 'turn-ended') OR (kind = 'turn-ended' AND payload_json LIKE '%\"status\":\"error\"%')";
+
+    const visibleSeqRows = hasBefore
+      ? (this.db
+          .prepare(
+            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND seq < ? AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
+          )
+          .all(agentId, beforeSeq, capped + 1) as { seq: number }[])
+      : (this.db
+          .prepare(
+            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
+          )
+          .all(agentId, capped + 1) as { seq: number }[]);
+
+    if (visibleSeqRows.length === 0) {
+      return this.getTranscriptTail(agentId, beforeSeq, Math.min(40, capped));
+    }
+
+    const hasMore = visibleSeqRows.length > capped;
+    const keptRows = hasMore ? visibleSeqRows.slice(0, capped) : visibleSeqRows;
+    const minVisibleSeq = keptRows[keptRows.length - 1]!.seq;
+    const nextBeforeSeq = hasMore ? minVisibleSeq : undefined;
+
+    const rangeRows = hasBefore
+      ? (this.db
+          .prepare(
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+          )
+          .all(agentId, minVisibleSeq, beforeSeq) as { seq: number; kind: string; payload_json: string }[])
+      : (this.db
+          .prepare(
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+          )
+          .all(agentId, minVisibleSeq) as { seq: number; kind: string; payload_json: string }[]);
+
+    // Keep latest turn's turn-started / turn-ended when loading newest window so active/error indicators stay accurate.
+    let latestTurnRowSeq: number | null = null;
+    if (!hasBefore) {
+      for (let i = rangeRows.length - 1; i >= 0; i -= 1) {
+        if (rangeRows[i]!.kind === 'turn-started' || rangeRows[i]!.kind === 'turn-ended') {
+          latestTurnRowSeq = rangeRows[i]!.seq;
+          break;
+        }
+      }
+    }
+
+    // Collect screenshot-bearing tool-results (and their paired tool-calls) + up to newest 16 tool rows on initial window.
+    const includeToolSeqs = new Set<number>();
+    const screenshotCallIds = new Set<string>();
+    const toolRows: { seq: number; kind: string; payload_json: string }[] = [];
+    for (const r of rangeRows) {
+      if (r.kind === 'tool-call' || r.kind === 'tool-result') {
+        toolRows.push(r);
+        if (
+          r.kind === 'tool-result' &&
+          (r.payload_json.includes('screenshotUrl') ||
+            r.payload_json.includes('imageUrl') ||
+            r.payload_json.includes('screenshotPath'))
+        ) {
+          includeToolSeqs.add(r.seq);
+          const parsed = safeJsonParse<Record<string, unknown> | null>(r.payload_json, null);
+          const callId =
+            typeof parsed?.toolCallId === 'string'
+              ? parsed.toolCallId
+              : typeof parsed?.callId === 'string'
+                ? parsed.callId
+                : '';
+          if (callId) screenshotCallIds.add(callId);
+        }
+      }
+    }
+    if (screenshotCallIds.size > 0) {
+      for (const r of toolRows) {
+        if (r.kind !== 'tool-call') continue;
+        const parsed = safeJsonParse<Record<string, unknown> | null>(r.payload_json, null);
+        const callId =
+          typeof parsed?.toolCallId === 'string'
+            ? parsed.toolCallId
+            : typeof parsed?.callId === 'string'
+              ? parsed.callId
+              : '';
+        if (callId && screenshotCallIds.has(callId)) includeToolSeqs.add(r.seq);
+      }
+    }
+    if (!hasBefore) {
+      const start = Math.max(0, toolRows.length - 16);
+      for (let i = start; i < toolRows.length; i += 1) {
+        includeToolSeqs.add(toolRows[i]!.seq);
+      }
+    }
+
+    const entries: TolerantTranscriptEntry[] = [];
+    for (const r of rangeRows) {
+      if (r.kind === 'tool-call' || r.kind === 'tool-result') {
+        if (!includeToolSeqs.has(r.seq)) continue;
+      } else if (r.kind === 'turn-started') {
+        if (r.seq !== latestTurnRowSeq) continue;
+      } else if (r.kind === 'turn-ended') {
+        const isErr = r.payload_json.includes('"status":"error"');
+        if (!isErr && r.seq !== latestTurnRowSeq) continue;
+      }
+      entries.push(JSON.parse(r.payload_json) as TolerantTranscriptEntry);
+    }
+
+    return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
+  }
+
   getAgentExchange(agentId: string, peerAgentId: string, limit = 100): TolerantTranscriptEntry[] {
     const capped = Math.max(1, Math.min(500, Math.floor(limit)));
     const rows = this.db
@@ -1718,13 +1847,24 @@ export class HostDatabase {
     const now = Date.now();
     const op = String(payload.op ?? '');
     const findTask = () => {
-      if (payload.id) {
-        const r = this.db.prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND id = ?').get(agentId, payload.id) as Record<string, unknown> | undefined;
-        if (r) return r;
-      }
-      if (payload.key) {
-        const r = this.db.prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND (task_key = ? OR id = ?)').get(agentId, payload.key, payload.key) as Record<string, unknown> | undefined;
-        if (r) return r;
+      const candidates: string[] = [];
+      const rawId = typeof payload.id === 'string' ? payload.id.trim() : '';
+      const rawKey = typeof payload.key === 'string' ? payload.key.trim() : '';
+      if (rawId) candidates.push(rawId);
+      if (rawKey && rawKey !== rawId) candidates.push(rawKey);
+      for (const cand of candidates) {
+        const exact = this.db
+          .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND (id = ? OR task_key = ?) LIMIT 1')
+          .get(agentId, cand, cand) as Record<string, unknown> | undefined;
+        if (exact) return exact;
+        const prefixed = this.db
+          .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND id = ? LIMIT 1')
+          .get(agentId, `${agentId}:${cand}`) as Record<string, unknown> | undefined;
+        if (prefixed) return prefixed;
+        const ciKey = this.db
+          .prepare('SELECT * FROM agent_tasks WHERE agent_id = ? AND LOWER(task_key) = LOWER(?) LIMIT 1')
+          .get(agentId, cand) as Record<string, unknown> | undefined;
+        if (ciKey) return ciKey;
       }
       return undefined;
     };

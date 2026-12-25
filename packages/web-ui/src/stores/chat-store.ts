@@ -252,6 +252,46 @@ export function mergeTranscriptEntries(
   return merged;
 }
 
+export function mergeWindowWithLoadedHistory(
+  prevEntries: readonly TolerantTranscriptEntry[] | undefined,
+  incomingTail: TolerantTranscriptEntry[],
+  prevNextBeforeSeq: number | null | undefined,
+  incomingNextBeforeSeq: number | null,
+): { entries: TolerantTranscriptEntry[]; nextBeforeSeq: number | null } {
+  if (!prevEntries || prevEntries.length === 0 || incomingTail.length === 0) {
+    return { entries: incomingTail, nextBeforeSeq: incomingNextBeforeSeq };
+  }
+  const incomingFirst = incomingTail[0]!;
+  const hasStrictlyOlder = prevEntries.some((e) => {
+    if (e.seq !== undefined && incomingFirst.seq !== undefined) {
+      return e.seq < incomingFirst.seq;
+    }
+    if (e.timestampMs !== undefined && incomingFirst.timestampMs !== undefined) {
+      return e.timestampMs < incomingFirst.timestampMs;
+    }
+    return false;
+  });
+  if (!hasStrictlyOlder) {
+    return { entries: incomingTail, nextBeforeSeq: incomingNextBeforeSeq };
+  }
+  const prevKeys = new Set<string>();
+  const prevSeqs = new Set<number>();
+  for (const e of prevEntries) {
+    if (e.id) prevKeys.add(e.id);
+    if (e.seq !== undefined) prevSeqs.add(e.seq);
+  }
+  const hasOverlap = incomingTail.some(
+    (e) => (Boolean(e.id) && prevKeys.has(e.id!)) || (e.seq !== undefined && prevSeqs.has(e.seq)),
+  );
+  if (!hasOverlap) {
+    return { entries: incomingTail, nextBeforeSeq: incomingNextBeforeSeq };
+  }
+  return {
+    entries: mergeTranscriptEntries([...prevEntries], incomingTail, 'upsert'),
+    nextBeforeSeq: prevNextBeforeSeq ?? incomingNextBeforeSeq,
+  };
+}
+
 export function areTranscriptEntriesEquivalent(
   a: readonly TolerantTranscriptEntry[] | undefined,
   b: readonly TolerantTranscriptEntry[],
@@ -1117,9 +1157,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       useSessionStore.getState().cache?.writeTranscriptTail(agentId, entries);
       lastPrefetchedAtByAgent.set(agentId, Date.now());
       set((cur) => {
-        const prevEntries = cur.entriesByAgent[agentId];
-        const unchanged = areTranscriptEntriesEquivalent(prevEntries, entries);
-        const nextBefore = res.nextBeforeSeq ?? null;
+        const mergedWin = mergeWindowWithLoadedHistory(
+          cur.entriesByAgent[agentId],
+          entries,
+          cur.nextBeforeSeqByAgent[agentId],
+          res.nextBeforeSeq ?? null,
+        );
+        const unchanged = areTranscriptEntriesEquivalent(cur.entriesByAgent[agentId], mergedWin.entries);
+        const nextBefore = mergedWin.nextBeforeSeq;
         if (
           unchanged &&
           cur.nextBeforeSeqByAgent[agentId] === nextBefore &&
@@ -1128,7 +1173,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           return cur;
         }
         return {
-          entriesByAgent: unchanged ? cur.entriesByAgent : { ...cur.entriesByAgent, [agentId]: entries },
+          entriesByAgent: unchanged ? cur.entriesByAgent : { ...cur.entriesByAgent, [agentId]: mergedWin.entries },
           nextBeforeSeqByAgent:
             cur.nextBeforeSeqByAgent[agentId] === nextBefore
               ? cur.nextBeforeSeqByAgent
@@ -1234,14 +1279,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
         cache?.writeTranscriptTail(agentId, entries);
       }
       set((s) => {
-        const prevEntries = s.entriesByAgent[agentId];
-        const unchanged = areTranscriptEntriesEquivalent(prevEntries, entries);
+        const mergedWin = mergeWindowWithLoadedHistory(
+          s.entriesByAgent[agentId],
+          entries,
+          s.nextBeforeSeqByAgent[agentId],
+          nextBeforeSeq,
+        );
+        const unchanged = areTranscriptEntriesEquivalent(s.entriesByAgent[agentId], mergedWin.entries);
         return {
-          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: entries },
+          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: mergedWin.entries },
           nextBeforeSeqByAgent:
-            s.nextBeforeSeqByAgent[agentId] === nextBeforeSeq
+            s.nextBeforeSeqByAgent[agentId] === mergedWin.nextBeforeSeq
               ? s.nextBeforeSeqByAgent
-              : { ...s.nextBeforeSeqByAgent, [agentId]: nextBeforeSeq },
+              : { ...s.nextBeforeSeqByAgent, [agentId]: mergedWin.nextBeforeSeq },
           loadingInitialByAgent:
             s.loadingInitialByAgent[agentId] === false
               ? s.loadingInitialByAgent
@@ -1315,11 +1365,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const entries = normaliseTranscript(res.entries);
       useSessionStore.getState().cache?.writeTranscriptTail(agentId, entries);
       set((s) => {
-        const unchanged = areTranscriptEntriesEquivalent(s.entriesByAgent[agentId], entries);
-        const nextBefore = res.nextBeforeSeq ?? null;
+        const mergedWin = mergeWindowWithLoadedHistory(
+          s.entriesByAgent[agentId],
+          entries,
+          s.nextBeforeSeqByAgent[agentId],
+          res.nextBeforeSeq ?? null,
+        );
+        const unchanged = areTranscriptEntriesEquivalent(s.entriesByAgent[agentId], mergedWin.entries);
+        const nextBefore = mergedWin.nextBeforeSeq;
         if (unchanged && s.nextBeforeSeqByAgent[agentId] === nextBefore) return s;
         return {
-          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: entries },
+          entriesByAgent: unchanged ? s.entriesByAgent : { ...s.entriesByAgent, [agentId]: mergedWin.entries },
           nextBeforeSeqByAgent:
             s.nextBeforeSeqByAgent[agentId] === nextBefore
               ? s.nextBeforeSeqByAgent

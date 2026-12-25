@@ -447,7 +447,10 @@ async function main() {
     console.log('');
   }
 
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     await server.stop();
     process.exit(0);
   };

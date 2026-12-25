@@ -5,7 +5,7 @@ import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
 import { fetchWithTransientRetry } from '../util/fetch-retry.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
-import { HostLocalBoxClient, type BoxClientLike } from './host-local-box.js';
+import { detectHostGuiCapabilities, HostLocalBoxClient, type BoxClientLike } from './host-local-box.js';
 import {
   BOX_QUOTA_PRESETS,
   assertNoPersistedApiKey,
@@ -58,6 +58,24 @@ export interface BoxRuntimeConfig {
 
 export interface PublicBoxRuntimeConfig extends Omit<BoxRuntimeConfig, 'remoteToken'> {
   hasRemoteToken: boolean;
+}
+
+export interface ResolvedExecutionCapabilities {
+  resolved: ResolvedAgentBox;
+  boxMode: BoxMode;
+  boxAvailable: boolean;
+  hasContainerBox: boolean;
+  hasShellAndFiles: boolean;
+  hasBoxBrowser: boolean;
+  hasOfficeSuite: boolean;
+  hasGui: boolean;
+  hasVnc: boolean;
+  workspaceRoot?: string;
+  hostFullFs?: boolean;
+  hostAllowedRoots?: string[];
+  hostname?: string;
+  platform?: string;
+  arch?: string;
 }
 
 export interface BoxdEndpoint {
@@ -1344,6 +1362,71 @@ export class BoxManager {
       }
     }
     return { kind: 'unavailable', source: 'global', mode: cfg.mode, reason: 'No box endpoint configured' };
+  }
+
+  resolveExecutionCapabilitiesForAgent(agentId: string, userId?: string): ResolvedExecutionCapabilities {
+    const resolved = this.resolveBoxForAgent(agentId, userId);
+    const cfg = this.getConfig();
+    const boxMode = resolved.mode;
+    const hasContainerBox = resolved.mode === 'local' || resolved.mode === 'remote';
+    const hasShellAndFiles = resolved.kind !== 'none';
+    const hasBoxBrowser = hasContainerBox;
+    const hasOfficeSuite = hasContainerBox;
+    const boxAvailable =
+      resolved.kind !== 'none' &&
+      resolved.kind !== 'unavailable' &&
+      Boolean(this.getClientForAgent(agentId, userId));
+
+    let hasGui: boolean;
+    let hasVnc: boolean;
+    if (resolved.kind === 'none') {
+      hasGui = false;
+      hasVnc = false;
+    } else if (resolved.kind === 'host') {
+      hasGui = detectHostGuiCapabilities(cfg.hostGuiEnabled).available;
+      hasVnc = Boolean(cfg.hostVncUrl);
+    } else if (resolved.kind === 'box') {
+      const eff = this.getEffectiveRegistryState();
+      const boxRec = resolved.boxId ? eff.boxes.find((b) => b.id === resolved.boxId) : undefined;
+      const desktopEnabled = boxRec ? boxRec.hasDesktop !== false : true;
+      hasGui = desktopEnabled;
+      hasVnc = desktopEnabled;
+    } else {
+      hasGui = true;
+      hasVnc = true;
+    }
+
+    if (resolved.kind === 'host' || resolved.mode === 'host') {
+      return {
+        resolved,
+        boxMode,
+        boxAvailable,
+        hasContainerBox,
+        hasShellAndFiles,
+        hasBoxBrowser,
+        hasOfficeSuite,
+        hasGui,
+        hasVnc,
+        workspaceRoot: path.resolve(cfg.hostWorkspaceDir),
+        hostFullFs: cfg.hostFullFs,
+        hostAllowedRoots: cfg.hostAllowedRoots,
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+      };
+    }
+
+    return {
+      resolved,
+      boxMode,
+      boxAvailable,
+      hasContainerBox,
+      hasShellAndFiles,
+      hasBoxBrowser,
+      hasOfficeSuite,
+      hasGui,
+      hasVnc,
+    };
   }
 
   isBoxDisabledForAgent(agentId: string, userId?: string): boolean {

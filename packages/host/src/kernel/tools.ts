@@ -2,7 +2,12 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BoxdClient, type BoxClientLike, type BoxManager } from '../box/client.js';
+import {
+  BoxdClient,
+  type BoxClientLike,
+  type BoxManager,
+  type ResolvedExecutionCapabilities,
+} from '../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
@@ -43,6 +48,16 @@ export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
 const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
 const BOX_DISABLED_MSG =
   'Cloud Box is disabled on this Host (boxMode=none). Switch to host or remote mode in Admin Console or ROKBOT_BOX_MODE.';
+const BOX_BROWSER_TOOLS = new Set([
+  'box_browser_navigate',
+  'box_browser_snapshot',
+  'box_browser_act',
+  'box_browser_eval',
+  'box_browser_tabs',
+  'box_browser_console',
+]);
+const BOX_GUI_TOOLS = new Set(['box_screenshot', 'box_gui_action']);
+const BOX_VNC_TOOLS = new Set(['box_request_takeover']);
 const BOX_DISABLED_TOOLS = new Set([
   'box_exec',
   'await_shell',
@@ -66,6 +81,115 @@ const BOX_DISABLED_TOOLS = new Set([
   'CopyToBox',
   'CopyFromBox',
 ]);
+
+function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecutionCapabilities): ToolSpec {
+  if (caps.hasContainerBox) return spec;
+
+  const cloneWithPathDesc = (description: string, pathDesc?: string): ToolSpec => {
+    if (!pathDesc || !spec.parameters || typeof spec.parameters !== 'object') {
+      return { ...spec, description };
+    }
+    const params = spec.parameters as { properties?: Record<string, Record<string, unknown>> };
+    const props = params.properties;
+    if (!props || !props.path) {
+      return { ...spec, description };
+    }
+    return {
+      ...spec,
+      description,
+      parameters: {
+        ...params,
+        properties: {
+          ...props,
+          path: { ...props.path, description: pathDesc },
+        },
+      },
+    };
+  };
+
+  if (caps.boxMode === 'none') {
+    if (spec.name === 'send_file') {
+      return cloneWithPathDesc(
+        'Deliver a file from current agent attachment storage directly into the user chat (cloud Box is disabled in boxMode=none; use render_pdf, canvas_create, or render_card for new outputs).',
+        'Absolute file path inside current agent attachment storage.',
+      );
+    }
+    return spec;
+  }
+
+  // boxMode === 'host'
+  const platformLabel = `${caps.platform ?? process.platform}/${caps.arch ?? process.arch}`;
+  const wsRoot = caps.workspaceRoot ?? '<host-workspace>';
+  const wsHint = `on the deployment Host workspace (${wsRoot}, alias /workspace)`;
+
+  switch (spec.name) {
+    case 'box_exec':
+      return {
+        ...spec,
+        description: `Execute a shell command directly on the deployment Host machine (${platformLabel}; workspace: ${wsRoot}, alias /workspace). Not an isolated container.`,
+      };
+    case 'await_shell':
+      return {
+        ...spec,
+        description: `Execute or wait for completion of a shell command directly on the deployment Host machine (${platformLabel}) with extended polling budget.`,
+      };
+    case 'box_read_file':
+      return { ...spec, description: `Read UTF-8 text content from a file ${wsHint}.` };
+    case 'box_write_file':
+      return { ...spec, description: `Write UTF-8 text content to a file ${wsHint}.` };
+    case 'box_edit_file':
+      return {
+        ...spec,
+        description: `Perform a surgical exact-string replacement inside an existing UTF-8 file ${wsHint}. Prefer this over box_write_file when editing existing files.`,
+      };
+    case 'box_glob':
+      return { ...spec, description: `Find files matching a glob pattern under a directory ${wsHint} (e.g. "**/*.ts").` };
+    case 'box_grep':
+      return { ...spec, description: `Search file contents ${wsHint} using an extended regular expression.` };
+    case 'box_list_files':
+      return { ...spec, description: `List files and directories ${wsHint}.` };
+    case 'box_mkdir':
+      return { ...spec, description: `Create a directory ${wsHint}.` };
+    case 'send_file':
+      return cloneWithPathDesc(
+        'Deliver an image, chart, PDF, document, or file from the Host workspace (/workspace or allowed Host path) or agent storage directly into the user chat.',
+        'File path inside the Host workspace (/workspace/...) or current agent attachment storage.',
+      );
+    case 'box_send_file':
+      return {
+        ...spec,
+        description: 'Alias of send_file: deliver a generated image or file from the Host workspace (/workspace) directly into the user chat.',
+      };
+    case 'CopyToBox':
+      return {
+        ...spec,
+        description: 'Copy an agent attachment or memory file from Host storage into the Host workspace directory (/workspace).',
+      };
+    case 'CopyFromBox':
+      return {
+        ...spec,
+        description: 'Copy a file from the Host workspace (/workspace) into the agent Host attachments.',
+      };
+    case 'box_screenshot':
+      return {
+        ...spec,
+        description:
+          'Capture a screenshot from the deployment Host machine display for internal inspection. Set shareToChat=true ONLY if the user explicitly asked to see the desktop screenshot.',
+      };
+    case 'box_gui_action':
+      return {
+        ...spec,
+        description: 'Perform GUI/window/mouse/keyboard/browser actions directly on the deployment Host machine display.',
+      };
+    case 'box_request_takeover':
+      return {
+        ...spec,
+        description: 'Request the user to take over the deployment Host desktop via configured VNC (e.g. for login, 2FA, or CAPTCHA).',
+      };
+    default:
+      return spec;
+  }
+}
 const BOX_MUTATING_TOOLS = new Set(['box_exec', 'box_write_file', 'box_edit_file', 'box_mkdir']);
 const BOX_READ_ONLY_TOOLS = new Set([
   'box_list_files',
@@ -1853,9 +1977,12 @@ export class ToolRunner {
     this.hooks = { ...this.hooks, ...hooks };
   }
 
-  getToolsForAgent(agentId: string): ToolSpec[] {
+  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string }): ToolSpec[] {
     const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0';
-    const boxDisabled = this.boxManager.isBoxDisabledForAgent(agentId);
+    const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(
+      opts?.conversationAgentId ?? agentId,
+      opts?.userId,
+    );
     const botPerms = this.connectors?.getBotToolPermissions(agentId);
     const oasisEnabled = isOasisAvailable();
     const OASIS_TOOL_NAMES = new Set(['oasis_browse', 'oasis_act', 'oasis_print_pdf', 'oasis_render_png']);
@@ -1864,9 +1991,13 @@ export class ToolRunner {
         ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
         : [...KERNEL_TOOL_SPECS]
     )
-      .filter((s) => !(boxDisabled && BOX_DISABLED_TOOLS.has(s.name)))
+      .filter((s) => !(caps.boxMode === 'none' && BOX_DISABLED_TOOLS.has(s.name)))
+      .filter((s) => !(!caps.hasBoxBrowser && BOX_BROWSER_TOOLS.has(s.name)))
+      .filter((s) => !(!caps.hasGui && BOX_GUI_TOOLS.has(s.name)))
+      .filter((s) => !(!caps.hasVnc && BOX_VNC_TOOLS.has(s.name)))
       .filter((s) => oasisEnabled || !OASIS_TOOL_NAMES.has(s.name))
-      .filter((s) => botPerms?.tools[s.name] !== 'deny');
+      .filter((s) => botPerms?.tools[s.name] !== 'deny')
+      .map((s) => adaptToolSpecForExecutionEnv(s, caps));
     const seen = new Set(specs.map((s) => s.name));
 
     if (!this.cuaRelay || this.cuaRelay.isCuaPluginEnabled()) {
@@ -4921,6 +5052,17 @@ export class ToolRunner {
       toolName === 'box_browser_tabs' ||
       toolName === 'box_browser_console'
     ) {
+      const resolvedBrowserBox = this.boxManager.resolveBoxForAgent(convId, userId);
+      if (resolvedBrowserBox.kind === 'host') {
+        return {
+          output: {
+            error:
+              'E_NO_BOX_BROWSER: box_browser_* requires a container Box with built-in Chromium CDP (unavailable in boxMode=host). Use WebSearch, WebFetch, Oasis, or paired Desktop CUA instead.',
+            code: 'E_NO_BOX_BROWSER',
+          },
+          isError: true,
+        };
+      }
       if (toolName === 'box_browser_navigate' && String(args.action ?? 'goto').toLowerCase() === 'goto') {
         try {
           validateBrowserUrl(String(args.url ?? ''));

@@ -57,6 +57,7 @@ import {
   type TurnSteerHandle,
 } from './engine/index.js';
 import { GroupOrchestrator, isSilentGroupReply, planWaveBatches, runOrderedWave } from './group-orchestrator.js';
+import { isOasisAvailable } from './oasis-browser.js';
 import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
@@ -2004,6 +2005,23 @@ export class AgentKernel {
     return synced;
   }
 
+  private resolvePromptBoxEnv(agentId: string, userId?: string) {
+    const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(agentId, userId);
+    return {
+      boxMode: caps.boxMode,
+      boxAvailable: caps.boxAvailable,
+      boxWorkspaceRoot: caps.workspaceRoot,
+      boxGuiAvailable: caps.hasGui,
+      boxVncAvailable: caps.hasVnc,
+      boxHostname: caps.hostname,
+      boxPlatform: caps.platform,
+      boxArch: caps.arch,
+      hostFullFs: caps.hostFullFs,
+      hostAllowedRoots: caps.hostAllowedRoots,
+      oasisAvailable: isOasisAvailable(),
+    };
+  }
+
   private buildChatHistory(
     conversationAgentId: string,
     speaker: AgentRecord,
@@ -2017,20 +2035,16 @@ export class AgentKernel {
   ): ChatMessage[] {
     const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 100).entries;
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
-    const resolvedBox = this.boxManager.resolveBoxForAgent(conversationAgentId, opts?.userId ?? speaker.ownerUserId);
-    const boxMode = resolvedBox.mode;
-    const boxCfg = this.boxManager.getConfig();
-    const boxAvailable = resolvedBox.kind !== 'none' && resolvedBox.kind !== 'unavailable' && Boolean(this.boxManager.getClientForAgent(conversationAgentId, opts?.userId ?? speaker.ownerUserId));
+    const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
+    const boxEnv = this.resolvePromptBoxEnv(conversationAgentId, effectiveUserId);
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
       conversation,
-      userId: opts?.userId ?? speaker.ownerUserId,
+      userId: effectiveUserId,
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
-      boxAvailable,
-      boxMode,
-      boxWorkspaceRoot: boxMode === 'host' ? boxCfg.hostWorkspaceDir : undefined,
+      ...boxEnv,
       syncedAttachments: opts?.syncedAttachments,
     });
 
@@ -2425,7 +2439,10 @@ export class AgentKernel {
 
       // Two-phase KV-cache-preserving batch pruning + historical image eviction/optional compression.
       const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
-      const offeredTools = this.tools.getToolsForAgent(speaker.id);
+      const offeredTools = this.tools.getToolsForAgent(speaker.id, {
+        conversationAgentId: convId,
+        userId,
+      });
       const offeredToolNames = new Set(offeredTools.map((t) => t.name));
       const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 4 });
       const freshPruned = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
@@ -4466,19 +4483,22 @@ export class AgentKernel {
         background: params.background,
       },
       async (ctx) => {
+        const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const assembled = this.prompts.assemble({
           role: params.subagentType,
           speaker,
           conversation: conv,
           userId: params.userId,
           isGroup: false,
-          boxAvailable: Boolean(this.boxManager.getClientForAgent(conv.id)),
+          ...boxEnv,
         });
         const messages: ChatMessage[] = [
           { role: 'system', content: assembled.prompt },
           { role: 'user', content: params.prompt },
         ];
-        const tools = this.tools.getToolsForAgent(speaker.id).filter((t) => !excludedTools.has(t.name));
+        const tools = this.tools
+          .getToolsForAgent(speaker.id, { conversationAgentId: conv.id, userId: params.userId })
+          .filter((t) => !excludedTools.has(t.name));
         const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
         const turnState = new TurnStateHandle({ maxSteps });
         let finalText = '';
@@ -4682,7 +4702,10 @@ export class AgentKernel {
 
     let textAccum = '';
     try {
-      const voiceTools = this.tools.getToolsForAgent(agentId);
+      const voiceTools = this.tools.getToolsForAgent(agentId, {
+        conversationAgentId: agentId,
+        userId,
+      });
       for (let step = 0; step < 4; step++) {
         let stepText = '';
         const stepCalls: ToolCall[] = [];
@@ -4777,27 +4800,22 @@ export class AgentKernel {
     // 1) Measure real assembled system prompt tokens + offered tool schema tokens
     let systemPromptTokens = 0;
     if (agent) {
-      const resolvedBox = this.boxManager.resolveBoxForAgent(agentId, agent.ownerUserId);
-      const boxMode = resolvedBox.mode;
-      const boxCfg = this.boxManager.getConfig();
-      const boxAvailable =
-        resolvedBox.kind !== 'none' &&
-        resolvedBox.kind !== 'unavailable' &&
-        Boolean(this.boxManager.getClientForAgent(agentId, agent.ownerUserId));
+      const boxEnv = this.resolvePromptBoxEnv(agentId, agent.ownerUserId);
       const assembled = this.prompts.assemble({
         role: 'parent',
         speaker: agent,
         conversation: agent,
         userId: agent.ownerUserId,
         isGroup: agent.isGroup,
-        boxAvailable,
-        boxMode,
-        boxWorkspaceRoot: boxMode === 'host' ? boxCfg.hostWorkspaceDir : undefined,
+        ...boxEnv,
       });
       systemPromptTokens = estimateTextTokens(assembled.prompt);
     }
 
-    const offeredTools = this.tools.getToolsForAgent(agentId);
+    const offeredTools = this.tools.getToolsForAgent(agentId, {
+      conversationAgentId: agentId,
+      userId: agent?.ownerUserId,
+    });
     const toolSchemaTokens = offeredTools.length > 0 ? estimateTextTokens(JSON.stringify(offeredTools)) : 0;
 
     let lastCompactionIdx = -1;

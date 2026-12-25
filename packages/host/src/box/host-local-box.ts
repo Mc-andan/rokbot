@@ -114,50 +114,59 @@ function commandExists(cmd: string): boolean {
   }
 }
 
+const cachedHostGuiCaps = new Map<string, HostGuiCapability>();
+
 export function detectHostGuiCapabilities(guiEnabled: boolean): HostGuiCapability {
   if (!guiEnabled) {
     return { available: false, backend: 'disabled' };
   }
+  const cacheKey = `${process.platform}:${process.env.DISPLAY?.trim() ?? ''}`;
+  const cached = cachedHostGuiCaps.get(cacheKey);
+  if (cached) return cached;
+
+  let result: HostGuiCapability;
   if (process.platform === 'darwin') {
     const hasScreenCapture = commandExists('screencapture');
     const hasOsa = commandExists('osascript');
-    return {
+    result = {
       available: hasScreenCapture || hasOsa,
       backend: hasScreenCapture || hasOsa ? 'macos' : 'headless',
       display: ':0',
       hasCliclick: commandExists('cliclick'),
     };
-  }
-  if (process.platform === 'linux') {
+  } else if (process.platform === 'linux') {
     const display = process.env.DISPLAY?.trim();
     if (!display) {
-      return { available: false, backend: 'headless' };
+      result = { available: false, backend: 'headless' };
+    } else {
+      const hasImport = commandExists('import');
+      const hasScrot = commandExists('scrot');
+      const hasXdotool = commandExists('xdotool');
+      const hasWmctrl = commandExists('wmctrl');
+      const hasXclip = commandExists('xclip');
+      const hasXsel = commandExists('xsel');
+      result = {
+        available: hasImport || hasScrot || hasXdotool,
+        backend: hasImport || hasScrot || hasXdotool ? 'x11' : 'headless',
+        display,
+        hasImport,
+        hasScrot,
+        hasXdotool,
+        hasWmctrl,
+        hasXclip,
+        hasXsel,
+      };
     }
-    const hasImport = commandExists('import');
-    const hasScrot = commandExists('scrot');
-    const hasXdotool = commandExists('xdotool');
-    const hasWmctrl = commandExists('wmctrl');
-    const hasXclip = commandExists('xclip');
-    const hasXsel = commandExists('xsel');
-    return {
-      available: hasImport || hasScrot || hasXdotool,
-      backend: hasImport || hasScrot || hasXdotool ? 'x11' : 'headless',
-      display,
-      hasImport,
-      hasScrot,
-      hasXdotool,
-      hasWmctrl,
-      hasXclip,
-      hasXsel,
-    };
-  }
-  if (process.platform === 'win32') {
-    return {
+  } else if (process.platform === 'win32') {
+    result = {
       available: false,
       backend: 'windows',
     };
+  } else {
+    result = { available: false, backend: 'headless' };
   }
-  return { available: false, backend: 'headless' };
+  cachedHostGuiCaps.set(cacheKey, result);
+  return result;
 }
 
 function isValidUtf8Buffer(buf: Buffer): boolean {

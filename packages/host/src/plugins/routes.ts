@@ -154,7 +154,7 @@ export async function handlePluginRoutes(
     const health = await fetchAgyHealth(config, deps.agyRuntime, auth.user.id);
     let projects: unknown[] = [];
     if (health.online && health.hubOnline) {
-      const target = await resolveAgyTarget(config, deps.agyRuntime, auth.user.id);
+      const target = await resolveAgyTarget(config, deps.agyRuntime, auth.user.id, undefined, { preferDirectHttp: true });
       if (target?.kind === 'http') {
         projects = await listAgyProjects(target.url, { mountPrefix: AGY_REMOTE_MOUNT_PREFIX }).catch(() => []);
       }

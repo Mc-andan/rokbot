@@ -1130,7 +1130,7 @@ export class PluginEngine {
         return { output: { ok: false, error: `Unknown plugin control action: ${act}` }, isError: true };
       }
 
-      const target = await resolveAgyTarget(cfg, this.agyRuntime, userId);
+      const target = await resolveAgyTarget(cfg, this.agyRuntime, userId, undefined, { preferDirectHttp: true });
       if (!target || target.kind !== 'http') {
         return { output: { ok: false, error: 'agy-remote HTTP upstream unreachable' }, isError: true };
       }

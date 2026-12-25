@@ -18,6 +18,37 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.28',
+    date: '2026-12-25',
+    highlightsZh: [
+      '优化前后台切换与休眠唤醒后的 SSE 长连接恢复：支持零延迟唤醒退避队列、快速响应头超时检测与失效连接池清理。',
+      '修复切回前台后消息发送误卡「待发送队列」及重连后待发消息等待旧退避计时的问题，恢复在线即刻冲刷。',
+      'Host 端强化旧版迁移完整性并开启 SSE TCP Keep-Alive 与 NoDelay，加速连接状态感知。',
+    ],
+    highlightsEn: [
+      'Accelerated foreground/wake SSE reconnection with zero-delay backoff wakeups, fast header timeouts, and stale connection eviction.',
+      'Fixed outgoing messages stalling in the queued state right after foreground return and flushed pending outbox items immediately upon reconnect.',
+      'Hardened Host legacy migration completeness and enabled SSE TCP Keep-Alive & NoDelay for faster link recovery.',
+    ],
+    items: [
+      {
+        zh: '优化前后台切换与休眠唤醒后的 SSE 长连接恢复：支持零延迟唤醒退避队列、快速响应头超时检测与失效连接池清理。',
+        en: 'Accelerated foreground/wake SSE reconnection with zero-delay backoff wakeups, fast header timeouts, and stale connection eviction.',
+        platforms: ['all'],
+      },
+      {
+        zh: '修复切回前台后消息发送误卡「待发送队列」及重连后待发消息等待旧退避计时的问题，恢复在线即刻冲刷。',
+        en: 'Fixed outgoing messages stalling in the queued state right after foreground return and flushed pending outbox items immediately upon reconnect.',
+        platforms: ['all'],
+      },
+      {
+        zh: 'Host 端强化旧版迁移完整性并开启 SSE TCP Keep-Alive 与 NoDelay，加速连接状态感知。',
+        en: 'Hardened Host legacy migration completeness and enabled SSE TCP Keep-Alive & NoDelay for faster link recovery.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.27',
     date: '2026-12-25',
     highlightsZh: [

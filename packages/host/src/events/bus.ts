@@ -208,6 +208,8 @@ export class EventBus {
           )
         : null;
 
+    res.socket?.setNoDelay?.(true);
+    res.socket?.setKeepAlive?.(true, this.keepaliveMs);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -292,6 +294,8 @@ export class EventBus {
     lastEventId?: string | null;
   }): void {
     const { res, userId, deviceId, foreground, lastEventId } = params;
+    res.socket?.setNoDelay?.(true);
+    res.socket?.setKeepAlive?.(true, this.keepaliveMs);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -355,6 +359,8 @@ export class EventBus {
     userId: string,
     initialPayload?: unknown,
   ): void {
+    res.socket?.setNoDelay?.(true);
+    res.socket?.setKeepAlive?.(true, this.keepaliveMs);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',

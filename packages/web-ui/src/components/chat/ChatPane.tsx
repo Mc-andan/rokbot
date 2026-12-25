@@ -112,6 +112,8 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const entries = useChatStore((s) =>
     selectedAgentId ? (s.entriesByAgent[selectedAgentId] ?? EMPTY_ENTRIES) : EMPTY_ENTRIES,
   );
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const multiSelectMode = useChatStore((s) => s.multiSelectMode);
   const selectedEntryIds = useChatStore((s) => s.selectedEntryIds);
   const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
@@ -354,8 +356,9 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   }, [agent, openFindBar]);
 
   // Debounced server searchConversation(agentId, query) with local fallback if offline
+  const activeSearchAgentId = agent?.id ?? null;
   useEffect(() => {
-    if (!findOpen || !agent) return;
+    if (!findOpen || !activeSearchAgentId) return;
     const trimmed = findQuery.trim();
     if (!trimmed) {
       setFindHits([]);
@@ -370,7 +373,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     setFindError(null);
     const timer = setTimeout(() => {
       void api
-        .searchConversation(agent.id, trimmed)
+        .searchConversation(activeSearchAgentId, trimmed)
         .then((res) => {
           if (cancelled) return;
           const items = Array.isArray(res?.items) ? res.items : [];
@@ -386,7 +389,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
           // Local fallback across loaded entries if host RPC is unreachable
           const lower = trimmed.toLowerCase();
           const localHits: SearchConversationItem[] = [];
-          for (const e of entries) {
+          for (const e of entriesRef.current) {
             if (!e.id) continue;
             const raw = e as {
               content?: string;
@@ -418,7 +421,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [findOpen, findQuery, agent, entries, lang, setPendingJumpEntryId]);
+  }, [findOpen, findQuery, activeSearchAgentId, lang, setPendingJumpEntryId]);
 
   useEffect(() => {
     if (!findOpen || !findQuery.trim()) {

@@ -908,6 +908,7 @@ interface ChatState {
   entriesByAgent: Record<string, TolerantTranscriptEntry[]>;
   nextBeforeSeqByAgent: Record<string, number | null>;
   loadingInitialByAgent: Record<string, boolean>;
+  openingWindowByAgent: Record<string, boolean>;
   loadingOlderByAgent: Record<string, boolean>;
   unreadDividerEntryIdByAgent: Record<string, string | null>;
   optimisticByAgent: Record<string, OptimisticMessage[]>;
@@ -1042,6 +1043,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   entriesByAgent: {},
   nextBeforeSeqByAgent: {},
   loadingInitialByAgent: {},
+  openingWindowByAgent: {},
   loadingOlderByAgent: {},
   unreadDividerEntryIdByAgent: {},
   optimisticByAgent: {},
@@ -1151,6 +1153,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     const req = api.openAgentWindowed({ id: agentId, limit: 80 });
     openWindowInFlightByAgent.set(agentId, req);
+    set((cur) => ({
+      openingWindowByAgent: { ...cur.openingWindowByAgent, [agentId]: true },
+    }));
     try {
       const res = await req;
       const entries = normaliseTranscript(res.entries);
@@ -1189,6 +1194,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } finally {
       if (openWindowInFlightByAgent.get(agentId) === req) {
         openWindowInFlightByAgent.delete(agentId);
+        set((cur) => ({
+          openingWindowByAgent: { ...cur.openingWindowByAgent, [agentId]: false },
+        }));
       }
     }
   },
@@ -1247,6 +1255,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (!existingInFlight) {
           openWindowInFlightByAgent.set(agentId, req);
         }
+        set((cur) => ({
+          openingWindowByAgent: cur.openingWindowByAgent[agentId]
+            ? cur.openingWindowByAgent
+            : { ...cur.openingWindowByAgent, [agentId]: true },
+        }));
         try {
           const res = await req;
           if (openChatSeqByAgent.get(agentId) !== reqSeq) return;
@@ -1256,6 +1269,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         } finally {
           if (openWindowInFlightByAgent.get(agentId) === req) {
             openWindowInFlightByAgent.delete(agentId);
+          }
+          if (openChatSeqByAgent.get(agentId) === reqSeq || openWindowInFlightByAgent.get(agentId) === req) {
+            set((cur) => ({
+              openingWindowByAgent: { ...cur.openingWindowByAgent, [agentId]: false },
+            }));
           }
         }
       }
@@ -1398,7 +1416,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
 
     try {
-      const res = await api.getAgentTranscriptWindow({ id: agentId, beforeSeq, limit: 80 });
+      const res = await api.getAgentTranscriptWindow({ id: agentId, beforeSeq, limit: 120 });
       set((s) => {
         const existing = s.entriesByAgent[agentId] ?? [];
         const merged = mergeTranscriptEntries(existing, res.entries, 'prepend');

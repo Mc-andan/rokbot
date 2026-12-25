@@ -186,6 +186,7 @@ interface UiState {
   voiceCallMinimized: boolean;
   voiceCallFeedback: VoiceCallFeedbackState | null;
   pendingJumpEntryId: string | null;
+  pendingJumpSeq: number;
   composerSuggestionsVisible: boolean;
   botColorInChatEnabled: boolean;
   streamingReplies: boolean;
@@ -358,6 +359,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   voiceCallMinimized: false,
   voiceCallFeedback: null,
   pendingJumpEntryId: null,
+  pendingJumpSeq: 0,
   composerSuggestionsVisible: false,
   botColorInChatEnabled: readStoredBotColorInChat(),
   streamingReplies: (() => {
@@ -489,7 +491,11 @@ export const useUiStore = create<UiState>((set, get) => ({
     })),
   setVoiceCallMeta: (patch) => set(patch),
   setVoiceCallFeedback: (voiceCallFeedback) => set({ voiceCallFeedback }),
-  setPendingJumpEntryId: (pendingJumpEntryId) => set({ pendingJumpEntryId }),
+  setPendingJumpEntryId: (pendingJumpEntryId) =>
+    set((s) => ({
+      pendingJumpEntryId,
+      ...(pendingJumpEntryId ? { pendingJumpSeq: s.pendingJumpSeq + 1 } : {}),
+    })),
   setComposerSuggestionsVisible: (composerSuggestionsVisible) => set({ composerSuggestionsVisible }),
   setBotColorInChatEnabled: (botColorInChatEnabled) => {
     try {

@@ -389,4 +389,30 @@ describe('r79 SSE replay cap, provider idle timeout, and composing reset', () =>
     server.kernel.interruptAgentRun('main');
     expect((server.db.getAgentRecord('main')?.activeProgress as { phase?: string }).phase).toBe('waiting');
   });
+
+  it('SearchIndex indexes send-message object payloads and returns exact entryId', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-r80-search-'));
+    const server: HostServer = createHostServer({ dataDir: tmpDir, port: 0, forceDemoLlm: true, keepaliveMs: 10_000 });
+    server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const entry = server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'send-obj-77',
+      streaming: false,
+      message: { type: 'text', content: 'Deploy checkpoint alpha-zebra complete' },
+      timestampMs: Date.now(),
+    });
+    const res = server.db.searchTranscriptEntries({
+      agents: [server.db.getAgentRecord('main')!],
+      query: 'alpha-zebra',
+      limit: 10,
+      cursorOffset: 0,
+      singleAgentId: 'main',
+    });
+    expect(res.matches.some((m) => m.entryId === entry.id)).toBe(true);
+  });
 });

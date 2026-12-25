@@ -18,6 +18,37 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.27',
+    date: '2026-12-25',
+    highlightsZh: [
+      '设置结构精简重组：「外观与交互」移至第二栏，拆清账户、外观与通知分组。',
+      '独立拎出「流式回答」开关，置于「对话与流式」顶部，不再混入外观或会话列表设置。',
+      '优化云电脑 VNC 启动连接遮罩、超时与旧版回退；修复 Host 系统更新弹窗关闭回调并增强网络/OAuth 重试。',
+    ],
+    highlightsEn: [
+      'Reorganized Settings cleanly: moved Appearance & Interaction to the 2nd section and separated Account, Appearance, and Notifications.',
+      'Extracted Streaming Replies into a standalone card at the top of Chat & Streaming instead of burying it inside Appearance or Conversation List.',
+      'Improved cloud computer VNC connecting overlay, connect timeout, and legacy fallback; fixed Host system update modal close callback and hardened network/OAuth retries.',
+    ],
+    items: [
+      {
+        zh: '设置结构精简重组：「外观与交互」移至第二栏，拆清账户、外观与通知分组。',
+        en: 'Reorganized Settings cleanly: moved Appearance & Interaction to the 2nd section and separated Account, Appearance, and Notifications.',
+        platforms: ['all'],
+      },
+      {
+        zh: '独立拎出「流式回答」开关，置于「对话与流式」顶部，不再混入外观或会话列表设置。',
+        en: 'Extracted Streaming Replies into a standalone card at the top of Chat & Streaming instead of burying it inside Appearance or Conversation List.',
+        platforms: ['all'],
+      },
+      {
+        zh: '优化云电脑 VNC 启动连接遮罩、超时与旧版回退，并修复 Host 系统更新弹窗关闭回调。',
+        en: 'Improved cloud computer VNC connecting overlay, connect timeout, and legacy fallback, and fixed Host system update modal close callback.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.22',
     date: '2026-12-25',
     highlightsZh: [

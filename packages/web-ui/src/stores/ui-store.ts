@@ -58,6 +58,7 @@ export type SettingsAnchor =
   | 'models'
   | 'usage'
   | 'appearance'
+  | 'notifications'
   | 'autoreview'
   | 'connectors'
   | 'coding-workbench'

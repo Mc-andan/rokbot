@@ -938,7 +938,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div class="card" id="instaboxCard" style="margin-bottom:18px">' +
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">' +
       '<div><div style="font-size:15px;font-weight:600">' + t('一键接入 Instabox 云电脑', 'Connect Instabox Cloud Desktop') + '</div>' +
-      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('自动完成云电脑准备、安全网关部署、私有 18443 端口发布与边缘 Cookie 写入', 'One-click provisioning, loopback gateway install, private port publishing & edge cookie setup') + '</div></div>' +
+      '<div style="font-size:12.5px;color:var(--text-secondary)">' + t('自动部署新版 rokbot-box 容器（内置 Office 与反爬伪装）、回环安全网关、私有 18443 端口发布与边缘 Cookie；闲置时自动休眠不保活', 'Deploys native rokbot-box (with Office & anti-bot stealth), loopback gateway, private port & edge cookie; skips idle pings so VMs auto-suspend') + '</div></div>' +
       '<span class="badge badge-info">' + t('API Key 仅内存使用', 'API Key Memory-Only') + '</span>' +
       '</div>' +
       '<form id="instaboxOnboardForm">' +
@@ -962,6 +962,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
           '<div class="field-group"><label class="field-label">' + t('内存 (MiB)', 'Memory (MiB)') + '</label><input class="input" id="instaboxMem" type="number" min="1024" max="65536" value="8192" /></div>' +
           '<div class="field-group"><label class="field-label">' + t('网关端口', 'Gateway Port') + '</label><input class="input" id="instaboxPort" type="number" min="1024" max="65535" value="18443" /></div>' +
           '</div>' +
+          '<div class="field-group"><label class="field-label">' + t('Box 镜像（默认最新自研镜像）', 'Box Image (defaults to latest native image)') + '</label><input class="input mono" id="instaboxBoxImage" spellcheck="false" placeholder="ghcr.io/hongfaqiu/rokbot-box:latest" /></div>' +
           '<div class="grid-2">' +
           '<div class="field-group"><label class="field-label">' + t('接入后绑定到指定 Bot', 'Assign to Bot') + '</label><select class="select" id="instaboxAssignBot">' + ibBotOpts + '</select></div>' +
           '<div class="field-group"><label class="field-label">' + t('接入后分配给指定用户', 'Assign to User') + '</label><select class="select" id="instaboxAssignUser">' + ibUserOpts + '</select></div>' +
@@ -1289,6 +1290,8 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         var gp = Number((document.getElementById('instaboxPort') && document.getElementById('instaboxPort').value) || 18443);
         payload.spec = { vcpus: vc, memMiB: mm };
         payload.gatewayPort = gp;
+        var bi = document.getElementById('instaboxBoxImage') && document.getElementById('instaboxBoxImage').value.trim();
+        if (bi) payload.boxImage = bi;
         payload.setAsDefault = Boolean(document.getElementById('instaboxSetDefault') && document.getElementById('instaboxSetDefault').checked);
         var ab = document.getElementById('instaboxAssignBot') && document.getElementById('instaboxAssignBot').value;
         if (ab) payload.assignBotId = ab;

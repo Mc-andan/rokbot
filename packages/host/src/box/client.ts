@@ -117,6 +117,7 @@ export interface ForeverBoxStatus {
   hostname?: string;
   guiAvailable?: boolean;
   vncAvailable?: boolean;
+  idleProbeSkipped?: boolean;
   reason?: string;
   vncUrl: string;
   windows: { windowIndex: number; vncUrl: string; width?: number; height?: number }[];
@@ -459,6 +460,27 @@ export interface VncViewerRecord {
 }
 
 export type ScreenSeatMode = 'agent' | 'user' | 'shared';
+
+/**
+ * Identify Instabox cloud machines by explicit provider kind (including custom gateways)
+ * or by the `.instabox.tech` published port hostname suffix (matching PR #324).
+ */
+export function isInstaboxBoxTarget(
+  boxKind: RegisteredBoxKind | 'host' | 'none' | undefined,
+  endpoint?: { execBaseUrl?: string; windowBaseUrl?: string } | null,
+): boolean {
+  if (boxKind === 'instabox') return true;
+  for (const rawUrl of [endpoint?.execBaseUrl, endpoint?.windowBaseUrl]) {
+    if (!rawUrl) continue;
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      if (host.endsWith('.instabox.tech')) return true;
+    } catch {
+      // ignore malformed URL
+    }
+  }
+  return false;
+}
 
 export class BoxManager {
   private readonly vncTickets = new Map<string, VncTicketEntry>();
@@ -1609,9 +1631,26 @@ export class BoxManager {
     const ticket = this.issueVncTicket(agentId, slot, vncToken, { ...binding, ...(resolved.boxId ? { boxId: resolved.boxId } : {}) });
     const vncUrl = this.buildVncUrl(ticket, slot, slot === 'fork' ? vncToken : undefined);
 
-    const client = this.getClientForAgent(agentId, binding?.userId);
+    const isInstabox = isInstaboxBoxTarget(resolved.boxKind, resolved.endpoint);
+    const client = isInstabox ? null : this.getClientForAgent(agentId, binding?.userId);
     let state: ForeverBoxStatus['state'] = (row?.state as ForeverBoxStatus['state']) ?? 'stopped';
-    if (client) {
+    if (isInstabox) {
+      // Never send background/passive health pings to Instabox so idle machines can auto-suspend.
+      const regBox = resolved.boxId
+        ? this.getEffectiveRegistryState().boxes.find((b) => b.id === resolved.boxId)
+        : undefined;
+      if (regBox?.status === 'running') {
+        state = 'running';
+      } else if (regBox?.status === 'starting') {
+        state = 'starting';
+      } else if (regBox?.status === 'suspended' || regBox?.status === 'stopped') {
+        state = 'stopped';
+      } else if (row?.state === 'running' || row?.state === 'starting') {
+        state = row.state as ForeverBoxStatus['state'];
+      } else {
+        state = 'stopped';
+      }
+    } else if (client) {
       try {
         const h = await client.health(Boolean(resolved.endpoint?.token), 2500);
         state = h.ready ? 'running' : 'starting';
@@ -1650,6 +1689,7 @@ export class BoxManager {
       boxName: resolved.boxName ?? null,
       boxKind: resolved.boxKind,
       vncAvailable: Boolean(vncOrigin),
+      ...(isInstabox ? { idleProbeSkipped: true } : {}),
       vncUrl,
       windows: [{ windowIndex: 1, vncUrl, width: 1280, height: 800 }],
       imageUpdateAvailable: false,

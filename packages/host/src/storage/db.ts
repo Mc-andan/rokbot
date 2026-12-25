@@ -417,6 +417,31 @@ function buildCenteredSnippet(text: string, matchIdx: number, matchLen: number):
   return { snippet, matchStart, matchEnd };
 }
 
+const LEGACY_TASK_COUNTER_RE =
+  /^\d+\s*\/\s*\d+\s+tasks?\s+done(?:\s*\(\d+\s+for\s+review\))?$/i;
+
+export function formatTaskShortTitle(raw: string | null | undefined, maxChars = 36): string {
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(/\r?\n+/g, ' ')
+    .replace(/^\s*(?:[-*#>]+|\[\s*[xX ]?\s*\]|\d+[.)])\s+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxChars) return cleaned;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+}
+
+function pickLeadOpenTask(tasks: readonly AgentTaskRow[]): AgentTaskRow | null {
+  return (
+    tasks.find((t) => !t.done && t.status === 'in_progress') ??
+    tasks.find((t) => !t.done && t.status === 'for_review') ??
+    tasks.find((t) => !t.done && t.status === 'queued') ??
+    null
+  );
+}
+
 export class HostDatabase {
   readonly db: Database.Database;
   readonly dataDir: string;
@@ -1115,25 +1140,42 @@ export class HostDatabase {
       const liveWorkers = this.getLiveWorkersForAgent
         ? this.getLiveWorkersForAgent(rec.id).length
         : storedWorkers;
-      if (!rec.isRunning && liveWorkers === 0 && (ap.phase === 'working' || storedWorkers > 0)) {
-        const open = Number(ap.open ?? 0);
-        const blocked = Number(ap.blocked ?? 0);
-        const total = Number(ap.total ?? 0);
-        if (total <= 0 && open <= 0 && blocked <= 0) {
-          activeProgress = null;
-        } else {
-          activeProgress = {
-            ...ap,
+      const open = Number(ap.open ?? 0);
+      const blocked = Number(ap.blocked ?? 0);
+      if (open <= 0 && blocked <= 0 && liveWorkers === 0) {
+        activeProgress = null;
+      } else {
+        let next: Record<string, unknown> = { ...ap };
+        if (!rec.isRunning && liveWorkers === 0 && (ap.phase === 'working' || storedWorkers > 0)) {
+          next = {
+            ...next,
             phase: blocked > 0 ? 'blocked' : open > 0 ? 'waiting' : 'idle',
             runningWorkers: 0,
           };
+        } else if (this.getLiveWorkersForAgent && liveWorkers !== storedWorkers) {
+          next = {
+            ...next,
+            runningWorkers: liveWorkers,
+            ...(liveWorkers > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
+          };
         }
-      } else if (this.getLiveWorkersForAgent && liveWorkers !== storedWorkers) {
-        activeProgress = {
-          ...ap,
-          runningWorkers: liveWorkers,
-          ...(liveWorkers > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
-        };
+        const curSummary = typeof next.summary === 'string' ? next.summary.trim() : '';
+        const curTitle = typeof next.title === 'string' ? next.title.trim() : '';
+        if (
+          (open > 0 || blocked > 0) &&
+          (!curTitle || LEGACY_TASK_COUNTER_RE.test(curSummary))
+        ) {
+          const lead = pickLeadOpenTask(this.listAgentTasks(rec.id));
+          const shortTitle = formatTaskShortTitle(lead?.title, 36);
+          if (shortTitle) {
+            next = {
+              ...next,
+              title: shortTitle,
+              summary: shortTitle,
+            };
+          }
+        }
+        activeProgress = next;
       }
     }
 
@@ -1803,10 +1845,18 @@ export class HostDatabase {
     const total = done + open;
     const liveWorkers = this.getLiveWorkersForAgent?.(agentId) ?? [];
     const runningWorkers = liveWorkers.length;
+    const hasOpenTasks = open > 0 || blocked > 0;
     const phase: 'idle' | 'waiting' | 'working' | 'blocked' =
       blocked > 0 ? 'blocked' : agent.isRunning || runningWorkers > 0 ? 'working' : open > 0 ? 'waiting' : 'idle';
-    const summary =
-      total > 0
+    const leadTask = pickLeadOpenTask(tasks);
+    const shortTitle = leadTask
+      ? formatTaskShortTitle(leadTask.title, 36)
+      : liveWorkers.length > 0
+        ? formatTaskShortTitle(liveWorkers[0]!.title, 36)
+        : '';
+    const summary = shortTitle
+      ? shortTitle
+      : hasOpenTasks
         ? `${done}/${total} tasks done${blocked > 0 ? ` (${blocked} for review)` : ''}`
         : runningWorkers > 0
           ? `${runningWorkers} background worker${runningWorkers > 1 ? 's' : ''} running`
@@ -1814,8 +1864,17 @@ export class HostDatabase {
             ? 'Working'
             : 'Idle';
     const activeProgress =
-      total > 0 || agent.isRunning || runningWorkers > 0
-        ? { summary, phase, done, total, open, blocked, runningWorkers }
+      hasOpenTasks || runningWorkers > 0
+        ? {
+            ...(shortTitle ? { title: shortTitle } : {}),
+            summary,
+            phase,
+            done,
+            total,
+            open,
+            blocked,
+            runningWorkers,
+          }
         : null;
     this.updateAgentFields(agentId, { activeProgress });
     return activeProgress;

@@ -425,7 +425,17 @@ export function recoverInterruptedRuns(
     if (!ag.isRunning && !ag.isComposingMessage && !items) {
       if (ag.activeProgress && typeof ag.activeProgress === 'object') {
         const ap = ag.activeProgress as Record<string, unknown>;
-        if (ap.phase === 'working' || Number(ap.runningWorkers ?? 0) > 0) {
+        const noOpenTasks = Number(ap.open ?? 0) <= 0 && Number(ap.blocked ?? 0) <= 0;
+        const legacyCounterSummary =
+          typeof ap.summary === 'string' && /^\d+\s*\/\s*\d+\s+tasks?\s+done/i.test(ap.summary);
+        const missingTitle = typeof ap.title !== 'string' || !ap.title.trim();
+        if (
+          ap.phase === 'working' ||
+          Number(ap.runningWorkers ?? 0) > 0 ||
+          noOpenTasks ||
+          legacyCounterSummary ||
+          missingTitle
+        ) {
           db.recomputeActiveProgress(ag.id);
         }
       }

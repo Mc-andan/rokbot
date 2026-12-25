@@ -158,6 +158,9 @@ export const BoxScreensaver: React.FC<{
  * - Control toolbar: Copy (Ctrl+C), Paste (Ctrl+V), Quick Keys strip + sticky modifiers,
  *   Trackpad toggle, Recenter, `?` Shortcuts/Gestures Help modal, and `holdFrame` reconnect recovery.
  */
+const UNBRIDGED_VNC_FALLBACK_MS = 1_500;
+const INITIAL_CONNECT_TIMEOUT_MS = 12_000;
+
 export const CloudComputerModal: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const agents = useRosterStore((s) => s.agents);
@@ -186,6 +189,7 @@ export const CloudComputerModal: React.FC = () => {
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [watchHintActive, setWatchHintActive] = useState(false);
+  const [unbridgedLoaded, setUnbridgedLoaded] = useState(false);
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -229,6 +233,9 @@ export const CloudComputerModal: React.FC = () => {
   const focusProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bridgeReadyRef = useRef(false);
   const hasConnectedOnceRef = useRef(false);
+  const initialConnectTimedOutRef = useRef(false);
+  const unbridgedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerModeRef = useRef<VncPointerMode>(pointerMode);
   pointerModeRef.current = pointerMode;
   const viewOnlyResyncCountRef = useRef(0);
@@ -255,6 +262,17 @@ export const CloudComputerModal: React.FC = () => {
     if (focusProbeTimerRef.current) {
       clearTimeout(focusProbeTimerRef.current);
       focusProbeTimerRef.current = null;
+    }
+  }, []);
+
+  const clearConnectTimers = useCallback(() => {
+    if (unbridgedTimerRef.current) {
+      clearTimeout(unbridgedTimerRef.current);
+      unbridgedTimerRef.current = null;
+    }
+    if (initialConnectTimerRef.current) {
+      clearTimeout(initialConnectTimerRef.current);
+      initialConnectTimerRef.current = null;
     }
   }, []);
 
@@ -367,6 +385,9 @@ export const CloudComputerModal: React.FC = () => {
     setActiveWindowIndex(computerModal.windowIndex);
     setVncPhase('connecting');
     hasConnectedOnceRef.current = false;
+    initialConnectTimedOutRef.current = false;
+    setUnbridgedLoaded(false);
+    clearConnectTimers();
     setHoldFrameUrl(null);
     setLatencyMs(null);
     setWatchHintActive(false);
@@ -390,12 +411,13 @@ export const CloudComputerModal: React.FC = () => {
     void loadStatus(true);
     return () => {
       clearWatchHintTimer();
+      clearConnectTimers();
       if (focusProbeTimerRef.current) {
         clearTimeout(focusProbeTimerRef.current);
         focusProbeTimerRef.current = null;
       }
     };
-  }, [computerModal, loadStatus, clearWatchHintTimer]);
+  }, [computerModal, loadStatus, clearWatchHintTimer, clearConnectTimers]);
 
   // Reload status when SSE forever-box signal arrives
   useEffect(() => {
@@ -460,8 +482,38 @@ export const CloudComputerModal: React.FC = () => {
   useEffect(() => {
     bridgeReadyRef.current = false;
     hasConnectedOnceRef.current = false;
+    initialConnectTimedOutRef.current = false;
+    setUnbridgedLoaded(false);
+    clearConnectTimers();
     viewOnlyResyncCountRef.current = 0;
-  }, [stageVncSrc]);
+    return () => {
+      clearConnectTimers();
+    };
+  }, [stageVncSrc, clearConnectTimers]);
+
+  const isLiveForConnectTimer = Boolean(computerModal) && box?.state === 'running' && Boolean(stageVncSrc);
+  useEffect(() => {
+    if (initialConnectTimerRef.current) {
+      clearTimeout(initialConnectTimerRef.current);
+      initialConnectTimerRef.current = null;
+    }
+    if (!isLiveForConnectTimer || vncPhase !== 'connecting' || unbridgedLoaded) {
+      return;
+    }
+    initialConnectTimerRef.current = setTimeout(() => {
+      initialConnectTimerRef.current = null;
+      if (!hasConnectedOnceRef.current) {
+        initialConnectTimedOutRef.current = true;
+        setVncPhase('disconnected');
+      }
+    }, INITIAL_CONNECT_TIMEOUT_MS);
+    return () => {
+      if (initialConnectTimerRef.current) {
+        clearTimeout(initialConnectTimerRef.current);
+        initialConnectTimerRef.current = null;
+      }
+    };
+  }, [isLiveForConnectTimer, vncPhase, unbridgedLoaded, stageVncSrc]);
 
   // Listen to rokbotVnc postMessage updates from embedded noVNC iframe
   useEffect(() => {
@@ -480,6 +532,11 @@ export const CloudComputerModal: React.FC = () => {
       const wasBridgeReady = bridgeReadyRef.current;
       if (!wasBridgeReady) {
         bridgeReadyRef.current = true;
+        if (unbridgedTimerRef.current) {
+          clearTimeout(unbridgedTimerRef.current);
+          unbridgedTimerRef.current = null;
+        }
+        setUnbridgedLoaded(false);
         const wantInteractive = interactiveRef.current;
         postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !wantInteractive });
         postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: 'scale' });
@@ -508,10 +565,15 @@ export const CloudComputerModal: React.FC = () => {
         rawPhase === 'error'
       ) {
         if (rawPhase === 'connected' || rawPhase === 'reconnected') {
+          if (initialConnectTimerRef.current) {
+            clearTimeout(initialConnectTimerRef.current);
+            initialConnectTimerRef.current = null;
+          }
           hasConnectedOnceRef.current = true;
+          initialConnectTimedOutRef.current = false;
           setVncPhase('connected');
           setHoldFrameUrl(null);
-        } else if (rawPhase === 'disconnected' && !hasConnectedOnceRef.current) {
+        } else if (rawPhase === 'disconnected' && !hasConnectedOnceRef.current && !initialConnectTimedOutRef.current) {
           // Before the first successful connection noVNC already reports
           // `disconnected`; keep the connecting overlay up instead of
           // flashing the "connection lost" overlay.
@@ -520,11 +582,16 @@ export const CloudComputerModal: React.FC = () => {
           setVncPhase(rawPhase);
         }
       } else if (data.connected === true) {
+        if (initialConnectTimerRef.current) {
+          clearTimeout(initialConnectTimerRef.current);
+          initialConnectTimerRef.current = null;
+        }
         hasConnectedOnceRef.current = true;
+        initialConnectTimedOutRef.current = false;
         setVncPhase('connected');
         setHoldFrameUrl(null);
       } else if (data.connected === false) {
-        setVncPhase(hasConnectedOnceRef.current ? 'disconnected' : 'connecting');
+        setVncPhase(hasConnectedOnceRef.current || initialConnectTimedOutRef.current ? 'disconnected' : 'connecting');
       }
 
       if (typeof data.viewOnly === 'boolean' && data.connected === true) {
@@ -823,6 +890,10 @@ export const CloudComputerModal: React.FC = () => {
   };
 
   const handleRecoverConnection = () => {
+    clearConnectTimers();
+    hasConnectedOnceRef.current = false;
+    initialConnectTimedOutRef.current = false;
+    setUnbridgedLoaded(false);
     setVncPhase('connecting');
     postVncCmd({ rokbotVncCmd: 'reconnect' });
     setReloadNonce((n) => n + 1);
@@ -924,7 +995,7 @@ export const CloudComputerModal: React.FC = () => {
   const isError = box?.state === 'error' || vncPhase === 'error';
   const showHoldFrameOverlay =
     isLive && (vncPhase === 'reconnecting' || vncPhase === 'disconnected' || vncPhase === 'error');
-  const showConnectingOverlay = isLive && vncPhase === 'connecting';
+  const showConnectingOverlay = isLive && vncPhase === 'connecting' && !unbridgedLoaded;
   const hasActiveHandoff = Boolean(box?.handoff);
   const subjectLabel = agent?.name ? `${agent.name}` : bi('桌面', 'desktop', lang);
   const windows = box?.windows ?? [];
@@ -1084,6 +1155,17 @@ export const CloudComputerModal: React.FC = () => {
                       rokbotVncCmd: 'probeFirstPaint',
                       points: VNC_FIVE_POINT_PROBE_RATIOS,
                     });
+                    if (!bridgeReadyRef.current) {
+                      if (unbridgedTimerRef.current) {
+                        clearTimeout(unbridgedTimerRef.current);
+                      }
+                      unbridgedTimerRef.current = setTimeout(() => {
+                        unbridgedTimerRef.current = null;
+                        if (!bridgeReadyRef.current) {
+                          setUnbridgedLoaded(true);
+                        }
+                      }, UNBRIDGED_VNC_FALLBACK_MS);
+                    }
                     if (wantInteractive) {
                       focusRemoteCanvas();
                     } else {

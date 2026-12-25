@@ -518,6 +518,90 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
     }
   });
 
+  it('CloudComputerModal drops the connecting overlay for unbridged legacy hosts after iframe load', async () => {
+    vi.spyOn(api, 'getForeverBoxStatus').mockResolvedValue({
+      agentId: 'bot-legacy-unbridged',
+      state: 'running',
+      vncUrl: '/vnc/desktop/vnc.html?ticket=legacy-1',
+    });
+    const origResolve = api.transport.resolveVncUrl;
+    api.transport.resolveVncUrl = vi.fn(async (p: string) => `http://127.0.0.1:18990${p}`);
+
+    vi.useFakeTimers();
+    try {
+      useUiStore.getState().openComputerModal('bot-legacy-unbridged', { initialInteractive: false });
+      render(<CloudComputerModal />);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const iframe = screen.getByTestId('novnc-iframe');
+      expect(screen.getByTestId('computer-connecting-overlay')).toBeInTheDocument();
+
+      fireEvent.load(iframe);
+      act(() => {
+        vi.advanceTimersByTime(1600);
+      });
+      expect(screen.queryByTestId('computer-connecting-overlay')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('computer-hold-frame-overlay')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      api.transport.resolveVncUrl = origResolve;
+    }
+  });
+
+  it('CloudComputerModal falls back to the disconnected overlay when initial connect times out', async () => {
+    vi.spyOn(api, 'getForeverBoxStatus').mockResolvedValue({
+      agentId: 'bot-timeout',
+      state: 'running',
+      vncUrl: '/vnc/desktop/vnc.html?ticket=timeout-1',
+    });
+    const origResolve = api.transport.resolveVncUrl;
+    api.transport.resolveVncUrl = vi.fn(async (p: string) => `http://127.0.0.1:18990${p}`);
+
+    vi.useFakeTimers();
+    try {
+      useUiStore.getState().openComputerModal('bot-timeout', { initialInteractive: false });
+      render(<CloudComputerModal />);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByTestId('novnc-iframe')).toBeInTheDocument();
+      expect(screen.getByTestId('computer-connecting-overlay')).toBeInTheDocument();
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { rokbotVnc: 1, phase: 'disconnected', connected: false },
+          }),
+        );
+      });
+      expect(screen.getByTestId('computer-connecting-overlay')).toBeInTheDocument();
+      expect(screen.queryByTestId('computer-hold-frame-overlay')).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(12500);
+      });
+      expect(screen.queryByTestId('computer-connecting-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('computer-hold-frame-overlay')).toBeInTheDocument();
+
+      // Subsequent pre-connect disconnected events keep the hold-frame overlay visible
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { rokbotVnc: 1, phase: 'disconnected', connected: false },
+          }),
+        );
+      });
+      expect(screen.queryByTestId('computer-connecting-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('computer-hold-frame-overlay')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      api.transport.resolveVncUrl = origResolve;
+    }
+  });
+
   it('withVncQueryParams preserves leading slash on /vnc/*/websockify and repairs stripped paths', () => {
     const preserved = withVncQueryParams(
       '/vnc/fork/vnc.html?path=%2Fvnc%2Ffork%2Fwebsockify%3Ftoken%3D9%26ticket%3Dabc&ticket=abc',

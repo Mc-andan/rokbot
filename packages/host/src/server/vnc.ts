@@ -2349,7 +2349,7 @@ export function injectVncEmbedBridge(html: string): string {
  * path back to a single slash; never rewrite arbitrary protocol-relative URLs.
  */
 export function normalizeVncUpgradeUrl(rawUrl: string | undefined | null): string {
-  return rawUrl ? rawUrl.replace(/^\/\/(?=vnc\/(?:desktop|fork)\/websockify(?:\?|$))/, '/') : (rawUrl ?? '/');
+  return rawUrl ? rawUrl.replace(/^\/\/(?=vnc\/(?:desktop|fork)\/websockify(?:\?|$))/, '/') : '/';
 }
 
 export function parseVncPath(rawPathname: string): { slot: 'desktop' | 'fork'; asset: string; isWs: boolean } | null {

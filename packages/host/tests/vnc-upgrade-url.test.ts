@@ -20,5 +20,7 @@ describe('normalizeVncUpgradeUrl', () => {
     expect(normalizeVncUpgradeUrl('//evil.example/x')).toBe('//evil.example/x');
     expect(normalizeVncUpgradeUrl('//vnc/desktop/other')).toBe('//vnc/desktop/other');
     expect(normalizeVncUpgradeUrl(undefined)).toBe('/');
+    expect(normalizeVncUpgradeUrl(null)).toBe('/');
+    expect(normalizeVncUpgradeUrl('')).toBe('/');
   });
 });

@@ -18,6 +18,37 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.29',
+    date: '2026-12-25',
+    highlightsZh: [
+      '修复桌面端与 Web 端切换 Bot 会话时的 keep-alive 列表空白问题（Virtuoso epoch 重建与激活滚动恢复、工具尾部自动回填），并在切换后保留已加载的历史消息。',
+      'Host v0.1.21 支持重启后自动恢复中断与排队中的任务并修复悬挂工具调用；新增按可见消息计数的转录窗口、task_key 兼容匹配与工具异常隔离。',
+      'Host v0.1.21 缓冲纯空白流式分片以消除空气泡，迁移时跳过旧版空白草稿 Bot，并完整保留全局与用户级自定义常用语。',
+    ],
+    highlightsEn: [
+      'Fixed keep-alive <Virtuoso> blank screens when switching Bots (epoch remount guard, activation scroll recovery, auto-backfill for tool-only tails) and preserved loaded older history across chat switches.',
+      'Host v0.1.21 auto-resumes interrupted and queued turns on restart with dangling tool-call repair; added display-aware transcript windowing, task_key matching for tracked tasks, and safe tool error containment.',
+      'Host v0.1.21 buffers blank streaming chunks to eliminate empty bubbles, skips legacy blank draft bots during migration, and preserves custom quick phrases across global and per-user scopes.',
+    ],
+    items: [
+      {
+        zh: '修复桌面端与 Web 端切换 Bot 会话时的 keep-alive 列表空白问题（Virtuoso epoch 重建与激活滚动恢复、工具尾部自动回填），并在切换后保留已加载的历史消息。',
+        en: 'Fixed keep-alive <Virtuoso> blank screens when switching Bots (epoch remount guard, activation scroll recovery, auto-backfill for tool-only tails) and preserved loaded older history across chat switches.',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: 'Host v0.1.21 支持重启后自动恢复中断与排队中的任务并修复悬挂工具调用；新增按可见消息计数的转录窗口、task_key 兼容匹配与工具异常隔离。',
+        en: 'Host v0.1.21 auto-resumes interrupted and queued turns on restart with dangling tool-call repair; added display-aware transcript windowing, task_key matching for tracked tasks, and safe tool error containment.',
+        platforms: ['all'],
+      },
+      {
+        zh: 'Host v0.1.21 缓冲纯空白流式分片以消除空气泡，迁移时跳过旧版空白草稿 Bot，并完整保留全局与用户级自定义常用语。',
+        en: 'Host v0.1.21 buffers blank streaming chunks to eliminate empty bubbles, skips legacy blank draft bots during migration, and preserves custom quick phrases across global and per-user scopes.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.28',
     date: '2026-12-25',
     highlightsZh: [

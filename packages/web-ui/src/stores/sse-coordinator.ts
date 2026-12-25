@@ -277,6 +277,10 @@ export function startRealtimeSync(): Unsub {
     },
 
     onEvent: (env) => {
+      if (useSessionStore.getState().connectionState !== 'open') {
+        useSessionStore.getState().setConnectionState('open');
+        useSessionStore.getState().markSessionActive();
+      }
       switch (env.channel) {
         case 'agents': {
           const incoming = env.payload.agents;

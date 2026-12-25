@@ -2737,7 +2737,7 @@ async function main(): Promise<void> {
     const inactiveMs = windowInactiveAtMs > 0 ? Date.now() - windowInactiveAtMs : 0;
     windowInactiveAtMs = 0;
     hostBridge.setForeground(true);
-    if (inactiveMs >= 30_000) {
+    if (inactiveMs >= 5 * 60_000 || (inactiveMs >= 30_000 && !hostBridge.isEventsStreamHealthy(20_000))) {
       void tailcat.ensureHealthyOnWake().catch(() => undefined);
     }
     notificationDecider.setWindowFocused(true);

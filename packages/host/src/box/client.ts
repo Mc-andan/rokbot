@@ -236,9 +236,11 @@ export class BoxdClient implements BoxClientLike {
   }
 
   async exec(req: BoxdExecRequest): Promise<BoxdExecResult> {
+    const httpTimeoutMs = Math.max(30_000, (req.timeoutMs ?? 120_000) + 30_000);
     return this.requestJson<BoxdExecResult>(this.endpoint.execBaseUrl, '/v1/exec', {
       method: 'POST',
       body: JSON.stringify(req),
+      signal: AbortSignal.timeout(httpTimeoutMs),
     });
   }
 

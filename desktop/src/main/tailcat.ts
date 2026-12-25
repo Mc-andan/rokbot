@@ -316,7 +316,7 @@ export class TailcatManager {
     this.onReady = cb;
   }
 
-  async ensureHealthyOnWake(probeTimeoutMs = 1_500): Promise<boolean> {
+  async ensureHealthyOnWake(probeTimeoutMs = 3_000): Promise<boolean> {
     if (!this.enabled || !this.activeLink) return false;
     if (this.wakeProbeInFlight) {
       return await this.wakeProbeInFlight;

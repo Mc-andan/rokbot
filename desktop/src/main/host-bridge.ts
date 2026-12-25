@@ -179,6 +179,10 @@ class ManagedSseStream {
     return this.running;
   }
 
+  isOpen(): boolean {
+    return this.open;
+  }
+
   isStale(maxIdleMs = 20_000): boolean {
     return !this.open || this.lastActivityAt === 0 || Date.now() - this.lastActivityAt >= maxIdleMs;
   }
@@ -564,6 +568,11 @@ export class HostBridge {
     return this.fetchImpl;
   }
 
+  isEventsStreamHealthy(maxIdleMs = 20_000): boolean {
+    const events = this.streams.get('events');
+    return Boolean(events && events.isOpen() && !events.isStale(maxIdleMs));
+  }
+
   setForeground(focused: boolean): void {
     const next = Boolean(focused);
     const changed = this.foreground !== next;
@@ -575,13 +584,12 @@ export class HostBridge {
       }
       return;
     }
-    const bgMs = this.backgroundedAtMs > 0 ? Date.now() - this.backgroundedAtMs : 0;
     this.backgroundedAtMs = 0;
     if (changed) {
       this.streams.get('notifications')?.restart();
     }
     const events = this.streams.get('events');
-    if (events && (events.isStale(20_000) || bgMs >= 30_000)) {
+    if (events && events.isStale(20_000)) {
       events.restart();
     }
   }
@@ -1212,6 +1220,11 @@ export class HostBridge {
       existing.start();
     } else if (stream === 'events' && Array.isArray(channels) && channels.length > 0) {
       existing.restart();
+    } else if (!existing.isOpen()) {
+      existing.restart();
+    } else {
+      const cached = this.streamStates.get(stream);
+      if (cached) this.onConnectionChange?.(cached);
     }
   }
 

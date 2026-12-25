@@ -944,19 +944,22 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const autoBackfillRef = useRef<{ agentId: string; count: number }>({ agentId, count: 0 });
   if (autoBackfillRef.current.agentId !== agentId) {
     autoBackfillRef.current = { agentId, count: 0 };
+  } else if (transcriptRows.length > 0 && autoBackfillRef.current.count !== 0) {
+    autoBackfillRef.current.count = 0;
   }
   useEffect(() => {
     if (
+      isActive &&
       entries.length > 0 &&
-      renderItems.length === 0 &&
+      transcriptRows.length === 0 &&
       nextBeforeSeq !== null &&
       !loadingOlder &&
-      autoBackfillRef.current.count < 4
+      autoBackfillRef.current.count < 6
     ) {
       autoBackfillRef.current.count += 1;
       void loadOlder(agentId);
     }
-  }, [agentId, entries.length, renderItems.length, nextBeforeSeq, loadingOlder, loadOlder]);
+  }, [isActive, agentId, entries.length, transcriptRows.length, nextBeforeSeq, loadingOlder, loadOlder]);
 
   // Force-scroll immediately on user send even if scrolled up, clean monotonic settle (zero double-bounce)
   useLayoutEffect(() => {

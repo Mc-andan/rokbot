@@ -422,7 +422,15 @@ export function recoverInterruptedRuns(
 
   for (const ag of agents) {
     const items = itemsByAgent.get(ag.id);
-    if (!ag.isRunning && !ag.isComposingMessage && !items) continue;
+    if (!ag.isRunning && !ag.isComposingMessage && !items) {
+      if (ag.activeProgress && typeof ag.activeProgress === 'object') {
+        const ap = ag.activeProgress as Record<string, unknown>;
+        if (ap.phase === 'working' || Number(ap.runningWorkers ?? 0) > 0) {
+          db.recomputeActiveProgress(ag.id);
+        }
+      }
+      continue;
+    }
 
     // 1. Repair dangling tool-call entries left in running status or without a matching tool-result
     const tailEntries = db.getTranscriptTail(ag.id, undefined, 40).entries;
@@ -601,6 +609,10 @@ export function recoverInterruptedRuns(
       isRunning: false,
       isComposingMessage: false,
     });
+    const syncedUpdated =
+      updated && (updated.activeProgress !== null || db.listAgentTasks(ag.id).length > 0)
+        ? (db.recomputeActiveProgress(ag.id), db.getAgentRecord(ag.id) ?? updated)
+        : updated;
 
     if (needsTurnEnded) {
       const suffix = crashLoopBlocked
@@ -624,10 +636,10 @@ export function recoverInterruptedRuns(
       );
     }
 
-    if (updated) {
+    if (syncedUpdated) {
       bus.publish(
         'agent-upserted',
-        { activeAgentId: ag.id, agent: db.toAgentSummary(updated, true) },
+        { activeAgentId: ag.id, agent: db.toAgentSummary(syncedUpdated, true) },
         { ownerUserId: ag.ownerUserId, agentId: ag.id },
       );
     }

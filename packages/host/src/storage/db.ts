@@ -429,6 +429,16 @@ export class HostDatabase {
   readonly snapshotEpoch: number = Date.now();
   private snapshotSeqCounter = 0;
   onTaskCompleted?: (agentId: string, task: { id: string; title: string; status: string }) => void;
+  getLiveWorkersForAgent?: (agentId: string) => Array<{
+    kind: string;
+    workId: string;
+    title: string;
+    status: string;
+    elapsedMs: number;
+    toolCallCount: number;
+    lastActivity: string;
+    stalled: boolean;
+  }>;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -1095,6 +1105,38 @@ export class HostDatabase {
     const pendingAction = derivePendingAction(tail, Date.now());
     const memberIds = rec.isGroup ? this.getGroupMemberIds(rec.id) : [];
 
+    let activeProgress = rec.activeProgress;
+    if (activeProgress && typeof activeProgress === 'object') {
+      const ap = activeProgress as Record<string, unknown>;
+      const storedWorkers =
+        typeof ap.runningWorkers === 'number' && Number.isFinite(ap.runningWorkers)
+          ? ap.runningWorkers
+          : 0;
+      const liveWorkers = this.getLiveWorkersForAgent
+        ? this.getLiveWorkersForAgent(rec.id).length
+        : storedWorkers;
+      if (!rec.isRunning && liveWorkers === 0 && (ap.phase === 'working' || storedWorkers > 0)) {
+        const open = Number(ap.open ?? 0);
+        const blocked = Number(ap.blocked ?? 0);
+        const total = Number(ap.total ?? 0);
+        if (total <= 0 && open <= 0 && blocked <= 0) {
+          activeProgress = null;
+        } else {
+          activeProgress = {
+            ...ap,
+            phase: blocked > 0 ? 'blocked' : open > 0 ? 'waiting' : 'idle',
+            runningWorkers: 0,
+          };
+        }
+      } else if (this.getLiveWorkersForAgent && liveWorkers !== storedWorkers) {
+        activeProgress = {
+          ...ap,
+          runningWorkers: liveWorkers,
+          ...(liveWorkers > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
+        };
+      }
+    }
+
     return {
       id: rec.id,
       name: rec.name,
@@ -1132,7 +1174,7 @@ export class HostDatabase {
       lastActivityAt: rec.lastActivityAtMs || rec.updatedAtMs,
       awaitingUserResponse: rec.awaitingUserResponse,
       pendingAction,
-      activeProgress: rec.activeProgress,
+      activeProgress,
       notificationsEnabled: rec.notificationsEnabled,
       notifyOnUpdatesEnabled: rec.notifyOnUpdatesEnabled,
       isHiddenFromSidebar: rec.isHiddenFromSidebar,
@@ -1759,17 +1801,20 @@ export class HostDatabase {
     const blocked = tasks.filter((t) => t.status === 'for_review').length;
     const open = tasks.filter((t) => t.status === 'queued' || t.status === 'in_progress' || t.status === 'for_review').length;
     const total = done + open;
-    const runningWorkers = 0;
+    const liveWorkers = this.getLiveWorkersForAgent?.(agentId) ?? [];
+    const runningWorkers = liveWorkers.length;
     const phase: 'idle' | 'waiting' | 'working' | 'blocked' =
       blocked > 0 ? 'blocked' : agent.isRunning || runningWorkers > 0 ? 'working' : open > 0 ? 'waiting' : 'idle';
     const summary =
       total > 0
         ? `${done}/${total} tasks done${blocked > 0 ? ` (${blocked} for review)` : ''}`
-        : agent.isRunning
-          ? 'Working'
-          : 'Idle';
+        : runningWorkers > 0
+          ? `${runningWorkers} background worker${runningWorkers > 1 ? 's' : ''} running`
+          : agent.isRunning
+            ? 'Working'
+            : 'Idle';
     const activeProgress =
-      total > 0 || agent.isRunning
+      total > 0 || agent.isRunning || runningWorkers > 0
         ? { summary, phase, done, total, open, blocked, runningWorkers }
         : null;
     this.updateAgentFields(agentId, { activeProgress });
@@ -1781,6 +1826,7 @@ export class HostDatabase {
     if (!agent) return null;
     const tasks = this.listAgentTasks(agentId);
     const activeProgress = this.recomputeActiveProgress(agentId);
+    const workers = this.getLiveWorkersForAgent?.(agentId) ?? [];
     const activity = tasks.slice(0, 10).map((t) => ({
       kind: 'task',
       label: `${t.title} (${t.status})`,
@@ -1792,16 +1838,7 @@ export class HostDatabase {
       isRunning: agent.isRunning,
       activeProgress,
       tasks,
-      workers: [] as {
-        kind: string;
-        workId: string;
-        title: string;
-        status: string;
-        elapsedMs: number;
-        toolCallCount: number;
-        lastActivity: string;
-        stalled: boolean;
-      }[],
+      workers,
       activity,
     };
   }
@@ -1813,8 +1850,17 @@ export class HostDatabase {
       const tasks = this.listAgentTasks(ag.id);
       const openTaskCount = tasks.filter((t) => t.status === 'queued' || t.status === 'in_progress' || t.status === 'for_review').length;
       const blockedTaskCount = tasks.filter((t) => t.status === 'for_review').length;
-      const activeProgress = tasks.length > 0 || ag.isRunning ? this.recomputeActiveProgress(ag.id) : ag.activeProgress;
-      if (ag.isRunning || tasks.length > 0 || activeProgress) {
+      const runningWorkerCount = (this.getLiveWorkersForAgent?.(ag.id) ?? []).length;
+      const hasStaleWorking = Boolean(
+        ag.activeProgress &&
+          typeof ag.activeProgress === 'object' &&
+          (ag.activeProgress as { phase?: unknown }).phase === 'working',
+      );
+      const activeProgress =
+        tasks.length > 0 || ag.isRunning || runningWorkerCount > 0 || hasStaleWorking
+          ? this.recomputeActiveProgress(ag.id)
+          : ag.activeProgress;
+      if (ag.isRunning || tasks.length > 0 || runningWorkerCount > 0 || activeProgress) {
         items.push({
           agentId: ag.id,
           name: ag.name,
@@ -1822,7 +1868,7 @@ export class HostDatabase {
           isGroup: ag.isGroup,
           openTaskCount,
           blockedTaskCount,
-          runningWorkerCount: 0,
+          runningWorkerCount,
           activeProgress: activeProgress ?? null,
         });
       }

@@ -252,4 +252,138 @@ describe('r78 Desktop fast foreground/wake reconnect', () => {
     );
     expect(startForwardSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('HostBridge.setForeground(true) keeps a healthy /events stream open after >= 35s unfocused', async () => {
+    let eventsOpenCount = 0;
+    const mockFetch = vi.fn(async (url, init?: RequestInit) => {
+      const s = String(url);
+      if (s.includes('/events') && !s.includes('/notifications/events')) {
+        eventsOpenCount += 1;
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const enc = new TextEncoder();
+          controller.enqueue(enc.encode(':ping\n\n'));
+          const iv = setInterval(() => {
+            try {
+              controller.enqueue(enc.encode(':ping\n\n'));
+            } catch {
+              clearInterval(iv);
+            }
+          }, 10_000);
+          init?.signal?.addEventListener('abort', () => {
+            clearInterval(iv);
+            try {
+              controller.close();
+            } catch {
+              // ignore
+            }
+          });
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as unknown as typeof fetch;
+
+    const bridge = new HostBridge({
+      store: makeStore(),
+      platform: 'darwin',
+      clientDeviceId: 'cli-1',
+      fetchImpl: mockFetch,
+      sleepFn: () => new Promise<void>(() => {}),
+    });
+
+    vi.useFakeTimers();
+    try {
+      bridge.ensureStream('events');
+      bridge.ensureStream('notifications');
+      await vi.advanceTimersByTimeAsync(20);
+      expect(eventsOpenCount).toBe(1);
+      expect(bridge.isEventsStreamHealthy(20_000)).toBe(true);
+
+      bridge.setForeground(false);
+      await vi.advanceTimersByTimeAsync(35_000);
+      bridge.setForeground(true);
+      await vi.advanceTimersByTimeAsync(20);
+
+      expect(eventsOpenCount).toBe(1);
+      expect(bridge.isEventsStreamHealthy(20_000)).toBe(true);
+    } finally {
+      bridge.stopAllStreams();
+      vi.useRealTimers();
+    }
+  });
+
+  it('HostBridge.ensureStream re-emits open state when healthy and restarts immediately when not open', async () => {
+    const connStates: Array<{ stream: string; state: string }> = [];
+    let attempt = 0;
+    let releaseSleep!: () => void;
+
+    const mockFetch = vi.fn(async (_url, init?: RequestInit) => {
+      attempt += 1;
+      if (attempt === 2) {
+        throw new Error('temporary drop');
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(':ping\n\n'));
+          init?.signal?.addEventListener('abort', () => {
+            try {
+              controller.close();
+            } catch {
+              // ignore
+            }
+          });
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as unknown as typeof fetch;
+
+    const bridge = new HostBridge({
+      store: makeStore(),
+      platform: 'darwin',
+      clientDeviceId: 'cli-1',
+      fetchImpl: mockFetch,
+      sleepFn: (_ms, signal) =>
+        new Promise<void>((resolve) => {
+          releaseSleep = resolve;
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        }),
+      onConnectionChange: (st) => {
+        if (st.stream === 'events') connStates.push({ stream: st.stream, state: st.state });
+      },
+    });
+
+    const waitFor = async (pred: () => boolean, label: string) => {
+      const deadline = Date.now() + 1000;
+      while (!pred()) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    try {
+      // 1. Open stream -> calling ensureStream('events') re-emits cached 'open' without restarting
+      bridge.ensureStream('events');
+      await waitFor(() => bridge.isEventsStreamHealthy(20_000), 'initial open');
+      const opensBefore = connStates.filter((s) => s.state === 'open').length;
+      bridge.ensureStream('events');
+      expect(connStates.filter((s) => s.state === 'open').length).toBe(opensBefore + 1);
+      expect(attempt).toBe(1);
+
+      // 2. Force drop -> attempt 2 throws and enters sleep; calling ensureStream('events') wakes and opens attempt 3
+      bridge.restartStreams();
+      await waitFor(() => attempt === 2 && typeof releaseSleep === 'function', 'backoff sleep');
+      bridge.ensureStream('events');
+      await waitFor(() => attempt === 3 && bridge.isEventsStreamHealthy(20_000), 'recovered open');
+      expect(attempt).toBe(3);
+    } finally {
+      bridge.stopAllStreams();
+    }
+  });
 });

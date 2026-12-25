@@ -487,6 +487,7 @@ export class AgentKernel {
         const skipWake = this.backgroundWakeSkip.delete(record.id);
         if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
           this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
+          this.syncActiveProgress(record.conversationAgentId, { publish: true });
         }
         if (!this.db.db.open) return;
         const conv = this.db.getAgentRecord(record.conversationAgentId);
@@ -540,6 +541,31 @@ export class AgentKernel {
         }
       },
     });
+    this.db.getLiveWorkersForAgent = (agentId: string) => {
+      const now = Date.now();
+      const runningSubs = this.subagents
+        .listRunningSubagents(agentId)
+        .filter((r) => r.background);
+      const ledgerByWorkId = new Map(
+        this.pendingWorkLedger
+          .listLiveWork(agentId)
+          .filter((w) => w.kind !== 'turn')
+          .map((w) => [w.workId, w]),
+      );
+      return runningSubs.map((r) => {
+        const entry = ledgerByWorkId.get(r.id);
+        return {
+          kind: 'subagent',
+          workId: r.id,
+          title: r.prompt.slice(0, 120) || r.subagentType,
+          status: 'running',
+          elapsedMs: Math.max(0, now - r.startedAtMs),
+          toolCallCount: entry?.toolCallCount ?? r.stepsCompleted,
+          lastActivity: entry?.lastActivity ?? r.subagentType,
+          stalled: false,
+        };
+      });
+    };
     this.groupOrchestrator = new GroupOrchestrator(db, 4);
     this.proactive = new ProactiveEngine(db);
     this.proactive.setTriggerHandler(async (agentId, userId, promptHint) => {
@@ -1339,6 +1365,25 @@ export class AgentKernel {
     return row ? (JSON.parse(row.response_json) as { accepted: boolean }) : null;
   }
 
+  private syncActiveProgress(agentId: string, opts: { publish?: boolean } = {}): AgentRecord | null {
+    if (!this.db.db.open) return null;
+    const current = this.db.getAgentRecord(agentId);
+    if (!current) return null;
+    const hasLiveWorkers = (this.db.getLiveWorkersForAgent?.(agentId).length ?? 0) > 0;
+    if (current.activeProgress !== null || hasLiveWorkers || this.db.listAgentTasks(agentId).length > 0) {
+      this.db.recomputeActiveProgress(agentId);
+    }
+    const latest = this.db.getAgentRecord(agentId);
+    if (opts.publish && latest) {
+      this.bus.publish(
+        'agent-upserted',
+        { activeAgentId: agentId, agent: this.db.toAgentSummary(latest, false) },
+        { ownerUserId: latest.ownerUserId, agentId },
+      );
+    }
+    return latest;
+  }
+
   interruptAgentRun(agentId: string): { accepted: true } {
     this.onboardingInFlight.delete(agentId);
     const ac = this.activeAborts.get(agentId);
@@ -1353,11 +1398,12 @@ export class AgentKernel {
       isRunning: false,
       isComposingMessage: false,
     });
-    if (updated) {
+    const synced = this.syncActiveProgress(agentId) ?? updated;
+    if (synced) {
       this.bus.publish(
         'agent-upserted',
-        { activeAgentId: agentId, agent: this.db.toAgentSummary(updated, false) },
-        { ownerUserId: updated.ownerUserId, agentId },
+        { activeAgentId: agentId, agent: this.db.toAgentSummary(synced, false) },
+        { ownerUserId: synced.ownerUserId, agentId },
       );
     }
     return { accepted: true };
@@ -1454,10 +1500,11 @@ export class AgentKernel {
     );
 
     const runningRec = this.db.updateAgentFields(agentId, { isRunning: true });
-    if (runningRec) {
+    const syncedRunning = this.syncActiveProgress(agentId) ?? runningRec;
+    if (syncedRunning) {
       this.bus.publish(
         'agent-upserted',
-        { activeAgentId: agentId, agent: this.db.toAgentSummary(runningRec, false) },
+        { activeAgentId: agentId, agent: this.db.toAgentSummary(syncedRunning, false) },
         { ownerUserId: agent.ownerUserId, agentId },
       );
     }
@@ -1549,13 +1596,14 @@ export class AgentKernel {
       lastActivityAtMs: endMs,
       ...(shouldUnread ? { hasUnread: true, unreadCount: (latest?.unreadCount ?? 0) + 1 } : {}),
     });
+    const syncedFinal = this.syncActiveProgress(agentId) ?? finalRec;
 
-    if (finalRec) {
-      const summary = this.db.toAgentSummary(finalRec, false);
+    if (syncedFinal) {
+      const summary = this.db.toAgentSummary(syncedFinal, false);
       this.bus.publish(
         'agent-upserted',
         { activeAgentId: agentId, agent: summary },
-        { ownerUserId: finalRec.ownerUserId, agentId },
+        { ownerUserId: syncedFinal.ownerUserId, agentId },
       );
 
       if (status === 'completed') {
@@ -1571,19 +1619,19 @@ export class AgentKernel {
         });
       }
 
-      const hostNotifSettings = this.db.getHostSettings(finalRec.ownerUserId) as {
+      const hostNotifSettings = this.db.getHostSettings(syncedFinal.ownerUserId) as {
         notifications?: { isEnabled?: boolean };
       };
       const globalNotifsEnabled = hostNotifSettings?.notifications?.isEnabled !== false;
       const userNotifPrefs = this.db.getJsonScope<{ frequency?: string }>(
-        `notif_settings:${finalRec.ownerUserId}`,
+        `notif_settings:${syncedFinal.ownerUserId}`,
         {},
       );
       const replyFreq = userNotifPrefs.frequency ?? 'every-reply';
       const replyPreview = summary.lastMessagePreview ?? '';
       const allowReplyNotif =
         globalNotifsEnabled &&
-        finalRec.notifyOnUpdatesEnabled &&
+        syncedFinal.notifyOnUpdatesEnabled &&
         replyFreq !== 'action-needed' &&
         !activeForegroundView &&
         status === 'completed' &&
@@ -1598,23 +1646,23 @@ export class AgentKernel {
             `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
              VALUES (?, ?, ?, 'reply', ?, ?, ?, ?, ?)`,
           )
-          .run(notifId, finalRec.ownerUserId, agentId, finalRec.name, replyPreview, deepLink, createdAt, endMs);
+          .run(notifId, syncedFinal.ownerUserId, agentId, syncedFinal.name, replyPreview, deepLink, createdAt, endMs);
 
-        this.bus.publishNotification(finalRec.ownerUserId, {
+        this.bus.publishNotification(syncedFinal.ownerUserId, {
           id: notifId,
           type: 'reply',
           kind: 'agent-done',
           messageId: `done:${agentId}:${summary.lastActivityAt ?? endMs}`,
           agentId,
-          title: finalRec.name,
+          title: syncedFinal.name,
           body: replyPreview,
           createdAt,
           deepLink,
         });
 
         void this.push
-          ?.dispatchToUserDevices(finalRec.ownerUserId, {
-            title: finalRec.name,
+          ?.dispatchToUserDevices(syncedFinal.ownerUserId, {
+            title: syncedFinal.name,
             body: replyPreview,
             agentId,
             deepLink,
@@ -2581,6 +2629,18 @@ export class AgentKernel {
               emittedVisibleInStep = true;
               if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
             }
+            if (markedComposing || Boolean(textEntryId)) {
+              markedComposing = false;
+              this.db.updateAgentFields(convId, { isComposingMessage: false });
+              const recBeforeTool = this.db.getAgentRecord(convId);
+              if (recBeforeTool) {
+                this.bus.publish(
+                  'agent-upserted',
+                  { agent: this.db.toAgentSummary(recBeforeTool) },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
+            }
             toolCalls.push(event.call);
             if (offeredToolNames.has(event.call.name) && READ_ONLY_CONCURRENT_TOOLS.has(event.call.name)) {
               const preReview = this.tools.checkAutoReview(
@@ -2884,6 +2944,19 @@ export class AgentKernel {
       }
       if (signal.aborted) {
         break;
+      }
+
+      if (markedComposing || Boolean(textEntryId)) {
+        markedComposing = false;
+        this.db.updateAgentFields(convId, { isComposingMessage: false });
+        const recAfterText = this.db.getAgentRecord(convId);
+        if (recAfterText) {
+          this.bus.publish(
+            'agent-upserted',
+            { agent: this.db.toAgentSummary(recAfterText) },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
       }
 
       turnState.hadToolWork = true;
@@ -4511,6 +4584,7 @@ export class AgentKernel {
         prompt: params.prompt,
         subagentType: params.subagentType,
       });
+      this.syncActiveProgress(conv.id, { publish: true });
     }
 
     const mapped = promise.then((outcome) => ({

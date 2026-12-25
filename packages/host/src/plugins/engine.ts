@@ -1625,9 +1625,21 @@ export class PluginEngine {
           data: result,
         };
       }
-      const hooks = this.db.db
-        .prepare('SELECT id, name, target_url FROM webhooks WHERE enabled = 1 ORDER BY created_at_ms DESC')
-        .all() as { id: string; name: string; target_url: string }[];
+      const caller = input.userId ? this.db.getUserById(input.userId) : undefined;
+      const isAdmin = caller?.role === 'admin' || !input.userId;
+      const hooks = isAdmin
+        ? (this.db.db
+            .prepare('SELECT id, name, target_url FROM webhooks WHERE enabled = 1 ORDER BY created_at_ms DESC')
+            .all() as { id: string; name: string; target_url: string }[])
+        : (this.db.db
+            .prepare(
+              `SELECT w.id, w.name, w.target_url
+               FROM webhooks w
+               JOIN agents a ON a.id = w.agent_id
+               WHERE w.enabled = 1 AND a.owner_user_id = ?
+               ORDER BY w.created_at_ms DESC`,
+            )
+            .all(input.userId!) as { id: string; name: string; target_url: string }[]);
       return {
         ok: true,
         widget: {

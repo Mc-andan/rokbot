@@ -571,7 +571,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       ? state.sessionMeta.webLoginUrl.replace(/\\/login\\/?$/, '')
       : '/web';
     var directUrl = baseWeb + '/?agent=' + encodeURIComponent(safeAgent) + '&view=screen&slot=' + encodeURIComponent(safeSlot);
-    localApi('/agents/' + encodeURIComponent(safeAgent) + '/vnc-ticket', {
+    api('/agents/' + encodeURIComponent(safeAgent) + '/vnc-ticket', {
       method: 'POST',
       body: JSON.stringify({ slot: safeSlot })
     }).then(function (r) {

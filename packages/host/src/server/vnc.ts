@@ -2707,7 +2707,16 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     }
 
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-    if (originHeader && originHeader !== 'null' && !resolveAllowedCorsOrigin(req)) {
+    const extraCors = (() => {
+      try {
+        const db = (this.boxManager as unknown as { db?: { getJsonScope?: <T>(k: string, d: T) => T } }).db;
+        const g = db?.getJsonScope?.<Record<string, unknown>>('global', {}) ?? {};
+        return Array.isArray(g.corsAllowedOrigins) ? g.corsAllowedOrigins.map(String) : [];
+      } catch {
+        return [];
+      }
+    })();
+    if (originHeader && originHeader !== 'null' && !resolveAllowedCorsOrigin(req, extraCors)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
@@ -2720,7 +2729,14 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
       return;
     }
 
-    const targetUrl = new URL(vncTarget.origin);
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(vncTarget.origin);
+    } catch {
+      socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const port = Number(targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80));
     const tokenParam = valid.token;
     const basePath = targetUrl.pathname.replace(/\/+$/, '');

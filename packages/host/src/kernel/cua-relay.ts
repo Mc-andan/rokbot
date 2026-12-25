@@ -116,6 +116,9 @@ export class CuaRelay {
     const now = Date.now();
     const id = (input.id?.trim() || `desk-${uuid().slice(0, 10)}`).replace(/[^A-Za-z0-9._-]/g, '-');
     const existing = this.getComputer(id);
+    if (existing && userId && existing.userId && existing.userId !== userId) {
+      throw new HttpError(403, `computer ID "${id}" is owned by another user`);
+    }
     const label = input.label?.trim() || input.hostname?.trim() || existing?.label || 'Desktop Computer';
     const platform = input.platform?.trim() || existing?.platform || process.platform;
     const cuaEnabled = input.cuaEnabled !== undefined ? input.cuaEnabled : true;
@@ -253,6 +256,7 @@ export class CuaRelay {
     const connected = Boolean(r.connected);
     return {
       id: String(r.id),
+      ...(r.user_id ? { userId: String(r.user_id) } : {}),
       label: String(r.label),
       hostname: r.hostname ? String(r.hostname) : undefined,
       platform: String(r.platform),

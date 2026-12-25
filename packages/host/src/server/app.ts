@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
@@ -54,6 +54,7 @@ import {
 import { renderCanvasShellHtml, renderSandboxedCanvasFrame } from './canvas-compiler.js';
 import { handleExtRoutes } from './ext-routes.js';
 import { clearExternalServiceConfigCache } from './external-services.js';
+import { handlePluginRoutes } from '../plugins/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { PluginProxyRegistry } from '../plugins/proxy-registry.js';
 import { PluginTriggerEngine } from '../plugins/triggers.js';
@@ -469,11 +470,32 @@ export class HostServer {
     });
 
     this.httpServer = http.createServer((req, res) => {
-      void this.handleRequest(req, res);
+      void this.handleRequest(req, res).catch((err) => {
+        if (!res.headersSent) {
+          try {
+            sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error' });
+          } catch {
+            res.end();
+          }
+        } else {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+      });
     });
 
     this.httpServer.on('upgrade', (req, socket, head) => {
-      const url = new URL(normalizeVncUpgradeUrl(req.url), `http://${req.headers.host || 'localhost'}`);
+      let url: URL;
+      try {
+        url = new URL(normalizeVncUpgradeUrl(req.url), `http://${req.headers.host || 'localhost'}`);
+      } catch {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       const normPath = url.pathname.replace(/^\/+/, '/');
       if (normPath === '/local/voice/realtime') {
         this.voice.handleUpgrade(req, socket, head);
@@ -517,6 +539,13 @@ export class HostServer {
             if (!handled) {
               socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
               socket.destroy();
+            }
+          })
+          .catch(() => {
+            try {
+              socket.destroy();
+            } catch {
+              // ignore
             }
           });
         return;
@@ -824,12 +853,16 @@ export class HostServer {
       return;
     }
 
-    const origin = this.getOrigin(req);
-    const publicOrigin = this.getPublicOrigin(req);
-    const url = new URL(req.url || '/', origin);
-    const pathname = url.pathname;
-
     try {
+      const origin = this.getOrigin(req);
+      const publicOrigin = this.getPublicOrigin(req);
+      let url: URL;
+      try {
+        url = new URL(req.url || '/', origin);
+      } catch {
+        throw badRequest('invalid request URL or Host header');
+      }
+      const pathname = url.pathname;
       /* ---------------------- 1. Health ---------------------- */
       if ((pathname === '/health' || pathname === '/healthz') && method === 'GET') {
         sendJson(res, 200, {
@@ -1592,6 +1625,24 @@ export class HostServer {
         if (handledProxy) return;
       }
 
+      /* ---------------------- 6a2. Ticketed or Authenticated Plugin UI (/plugin-ui/*) ---------------------- */
+      if (pathname.startsWith('/plugin-ui/')) {
+        let optionalAuth = null;
+        try {
+          optionalAuth = this.auth.authenticateDeviceRequest(req);
+        } catch {
+          optionalAuth = null;
+        }
+        const handledPluginUi = await handlePluginRoutes(req, res, url, optionalAuth, {
+          db: this.db,
+          bus: this.bus,
+          cuaRelay: this.cuaRelay,
+          auth: this.auth,
+          agyRuntime: this.agyRuntime,
+        });
+        if (handledPluginUi) return;
+      }
+
       /* ---------------------- 6b. Public/Cookie Agent Avatars ---------------------- */
       const avatarMatch = /^\/avatars\/([^/]+)$/.exec(pathname);
       if (avatarMatch && (method === 'GET' || method === 'HEAD')) {
@@ -1633,7 +1684,7 @@ export class HostServer {
       /* ---------------------- 6b. Ticketed Media Stream (?ticket=) ---------------------- */
       if (pathname === '/local/attachments/stream' && (method === 'GET' || method === 'HEAD')) {
         const streamTicket = url.searchParams.get('ticket');
-        if (streamTicket && !req.headers.authorization && !req.headers.cookie) {
+        if (streamTicket) {
           const agentId = url.searchParams.get('agentId') ?? '';
           const rawPath = url.searchParams.get('path') ?? '';
           const expStr = url.searchParams.get('exp') ?? '0';
@@ -1645,7 +1696,9 @@ export class HostServer {
           const expected = secret
             ? createHmac('sha256', secret).update(`${agentId}|${rawPath}|${expStr}`).digest('hex')
             : '';
-          if (!expected || expected !== streamTicket) {
+          const gotBuf = Buffer.from(streamTicket, 'utf8');
+          const expBuf = Buffer.from(expected, 'utf8');
+          if (!expected || gotBuf.length !== expBuf.length || !timingSafeEqual(gotBuf, expBuf)) {
             throw forbidden('invalid audio stream ticket');
           }
           const file = this.attachments.resolveAttachmentFile(agentId, rawPath);
@@ -1771,11 +1824,9 @@ export class HostServer {
         if (method !== 'POST') throw new HttpError(405, 'method not allowed');
         const rawRpcMethod = pathname.slice('/api/'.length);
         const rpcMethod = rawRpcMethod.startsWith('box:') ? rawRpcMethod.slice(4) : rawRpcMethod;
-        const body = await readJson(req, 40 * 1024 * 1024);
-        // API_CONTRACT §2.3: sendPrompt body limit 256 KB
-        if (rpcMethod === 'sendPrompt' && Number(req.headers['content-length'] ?? '0') > 256 * 1024) {
-          throw new HttpError(413, 'sendPrompt body exceeds 256 KB');
-        }
+        // API_CONTRACT §2.3: sendPrompt body limit 256 KB (enforced even for chunked bodies)
+        const maxBodyBytes = rpcMethod === 'sendPrompt' ? 256 * 1024 : 40 * 1024 * 1024;
+        const body = await readJson(req, maxBodyBytes);
         const result = await this.rpc.dispatch(rpcMethod, body, auth, req);
         sendJson(res, 200, result);
         return;

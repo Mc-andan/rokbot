@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { AuthContext } from '../auth/service.js';
@@ -141,7 +142,12 @@ export function verifyAgySessionCookie(
   if (!cookieHeader) return null;
   const match = cookieHeader.match(/(?:^|;\s*)rokbot_agy_session=([^;\s]+)/);
   if (!match?.[1]) return null;
-  const raw = decodeURIComponent(match[1]);
+  let raw: string;
+  try {
+    raw = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
   const dot = raw.indexOf('.');
   if (dot <= 0) return null;
   const payload = raw.slice(0, dot);
@@ -1570,9 +1576,10 @@ export async function handleAgyRemoteUpgrade(
   }
   const upstreamUrl = target.url;
   const up = new URL(upstreamUrl);
-  const port = Number(up.port || (up.protocol === 'https:' ? 443 : 80));
+  const useTls = up.protocol === 'https:' || up.protocol === 'wss:';
+  const port = Number(up.port || (useTls ? 443 : 80));
 
-  const backend = net.connect(port, up.hostname, () => {
+  const onConnect = () => {
     const headers: Record<string, string | string[] | undefined> = { ...req.headers };
     headers.host = up.host;
     if (typeof req.headers.origin === 'string') {
@@ -1596,7 +1603,10 @@ export async function handleAgyRemoteUpgrade(
     if (head && head.length > 0) backend.write(head);
     backend.pipe(socket);
     socket.pipe(backend);
-  });
+  };
+  const backend = useTls
+    ? tls.connect({ host: up.hostname, port, servername: up.hostname }, onConnect)
+    : net.connect(port, up.hostname, onConnect);
   backend.on('error', () => {
     invalidateAgyUpstreamCache();
     socket.destroy();

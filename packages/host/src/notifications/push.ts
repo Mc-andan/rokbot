@@ -136,10 +136,10 @@ export class PushDispatcher {
 
     if (provider === 'apns') {
       const deviceToken = String(pushConfig.deviceToken ?? '').trim();
-      const keyId = String(pushConfig.keyId ?? process.env.ROKBOT_APNS_KEY_ID ?? '').trim();
-      const teamId = String(pushConfig.teamId ?? process.env.ROKBOT_APNS_TEAM_ID ?? '').trim();
-      const privateKey = String(pushConfig.privateKey ?? process.env.ROKBOT_APNS_PRIVATE_KEY ?? '').trim();
-      const topic = String(pushConfig.topic ?? process.env.ROKBOT_APNS_BUNDLE_ID ?? 'com.rokbot.app').trim();
+      const keyId = String(pushConfig.keyId ?? '').trim() || (process.env.ROKBOT_APNS_KEY_ID ?? '').trim();
+      const teamId = String(pushConfig.teamId ?? '').trim() || (process.env.ROKBOT_APNS_TEAM_ID ?? '').trim();
+      const privateKey = String(pushConfig.privateKey ?? '').trim() || (process.env.ROKBOT_APNS_PRIVATE_KEY ?? '').trim();
+      const topic = String(pushConfig.topic ?? '').trim() || (process.env.ROKBOT_APNS_BUNDLE_ID ?? '').trim() || 'com.rokbot.app';
       if (!deviceToken || !keyId || !teamId || !privateKey) {
         return { provider, delivered: false, configured: false, error: 'APNs credentials not configured' };
       }
@@ -168,7 +168,7 @@ export class PushDispatcher {
 
     if (provider === 'fcm') {
       const deviceToken = String(pushConfig.deviceToken ?? pushConfig.fcmToken ?? '').trim();
-      const projectId = String(pushConfig.projectId ?? process.env.ROKBOT_FCM_PROJECT_ID ?? '').trim();
+      const projectId = String(pushConfig.projectId ?? '').trim() || (process.env.ROKBOT_FCM_PROJECT_ID ?? '').trim();
       const accessToken = String(pushConfig.accessToken ?? '').trim();
       if (!deviceToken || !projectId || !accessToken) {
         return { provider, delivered: false, configured: false, error: 'FCM v1 credentials not configured' };

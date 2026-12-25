@@ -627,6 +627,20 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'ReactToMessage',
+    description:
+      'Add, remove, or toggle an emoji reaction (e.g. "👍", "❤️", "😂", "🔥", "🎉", "👏") on a message bubble in the current conversation. Omit entryId to react to the latest user message.',
+    parameters: {
+      type: 'object',
+      properties: {
+        emoji: { type: 'string', description: 'Emoji reaction (e.g. "👍", "❤️", "😂", "🔥", "🎉").' },
+        entryId: { type: 'string', description: 'Optional target transcript entry ID. Omit to react to the latest user message.' },
+        action: { type: 'string', enum: ['add', 'remove', 'toggle'], description: 'Reaction action (default "add").' },
+      },
+      required: ['emoji'],
+    },
+  },
+  {
     name: 'CopyToBox',
     description: 'Copy an agent attachment or memory file from Host storage into the cloud computer /workspace.',
     parameters: {
@@ -1648,6 +1662,7 @@ export type SpawnBackgroundSubagentFn = (params: {
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
   sendToUserFn?: SendToUserFn;
+  onTranscriptUpdated?: (agentId: string, ownerUserId: string, entry: unknown) => void;
   isDemoLlmMode?: () => boolean;
   transferVoiceCallFn?: (params: {
     fromAgentId: string;
@@ -3367,6 +3382,76 @@ export class ToolRunner {
       } catch (err) {
         return { output: { ok: false, error: err instanceof Error ? err.message : String(err) }, isError: true };
       }
+    }
+
+    if (toolName === 'ReactToMessage' || toolName === 'react_to_message' || toolName === 'add_reaction') {
+      const emoji = String(args.emoji ?? args.reaction ?? '').trim();
+      if (emoji.length < 1 || emoji.length > 32) {
+        return { output: { ok: false, error: 'emoji must be 1..32 characters' }, isError: true };
+      }
+      const actionRaw = typeof args.action === 'string' && args.action.trim() ? args.action.trim().toLowerCase() : 'add';
+      if (!['add', 'remove', 'toggle'].includes(actionRaw)) {
+        return { output: { ok: false, error: 'action must be add|remove|toggle' }, isError: true };
+      }
+      const requestedId =
+        (typeof args.entryId === 'string' && args.entryId.trim()) ||
+        (typeof args.messageId === 'string' && args.messageId.trim()) ||
+        '';
+      let entry = requestedId ? this.db.getTranscriptEntry(convId, requestedId) : null;
+      if (!entry && !requestedId) {
+        const tail = this.db.getTranscriptTail(convId, undefined, 40).entries;
+        for (let i = tail.length - 1; i >= 0; i--) {
+          const e = tail[i]!;
+          if (
+            (e.kind === 'message' && (e as { role?: string }).role === 'user') ||
+            e.kind === 'user-attachment'
+          ) {
+            entry = e;
+            break;
+          }
+        }
+        if (!entry) {
+          for (let i = tail.length - 1; i >= 0; i--) {
+            const e = tail[i]!;
+            if (e.kind === 'message' || e.kind === 'send-message') {
+              entry = e;
+              break;
+            }
+          }
+        }
+      }
+      if (!entry || !entry.id) {
+        return { output: { ok: false, error: 'Target message not found' }, isError: true };
+      }
+      const reactorId = `agent:${agentId}`;
+      const reactions: Record<string, string[]> = {};
+      const prev = (entry as { reactions?: unknown }).reactions;
+      if (prev && typeof prev === 'object') {
+        for (const [k, v] of Object.entries(prev as Record<string, unknown>)) {
+          if (Array.isArray(v)) reactions[k] = [...new Set(v.filter((x): x is string => typeof x === 'string'))];
+        }
+      }
+      const users = reactions[emoji] ?? [];
+      const has = users.includes(reactorId);
+      const reacted = actionRaw === 'toggle' ? !has : actionRaw === 'add';
+      const next = users.filter((u) => u !== reactorId);
+      if (reacted) next.push(reactorId);
+      if (next.length > 0) reactions[emoji] = next;
+      else delete reactions[emoji];
+
+      const updated = this.db.updateTranscriptEntry(convId, { ...entry, reactions });
+      const convOwnerUserId = this.db.getAgentRecord(convId)?.ownerUserId ?? userId;
+      this.hooks.onTranscriptUpdated?.(convId, convOwnerUserId, updated);
+      return {
+        output: {
+          ok: true,
+          agentId: convId,
+          entryId: entry.id,
+          emoji,
+          reacted,
+          reactions: (updated as { reactions?: Record<string, string[]> }).reactions ?? {},
+        },
+      };
     }
 
     if (toolName === 'SendToUser') {

@@ -421,7 +421,29 @@ export async function synthesizeSpeechDirect(
       });
 
   try {
-    const resp = await fetchFn(endpoint, { method: 'POST', headers, body, signal });
+    let resp: Response;
+    try {
+      resp = await fetchFn(endpoint, { method: 'POST', headers, body, signal });
+    } catch (firstErr) {
+      const errName = firstErr instanceof Error ? firstErr.name : '';
+      if (opts.signal?.aborted || signal.aborted || errName === 'AbortError' || errName === 'TimeoutError') {
+        throw firstErr;
+      }
+      await new Promise<void>((resolve) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, 350);
+        timer.unref?.();
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      if (opts.signal?.aborted || signal.aborted) throw firstErr;
+      resp = await fetchFn(endpoint, { method: 'POST', headers, body, signal });
+    }
     if (!resp.ok) {
       const detail = await readErrorSnippet(resp);
       return {

@@ -16,6 +16,7 @@
   <p>
     <a href="https://rokbot.cosfoc.com"><img src="https://img.shields.io/badge/Website-rokbot.cosfoc.com-0A84FF?style=flat-square" alt="官方网站" /></a>
     <a href="https://github.com/hongfaqiu/rokbot/releases/latest"><img src="https://img.shields.io/badge/Releases-完整安装包-111111?style=flat-square" alt="GitHub Releases" /></a>
+    <a href="https://testflight.apple.com/join/fkxkCeAz"><img src="https://img.shields.io/badge/TestFlight-iOS%20公测-0A84FF?style=flat-square" alt="iOS TestFlight 公测" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later%20%2B%20No%20Claude-111111?style=flat-square" alt="License" /></a>
     <a href="LICENSE#no-claude-exclusion-rider"><img src="https://img.shields.io/badge/Rider-No%20Claude-DC2626?style=flat-square" alt="No Claude Rider" /></a>
     <img src="https://img.shields.io/badge/Platforms-Web%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-0A84FF?style=flat-square" alt="Platforms" />
@@ -111,7 +112,7 @@ RokBot 的控制面（`@rokbot/host`）与执行面（`box`）彻底解耦，从
 
 ## 快速开始
 
-**下载与入口**：[官方网站与在线演示](https://rokbot.cosfoc.com) · [GitHub Releases 安装包](https://github.com/hongfaqiu/rokbot/releases/latest) · [Cloudflare R2 增量更新站](https://updates.rokbot.cosfoc.com/)
+**下载与入口**：[官方网站与在线演示](https://rokbot.cosfoc.com) · [GitHub Releases 安装包](https://github.com/hongfaqiu/rokbot/releases/latest) · [iOS TestFlight 公测](https://testflight.apple.com/join/fkxkCeAz) · [Cloudflare R2 增量更新站](https://updates.rokbot.cosfoc.com/)
 
 ### 方式一：零克隆 `npx rokbot` 全屏 TUI（推荐）
 

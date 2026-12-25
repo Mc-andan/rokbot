@@ -2198,6 +2198,8 @@ export class HostDatabase {
   /* ----------------------------- Usage Ledger ---------------------------- */
 
   recordUsage(entry: {
+    id?: string;
+    createdAtMs?: number;
     userId: string;
     agentId: string;
     providerId: string;
@@ -2215,11 +2217,14 @@ export class HostDatabase {
     generationMs?: number;
     costUsd?: number;
   }): void {
-    const id = uuid();
-    const now = Date.now();
+    const id = entry.id || uuid();
+    const createdAtMs =
+      typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs)
+        ? Math.floor(entry.createdAtMs)
+        : Date.now();
     this.db
       .prepare(
-        `INSERT INTO usage_ledger
+        `INSERT OR IGNORE INTO usage_ledger
          (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, ttft_ms, generation_ms, created_at_ms)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -2239,12 +2244,12 @@ export class HostDatabase {
         entry.reasoning ?? 0,
         entry.ttftMs ?? null,
         entry.generationMs ?? null,
-        now,
+        createdAtMs,
       );
 
     this.db
       .prepare(
-        `INSERT INTO token_usage_events
+        `INSERT OR IGNORE INTO token_usage_events
          (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -2265,7 +2270,7 @@ export class HostDatabase {
         entry.ttftMs ?? null,
         entry.generationMs ?? null,
         entry.costUsd ?? null,
-        now,
+        createdAtMs,
       );
   }
 

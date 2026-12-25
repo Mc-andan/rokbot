@@ -136,7 +136,7 @@ cd box && docker compose up -d --build
 
 ## 문서
 
-- [아키텍처 개요](docs/ARCHITECTURE.md) · [배포 및 운영 가이드 (4가지 모드)](docs/DEPLOYMENT.md)
+- [아키텍처 개요](docs/ARCHITECTURE.md) · [배포 및 운영 가이드 (4가지 모드)](docs/DEPLOYMENT.md) · [구버전 Host 마이그레이션 가이드](docs/MIGRATION.md)
 - [클라이언트 빌드 및 서명](docs/CLIENTS.md) · [플러그인 개발 가이드](docs/PLUGINS.md)
 - [API 규약](spec/API_CONTRACT.md) · [UX 명세](spec/UX_SPEC.md)
 - [보안 정책](SECURITY.md) · [기여 가이드](CONTRIBUTING.md)

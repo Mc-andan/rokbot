@@ -128,7 +128,7 @@ npx rokbot init --mode docker --box-mode local --start   # Docker 全功能容�
 cd box && docker compose up -d --build
 ```
 
-默认工作台与管理后台：`http://127.0.0.1:18990`（`/web/`、`/admin/`）。
+默认工作台与管理后台：`http://127.0.0.1:18990`（`/web/`、`/admin/`）。从旧版 Docker / 离线备份包零停机迁移见 [docs/MIGRATION.md](docs/MIGRATION.md)。
 
 端口、环境变量、Tailcat 与远程 Box 配置见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)；源码构建与客户端签名见 [docs/CLIENTS.md](docs/CLIENTS.md)。
 
@@ -136,7 +136,7 @@ cd box && docker compose up -d --build
 
 ## 文档导航
 
-- [系统架构说明](docs/ARCHITECTURE.md) · [服务端部署与运维（4 种模式）](docs/DEPLOYMENT.md)
+- [系统架构说明](docs/ARCHITECTURE.md) · [服务端部署与运维（4 种模式）](docs/DEPLOYMENT.md) · [旧版 Host 迁移指南](docs/MIGRATION.md)
 - [全端客户端构建与签名](docs/CLIENTS.md) · [插件系统与开发指南](docs/PLUGINS.md)
 - [API 契约规范](spec/API_CONTRACT.md) · [交互设计规范](spec/UX_SPEC.md)
 - [安全政策](SECURITY.md) · [贡献指南](CONTRIBUTING.md)

@@ -128,7 +128,7 @@ npx rokbot init --mode docker --box-mode local --start   # Full Container Box vi
 cd box && docker compose up -d --build
 ```
 
-Default Web UI & Admin Console: `http://127.0.0.1:18990` (`/web/`, `/admin/`).
+Default Web UI & Admin Console: `http://127.0.0.1:18990` (`/web/`, `/admin/`). Upgrading from a legacy Docker Host or archive? See [docs/MIGRATION.md](docs/MIGRATION.md).
 
 For ports, env vars, Tailcat, and remote Box setup see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); for building from source and client signing see [docs/CLIENTS.md](docs/CLIENTS.md).
 
@@ -136,7 +136,7 @@ For ports, env vars, Tailcat, and remote Box setup see [docs/DEPLOYMENT.md](docs
 
 ## Documentation
 
-- [Architecture Overview](docs/ARCHITECTURE.md) · [Deployment & Operations (4 Modes)](docs/DEPLOYMENT.md)
+- [Architecture Overview](docs/ARCHITECTURE.md) · [Deployment & Operations (4 Modes)](docs/DEPLOYMENT.md) · [Legacy Migration Guide](docs/MIGRATION.md)
 - [Client Builds & Signing](docs/CLIENTS.md) · [Plugin System & Developer Guide](docs/PLUGINS.md)
 - [API Contract](spec/API_CONTRACT.md) · [UX Specification](spec/UX_SPEC.md)
 - [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md)

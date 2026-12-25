@@ -136,7 +136,7 @@ cd box && docker compose up -d --build
 
 ## 文件導覽
 
-- [系統架構說明](docs/ARCHITECTURE.md) · [服務端部署與維運（4 種模式）](docs/DEPLOYMENT.md)
+- [系統架構說明](docs/ARCHITECTURE.md) · [服務端部署與維運（4 種模式）](docs/DEPLOYMENT.md) · [舊版 Host 遷移指南](docs/MIGRATION.md)
 - [全端客戶端建置與簽章](docs/CLIENTS.md) · [外掛系統與開發指南](docs/PLUGINS.md)
 - [API 契約規範](spec/API_CONTRACT.md) · [互動設計規範](spec/UX_SPEC.md)
 - [安全政策](SECURITY.md) · [貢獻指南](CONTRIBUTING.md)

@@ -136,7 +136,7 @@ cd box && docker compose up -d --build
 
 ## ドキュメント
 
-- [アーキテクチャ概要](docs/ARCHITECTURE.md) · [デプロイ・運用ガイド（4 モード）](docs/DEPLOYMENT.md)
+- [アーキテクチャ概要](docs/ARCHITECTURE.md) · [デプロイ・運用ガイド（4 モード）](docs/DEPLOYMENT.md) · [旧版 Host 移行ガイド](docs/MIGRATION.md)
 - [クライアントビルド・署名](docs/CLIENTS.md) · [プラグイン開発ガイド](docs/PLUGINS.md)
 - [API 契約](spec/API_CONTRACT.md) · [UX 仕様](spec/UX_SPEC.md)
 - [セキュリティポリシー](SECURITY.md) · [コントリビューション](CONTRIBUTING.md)

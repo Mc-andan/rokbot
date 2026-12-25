@@ -6039,6 +6039,8 @@ export async function handleAdminApi(
           ? (b.apiKeyOverrides as Record<string, string>)
           : undefined,
       pauseImportedAutomations: b.pauseImportedAutomations !== false,
+      includeDevices: Boolean(b.includeDevices),
+      rewriteDockerInternalHost: Boolean(b.rewriteDockerInternalHost),
     });
 
     if (sub === '/migrate/legacy/remote/preview') {

@@ -74,7 +74,7 @@ import { handlePublicMigrationInbox } from './migrate.js';
 import { HOST_BOOT_ID, HOST_VERSION, RpcRouter } from './rpc.js';
 import { HostUpdatesService } from './updates.js';
 import { TailcatNetworkService } from './tailcat.js';
-import { VncProxy } from './vnc.js';
+import { normalizeVncUpgradeUrl, VncProxy } from './vnc.js';
 import { VoiceGateway } from './voice.js';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -438,7 +438,7 @@ export class HostServer {
     });
 
     this.httpServer.on('upgrade', (req, socket, head) => {
-      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const url = new URL(normalizeVncUpgradeUrl(req.url), `http://${req.headers.host || 'localhost'}`);
       const normPath = url.pathname.replace(/^\/+/, '/');
       if (normPath === '/local/voice/realtime') {
         this.voice.handleUpgrade(req, socket, head);

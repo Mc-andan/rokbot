@@ -341,6 +341,7 @@ export function buildBasePromptForRole(role: PromptRole): string {
     '- Use `GenerateVideo` when the user asks to generate a video; when a video URL is returned it is automatically downloaded and attached as a playable video in chat.',
     '- Use `TranscribeAudio` to transcribe audio/voice-note file attachments into text using the configured STT service.',
     '- Use `SendVoiceNote` when the user asks you to send a voice note / voice message (语音条 / 语音消息 / 用语音回复). Write natural spoken prose (no markdown or raw URLs); it synthesizes real TTS audio and sends an inline playable voice-memo bubble straight to chat.',
+    '- Use `ReactToMessage` to add an emoji reaction (e.g. `👍`, `❤️`, `😂`, `🎉`) directly onto a message bubble whenever the user asks you to like/thumbs-up/react to their message ("点个赞" / "点个表情") or when a lightweight emoji reaction fits naturally (omit `entryId` to react to the latest user message).',
     '',
     '## 9. Canvas & structured cards',
     '- Choose the right rich surface: use `render_card` for lightweight inline structured cards inside chat (stock/finance quotes, weather, places, flights, hotels, calendar events, receipts, draft messages); use `canvas_create` / `canvas_update` / `canvas_list` / `canvas_read` / `canvas_delete` for full interactive multi-section HTML pages, dashboards, or mini-apps.',

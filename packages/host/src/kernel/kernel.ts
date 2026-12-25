@@ -856,6 +856,13 @@ export class AgentKernel {
           return c ? `${c.providerId}/${c.model}` : 'default';
         },
         isDemoLlmMode: () => this.isDemoLlmMode(),
+        onTranscriptUpdated: (agentId, ownerUserId, entry) => {
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId, activeAgentId: agentId, entry },
+            { ownerUserId, agentId },
+          );
+        },
       },
     );
     this.db.onTaskCompleted = (agentId, task) => {
@@ -3090,6 +3097,9 @@ export class AgentKernel {
               tc.name === 'render_card' ||
               tc.name === 'send_file' ||
               tc.name === 'box_send_file' ||
+              tc.name === 'ReactToMessage' ||
+              tc.name === 'react_to_message' ||
+              tc.name === 'add_reaction' ||
               Boolean(execRes.renderedCard) ||
               Boolean(execRes.voiceAttachment) ||
               Boolean(execRes.imageAttachment) ||

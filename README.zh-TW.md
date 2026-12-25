@@ -227,3 +227,9 @@ Copyright © 2026 RokBot contributors.
 本專案採用 **[GNU AGPL-3.0-or-later + No Claude Exclusion Rider](LICENSE)**（`LicenseRef-AGPL-3.0-or-later-NoClaude`，[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)）授權，允許免費使用、自託管（含團隊與企業內部自用）、修改與分享；散佈或透過網路對外提供修改後的服務時，須依相同條款（含 No Claude Exclusion Rider）開源對應原始碼。如需免除 AGPL 傳染義務的商業授權（如閉源整合、白標散佈等），請透過倉庫頁面聯繫著作權人。
 
 > **分支說明：** 目前 `main` 分支程式碼為 100% 自研並適用上述授權條款；歷史封存分支 `legacy-main` 仍保留其原有歷史授權。
+
+---
+
+## 友情連結
+
+- [**LINUX DO**](https://linux.do) — 新的理想型技術社群

@@ -251,3 +251,9 @@ Copyright © 2026 RokBot contributors.
 Licensed under the **[GNU AGPL-3.0-or-later + No Claude Exclusion Rider](LICENSE)** (`LicenseRef-AGPL-3.0-or-later-NoClaude`, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)). You are free to use, self-host, modify, and share RokBot (including internal team and business self-hosting); distributed or network-hosted modifications must disclose source code under the same terms, including the No Claude Exclusion Rider. Alternative commercial licenses (without AGPL copyleft obligations, e.g. for closed-source integration or white-label distribution) are available separately — contact the copyright holder via the repository page.
 
 > **Branch note:** The current `main` branch code is 100% self-developed and licensed as above. The archived `legacy-main` branch retains its original historical license.
+
+---
+
+## Friends & Community
+
+- [**LINUX DO**](https://linux.do) — A vibrant developer & open-source tech community

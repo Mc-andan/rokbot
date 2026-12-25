@@ -226,3 +226,9 @@ Copyright © 2026 RokBot contributors.
 본 프로젝트는 **[GNU AGPL-3.0-or-later + No Claude Exclusion Rider](LICENSE)**(`LicenseRef-AGPL-3.0-or-later-NoClaude`, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html))으로 배포됩니다. 개인·팀·사내 셀프 호스팅 및 수정·공유가 무료이며, 수정본을 배포하거나 네트워크 서비스로 제공할 때는 No Claude Exclusion Rider를 포함한 동일 조건으로 소스코드를 공개해야 합니다. AGPL 카피레프트 의무가 없는 별도 상업 라이선스(비공개 통합, 화이트라벨 배포 등)는 저장소 페이지에서 문의해 주세요.
 
 > **브랜치 안내:** 현재 `main` 브랜치 코드는 100% 자체 개발되었으며 위 라이선스가 적용됩니다. 보관된 `legacy-main` 브랜치는 기존 이력 라이선스를 유지합니다.
+
+---
+
+## 우정 링크
+
+- [**LINUX DO**](https://linux.do) — 개발자 및 오픈소스 기술 커뮤니티

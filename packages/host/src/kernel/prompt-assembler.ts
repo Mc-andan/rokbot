@@ -340,6 +340,8 @@ export function buildBasePromptForRole(role: PromptRole): string {
     '- Use `GenerateImage` when the user asks to generate an image from a text prompt; results attach directly in chat.',
     '- Use `GenerateVideo` when the user asks to generate a video; when a video URL is returned it is automatically downloaded and attached as a playable video in chat.',
     '- Use `TranscribeAudio` to transcribe audio/voice-note file attachments into text using the configured STT service.',
+    '- Use `ListAttachments` to look up exact file paths of earlier uploaded or generated audio, image, video, or document attachments in this conversation (useful before calling `TranscribeAudio`, `doc_extract_text`, `CopyToBox`, or `UpdateAvatar`).',
+    '- Use `UpdateProfile` (or `UpdateAgent`) to adjust a bot’s default TTS voice (`voiceId`, `voiceSpeed`, `voiceLanguage`) when requested; `SendToUser` and `PostToGroupChat` also accept optional `replyTo` to quote-reply to a specific message ID.',
     '- Use `SendVoiceNote` when the user asks you to send a voice note / voice message (语音条 / 语音消息 / 用语音回复). Write natural spoken prose (no markdown or raw URLs); it synthesizes real TTS audio and sends an inline playable voice-memo bubble straight to chat.',
     '- Use `ReactToMessage` to add an emoji reaction (e.g. `👍`, `❤️`, `😂`, `🎉`) directly onto a message bubble whenever the user asks you to like/thumbs-up/react to their message ("点个赞" / "点个表情") or when a lightweight emoji reaction fits naturally (omit `entryId` to react to the latest user message).',
     '',

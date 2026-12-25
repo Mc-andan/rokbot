@@ -21,6 +21,7 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import type { OAuthPkceManager } from '../connectors/oauth.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
+import { ProactiveEngine } from '../kernel/proactive.js';
 import type { AgyRuntimeContext } from '../plugins/agy-remote.js';
 import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
@@ -374,12 +375,19 @@ function readProactiveBotRow(db: HostDatabase, agentId: string) {
   const mode = mapCanonicalProactiveMode(row.mode);
   const qhMode =
     row.quiet_hours_mode === 'custom' || row.quiet_hours_mode === 'off' ? row.quiet_hours_mode : 'inherit';
+  const ag = db.getAgentRecord(agentId);
+  const cooldownMinutes = Number(row.cooldown_minutes ?? 60);
+  const hasOpenTasks = db.listAgentTasks(agentId).some((t) => t.status === 'in_progress' || t.status === 'for_review');
+  const degradation = ag
+    ? new ProactiveEngine(db).getBotDegradationState(agentId, ag.ownerUserId, cooldownMinutes, 1, Date.now(), hasOpenTasks)
+    : undefined;
   return {
     agentId,
     enabled: Boolean(row.enabled),
     mode,
     styleOverride: typeof row.style_override === 'string' ? row.style_override : 'auto',
-    cooldownMinutes: Number(row.cooldown_minutes ?? 60),
+    cooldownMinutes,
+    ...(degradation ? { degradation } : {}),
     quietHours: {
       mode: qhMode as 'inherit' | 'custom' | 'off',
       enabled: qhMode !== 'off',

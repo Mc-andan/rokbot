@@ -1460,6 +1460,45 @@ export class HostDatabase {
     return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
   }
 
+  getLatestActiveCompaction(
+    agentId: string,
+  ): { seq: number; id: string; summary: string; compactedThroughSeq?: number; timestampMs?: number } | null {
+    const row = this.db
+      .prepare(
+        "SELECT seq, id, timestamp_ms, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind = 'context-compaction' ORDER BY seq DESC LIMIT 1",
+      )
+      .get(agentId) as { seq: number; id: string; timestamp_ms: number; payload_json: string } | undefined;
+    if (!row) return null;
+    const parsed = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
+    const summary = typeof parsed.summary === 'string' ? parsed.summary : '';
+    const compactedThroughSeq =
+      typeof parsed.compactedThroughSeq === 'number' && Number.isFinite(parsed.compactedThroughSeq)
+        ? parsed.compactedThroughSeq
+        : undefined;
+    return {
+      seq: row.seq,
+      id: row.id,
+      summary,
+      ...(compactedThroughSeq !== undefined ? { compactedThroughSeq } : {}),
+      timestampMs: row.timestamp_ms,
+    };
+  }
+
+  getActiveTranscriptAfterSeq(
+    agentId: string,
+    afterSeq: number,
+    limit = 200,
+  ): TolerantTranscriptEntry[] {
+    const capped = Math.max(1, Math.min(5000, limit));
+    const rows = this.db
+      .prepare(
+        "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND kind NOT IN ('reasoning', 'thinking', 'context-compaction') ORDER BY seq DESC LIMIT ?",
+      )
+      .all(agentId, afterSeq, capped) as { seq: number; payload_json: string }[];
+    rows.reverse();
+    return rows.map((r) => JSON.parse(r.payload_json) as TolerantTranscriptEntry);
+  }
+
   getTranscriptWindowForDisplay(
     agentId: string,
     beforeSeq?: number,
@@ -1473,12 +1512,12 @@ export class HostDatabase {
     const visibleSeqRows = hasBefore
       ? (this.db
           .prepare(
-            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND seq < ? AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
+            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq < ? AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
           )
           .all(agentId, beforeSeq, capped + 1) as { seq: number }[])
       : (this.db
           .prepare(
-            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
+            `SELECT seq FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND (${visWhere}) ORDER BY seq DESC LIMIT ?`,
           )
           .all(agentId, capped + 1) as { seq: number }[]);
 
@@ -1494,12 +1533,12 @@ export class HostDatabase {
     const rangeRows = hasBefore
       ? (this.db
           .prepare(
-            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
           )
           .all(agentId, minVisibleSeq, beforeSeq) as { seq: number; kind: string; payload_json: string }[])
       : (this.db
           .prepare(
-            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
           )
           .all(agentId, minVisibleSeq) as { seq: number; kind: string; payload_json: string }[]);
 
@@ -1608,6 +1647,13 @@ export class HostDatabase {
       }
     });
     tx();
+    for (const id of deleted) {
+      try {
+        this.search.removeTranscriptEntry(agentId, id);
+      } catch {
+        // non-fatal search index cleanup
+      }
+    }
     return deleted;
   }
 
@@ -1646,6 +1692,13 @@ export class HostDatabase {
       }
     });
     tx();
+    for (const id of ids) {
+      try {
+        this.search.removeTranscriptEntry(agentId, id);
+      } catch {
+        // non-fatal search index cleanup
+      }
+    }
     return ids;
   }
 

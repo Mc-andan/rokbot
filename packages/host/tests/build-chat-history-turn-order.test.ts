@@ -54,8 +54,8 @@ describe('buildChatHistory turn ordering (#333)', () => {
       timestampMs: baseTs,
     });
 
-    // 60 tool-call + tool-result pairs = 120 entries, pushing user-initial past the 100-entry tail window.
-    for (let i = 0; i < 60; i++) {
+    // 110 tool-call + tool-result pairs = 220 entries, pushing user-initial past the 200-entry active window.
+    for (let i = 0; i < 110; i++) {
       const callId = `call_${i}`;
       server.db.appendTranscriptEntry('main', {
         kind: 'tool-call',

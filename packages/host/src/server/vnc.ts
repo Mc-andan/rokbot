@@ -592,7 +592,7 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     cursorProbeCache[key] = isTransparent;
   }
   function ensureVisibleCanvasCursor(canvas) {
-    if (fixingCursor || !canvas || pointerMode === 'trackpad' || getViewOnly() || !isConnected()) return;
+    if (fixingCursor || !canvas || !canvas.style || pointerMode === 'trackpad' || getViewOnly() || !isConnected()) return;
     var cur = canvas.style && canvas.style.cursor ? String(canvas.style.cursor).trim() : '';
     if (!cur || cur === 'none') {
       fixingCursor = true;
@@ -2456,13 +2456,13 @@ const VNC_EMBED_SCRIPT = `<script id="rokbot-vnc-embed-bridge">
     syncCredentialsState();
   }
   ensureCredDialogsObserved();
-  var credPollTimer = setInterval(function () {
+  var credPollTimer = typeof setInterval === 'function' ? setInterval(function () {
     if (isConnected()) {
-      clearInterval(credPollTimer);
+      if (typeof clearInterval === 'function') clearInterval(credPollTimer);
       return;
     }
     ensureCredDialogsObserved();
-  }, 400);
+  }, 400) : null;
 
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', function () {

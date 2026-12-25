@@ -23,6 +23,7 @@ import { handleConnectorRoutes } from '../connectors/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { deliverOutboundWebhook, type AgentKernel } from '../kernel/kernel.js';
+import { ProactiveEngine } from '../kernel/proactive.js';
 import { FREE_MODEL_PRESETS, quickConnectPreset, type QuickConnectBody } from '../kernel/model-presets.js';
 import {
   getModelsDevCatalogMeta,
@@ -234,12 +235,19 @@ function readProactiveBotRow(db: HostDatabase, agentId: string) {
   const mode = mapCanonicalProactiveMode(row.mode);
   const qhMode =
     row.quiet_hours_mode === 'custom' || row.quiet_hours_mode === 'off' ? row.quiet_hours_mode : 'inherit';
+  const ag = db.getAgentRecord(agentId);
+  const cooldownMinutes = Number(row.cooldown_minutes ?? 60);
+  const hasOpenTasks = db.listAgentTasks(agentId).some((t) => t.status === 'in_progress' || t.status === 'for_review');
+  const degradation = ag
+    ? new ProactiveEngine(db).getBotDegradationState(agentId, ag.ownerUserId, cooldownMinutes, 1, Date.now(), hasOpenTasks)
+    : undefined;
   return {
     agentId,
     enabled: Boolean(row.enabled),
     mode,
     styleOverride: typeof row.style_override === 'string' ? row.style_override : 'auto',
-    cooldownMinutes: Number(row.cooldown_minutes ?? 60),
+    cooldownMinutes,
+    ...(degradation ? { degradation } : {}),
     quietHours: {
       mode: qhMode as 'inherit' | 'custom' | 'off',
       enabled: qhMode !== 'off',

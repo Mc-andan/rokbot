@@ -602,8 +602,18 @@ export class HostServer {
       recoverInterruptedRuns(this.db, this.bus, {
         ledger: this.kernel.pendingWorkLedger,
         resumeAgent: ({ agentId, userId, prompt, role, resumeAttempts }) => {
+          const recoveredAtMs = Date.now();
           const trigger = () => {
             if (!this.db.db.open || this.kernel.pendingWorkLedger.shuttingDown) return;
+            if (this.recoveryResumeDelayMs > 0) {
+              if (this.kernel.isAgentBusy(agentId)) return;
+              const newerUser = this.db.db
+                .prepare(
+                  "SELECT 1 FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind = 'message' AND timestamp_ms > ? AND payload_json LIKE '%\"role\":\"user\"%' LIMIT 1",
+                )
+                .get(agentId, recoveredAtMs);
+              if (newerUser) return;
+            }
             console.log(
               `[rokbot-host] Resuming interrupted work for agent ${agentId} (attempt ${resumeAttempts}/${DEFAULT_MAX_RESUME_ATTEMPTS})`,
             );

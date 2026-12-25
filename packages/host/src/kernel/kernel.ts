@@ -399,6 +399,7 @@ function kernelNameHash(name: string): number {
 
 export class AgentKernel {
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly agentEpochs = new Map<string, number>();
   private readonly activeAborts = new Map<string, AbortController>();
   private readonly compactTimestamps = new Map<string, number[]>();
   private readonly pendingWebhooks = new Set<Promise<void>>();
@@ -1386,6 +1387,7 @@ export class AgentKernel {
   }
 
   interruptAgentRun(agentId: string): { accepted: true } {
+    this.agentEpochs.set(agentId, (this.agentEpochs.get(agentId) ?? 0) + 1);
     this.onboardingInFlight.delete(agentId);
     const ac = this.activeAborts.get(agentId);
     if (ac) {
@@ -1410,10 +1412,15 @@ export class AgentKernel {
     return { accepted: true };
   }
 
-  /** Ordered per-agent FIFO send queue. */
+  /** Ordered per-agent FIFO send queue (cancels stale queued turns on interruptAgentRun). */
   private enqueueTurn(agentId: string, fn: () => Promise<void>): void {
+    const enqueuedEpoch = this.agentEpochs.get(agentId) ?? 0;
     const prev = this.queues.get(agentId) ?? Promise.resolve();
-    const next = prev.then(fn, fn).finally(() => {
+    const runIfCurrent = async () => {
+      if ((this.agentEpochs.get(agentId) ?? 0) !== enqueuedEpoch) return;
+      await fn();
+    };
+    const next = prev.then(runIfCurrent, runIfCurrent).finally(() => {
       if (this.queues.get(agentId) === next) {
         this.queues.delete(agentId);
       }
@@ -1730,9 +1737,15 @@ export class AgentKernel {
           this.runBotLoop(group, speaker, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts),
         );
 
+        let firstWaveError: unknown;
+        let anySucceededInWave = false;
         for (const res of results) {
           const { speaker, hop } = res.speaker;
-          if (!res.ok) continue;
+          if (!res.ok) {
+            if (firstWaveError === undefined) firstWaveError = res.error;
+            continue;
+          }
+          anySucceededInWave = true;
           const u = res.value;
           agg.input += u.input;
           agg.output += u.output;
@@ -1758,6 +1771,9 @@ export class AgentKernel {
               nextWave.push({ speaker: nextSpeaker, hop: hop + 1 });
             }
           }
+        }
+        if (!signal.aborted && totalPosts === 0 && !anySucceededInWave && firstWaveError !== undefined && nextWave.length === 0) {
+          throw firstWaveError;
         }
       }
       currentWave = nextWave;
@@ -2033,7 +2049,6 @@ export class AgentKernel {
       injectedUserPrompt?: string;
     },
   ): ChatMessage[] {
-    const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 100).entries;
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
     const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
     const boxEnv = this.resolvePromptBoxEnv(conversationAgentId, effectiveUserId);
@@ -2055,21 +2070,15 @@ export class AgentKernel {
       },
     ];
 
-    // Start from the latest compaction summary if any
-    let startIdx = 0;
-    for (let i = tail.length - 1; i >= 0; i--) {
-      if (tail[i]!.kind === 'context-compaction') {
-        const sum = (tail[i] as { summary?: string }).summary;
-        if (sum) {
-          msgs.push({ role: 'system', content: `Prior conversation summary:\n${sum}` });
-        }
-        startIdx = i + 1;
-        break;
-      }
+    // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
+    // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
+    const latestCmp = this.db.getLatestActiveCompaction(conversationAgentId);
+    if (latestCmp?.summary) {
+      msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
     }
-
+    const afterSeq = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
+    const slice = this.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, 200);
     const historyStartIdx = msgs.length;
-    const slice = tail.slice(startIdx);
     const toolResultById = new Map<string, { output: unknown; isError: boolean }>();
     for (const e of slice) {
       if (e.kind === 'tool-result') {
@@ -2472,7 +2481,7 @@ export class AgentKernel {
           prevSent.sourceHashes.every((h, idx) => h === sourceHashes[idx]),
       );
       if (strictPrefix && prevSent) {
-        const tail = messages.slice(prevSent.sourceHashes.length);
+        const tail = freshPruned.slice(prevSent.sourceHashes.length);
         const appended = [...prevSent.messages, ...tail];
         const keptSize = estimateChatMessagesSize(appended);
         const freshSize = estimateChatMessagesSize(freshPruned);
@@ -2769,14 +2778,21 @@ export class AgentKernel {
             streamSummaryFn: (p) => this.streamSummaryText(p),
           });
           if (compacted) {
+            const retainedCount = Math.max(0, compacted.messages.filter((m) => m.role !== 'system').length - 1);
             messages.splice(0, messages.length, ...compacted.messages);
             sentState = null;
+            const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(convId, 0, 500);
+            const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
+            const compactedThroughSeq = activeBeforeCmp
+              .slice(0, archiveEndIdx)
+              .reduce((maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq), 0);
             const cmpEntry = this.db.appendTranscriptEntry(convId, {
               kind: 'context-compaction',
               id: `cmp-${uuid().slice(0, 12)}`,
               summary: compacted.summary,
               isSummary: true,
               compactedEntriesCount: compacted.compactedCount,
+              ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
               forced: false,
               timestampMs: Date.now(),
             });
@@ -2815,6 +2831,11 @@ export class AgentKernel {
         }
         if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
         signal.removeEventListener('abort', onParentAbort);
+      }
+
+      if (stepPreemptedForSteer && !signal.aborted) {
+        turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
+        continue;
       }
 
       sentState = nextSentState;
@@ -2865,10 +2886,10 @@ export class AgentKernel {
         isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
       if (suppressTrailingText) {
         if (textEntryId) {
-          this.db.db.prepare('DELETE FROM transcript_entries WHERE agent_id = ? AND id = ?').run(convId, textEntryId);
+          this.db.deleteTranscriptEntries(convId, [textEntryId]);
           this.bus.publish(
             'transcript',
-            { type: 'deleted', agentId: convId, entryId: textEntryId },
+            { type: 'removed', agentId: convId, entryIds: [textEntryId] },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
         }
@@ -2914,10 +2935,6 @@ export class AgentKernel {
       }
 
       sentState = nextSentState;
-      this.contextCacheTracker.record(
-        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
-        stepCacheReadTokens,
-      );
 
       if (stepLoopDetected) {
         const info = textLoopDetector.check() ?? reasoningLoopDetector.check();
@@ -2937,9 +2954,12 @@ export class AgentKernel {
       if (toolCalls.length === 0) {
         if (signal.aborted) break;
         if (turnState.canRetryLengthTruncation(stepStopReason, false)) {
-          messages.push({ role: 'assistant', content: textAccum });
+          if (textAccum.trim().length > 0) {
+            messages.push({ role: 'assistant', content: textAccum });
+          }
           messages.push({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
           turnState.recordLengthContinuation();
+          skipPerStepCounterReset = true;
           continue;
         }
         if (
@@ -3004,22 +3024,23 @@ export class AgentKernel {
       });
 
       const visionImages: Array<{ mimeType: string; base64: string }> = [];
-      let pendingApprovalMeta:
-        | {
-            cardId: string;
-            tc: ToolCall;
-            approvalType: string;
-            actionSignature: string;
-            reason: string;
-            expiresAtMs: number;
-            now: number;
-            blockedEffect?: string;
-            actionDescription?: string;
-            proposedAllowRule?: string;
-            proposedAllowRuleReplaces?: string;
-            appliedRules?: AutoReviewAppliedRule[];
-          }
-        | null = null;
+      const pendingApprovalMetaById = new Map<
+        string,
+        {
+          cardId: string;
+          tc: ToolCall;
+          approvalType: string;
+          actionSignature: string;
+          reason: string;
+          expiresAtMs: number;
+          now: number;
+          blockedEffect?: string;
+          actionDescription?: string;
+          proposedAllowRule?: string;
+          proposedAllowRuleReplaces?: string;
+          appliedRules?: AutoReviewAppliedRule[];
+        }
+      >();
 
       type ToolOutcomePayload =
         | {
@@ -3040,6 +3061,11 @@ export class AgentKernel {
       try {
         batchResult = await executeToolBatch<ToolOutcomePayload>(toolCalls, {
         maxConcurrency: 4,
+        isConcurrentSafe: (tc) => {
+          if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) return false;
+          const pre = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+          return !pre.required && !pre.blocked;
+        },
         executeOne: async (tc) => {
           const doneOrder = await awaitToolCallTurn(tc.id, signal);
           try {
@@ -3140,7 +3166,7 @@ export class AgentKernel {
                   .catch(() => undefined);
               }
               const now = Date.now();
-              pendingApprovalMeta = {
+              pendingApprovalMetaById.set(tc.id, {
                 cardId: `apr-${uuid().slice(0, 12)}`,
                 tc,
                 approvalType: review.approvalType,
@@ -3149,7 +3175,7 @@ export class AgentKernel {
                 expiresAtMs: now + APPROVAL_CARD_TTL_MS,
                 now,
                 ...(reviewMeta ?? {}),
-              };
+              });
               return { status: 'paused', kind: 'approval' };
             }
 
@@ -3427,21 +3453,8 @@ export class AgentKernel {
             { type: 'appended', agentId: convId, entry: cardEntry },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
-        } else if (batchResult.kind === 'approval' && pendingApprovalMeta) {
-          const meta = pendingApprovalMeta as {
-            cardId: string;
-            tc: ToolCall;
-            approvalType: string;
-            actionSignature: string;
-            reason: string;
-            expiresAtMs: number;
-            now: number;
-            blockedEffect?: string;
-            actionDescription?: string;
-            proposedAllowRule?: string;
-            proposedAllowRuleReplaces?: string;
-            appliedRules?: AutoReviewAppliedRule[];
-          };
+        } else if (batchResult.kind === 'approval' && pendingApprovalMetaById.has(batchResult.pausedToolCall.id)) {
+          const meta = pendingApprovalMetaById.get(batchResult.pausedToolCall.id)!;
           const containerKey =
             meta.approvalType === 'local-tool-permission' || meta.approvalType === 'connector-grant'
               ? 'ask'
@@ -3725,7 +3738,11 @@ export class AgentKernel {
           (activeCandidate as { summaryThresholdTokens?: number } | undefined)?.summaryThresholdTokens ??
           Math.floor((activeCandidate?.contextWindowTokens ?? 128_000) * 0.75);
         if (pruned.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {
-          const bgEntries = this.db.getTranscriptTail(convId, undefined, 500).entries as unknown as SummarizableEntry[];
+          const activeAll = this.db.getTranscriptTail(convId, undefined, 2000).entries.filter(
+            (e) => !(e as { branched?: boolean }).branched,
+          );
+          const bgArchive = activeAll.length > 16 ? activeAll.slice(0, activeAll.length - 16) : activeAll;
+          const bgEntries = bgArchive as unknown as SummarizableEntry[];
           this.summarizer.maybeStartBackgroundSummarization({
             agentId: convId,
             entries: bgEntries,
@@ -3974,6 +3991,9 @@ export class AgentKernel {
             ? 'credentialRequest'
             : 'approval';
     const box = ((msg[containerKey] as Record<string, unknown> | undefined) ?? {}) as Record<string, unknown>;
+    if (box.status && box.status !== 'pending') {
+      return;
+    }
     const expiresAtMs = typeof box.expiresAtMs === 'number' ? box.expiresAtMs : undefined;
     const now = Date.now();
 
@@ -3985,6 +4005,29 @@ export class AgentKernel {
         : params.decision === 'always'
           ? 'always-allowed'
           : 'approved';
+
+    const aprRow = this.db.db
+      .prepare('SELECT action_signature, tool_name, tool_args_json, status FROM approvals WHERE agent_id = ? AND entry_id = ?')
+      .get(params.agentId, params.entryId) as
+      | { action_signature?: string; tool_name?: string; tool_args_json?: string; status?: string }
+      | undefined;
+    if (aprRow && aprRow.status && aprRow.status !== 'pending') {
+      return;
+    }
+
+    if (aprRow) {
+      const claim = this.db.db
+        .prepare("UPDATE approvals SET status = ?, decision = ?, resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'")
+        .run(status, params.decision, now, params.agentId, params.entryId);
+      if (claim.changes === 0) return;
+      if (status === 'always-allowed') {
+        const sig = aprRow.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
+        this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
+      }
+    } else if (status === 'always-allowed') {
+      const sig = `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
+      this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
+    }
 
     const updatedMsg = {
       ...msg,
@@ -3998,21 +4041,6 @@ export class AgentKernel {
       ...entry,
       message: updatedMsg,
     });
-
-    const aprRow = this.db.db
-      .prepare('SELECT action_signature, tool_name, tool_args_json FROM approvals WHERE agent_id = ? AND entry_id = ?')
-      .get(params.agentId, params.entryId) as
-      | { action_signature?: string; tool_name?: string; tool_args_json?: string }
-      | undefined;
-
-    if (status === 'always-allowed') {
-      const sig = aprRow?.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
-      this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
-    } else {
-      this.db.db
-        .prepare('UPDATE approvals SET status = ?, decision = ?, resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ?')
-        .run(status, params.decision, now, params.agentId, params.entryId);
-    }
 
     const prevAgent = this.db.getAgentRecord(params.agentId);
     const agent = this.db.updateAgentFields(params.agentId, { awaitingUserResponse: null });
@@ -4047,6 +4075,7 @@ export class AgentKernel {
       this.pendingBatches.consume(params.agentId, params.entryId) ?? parseParkedBatch(stored?.parkedBatch);
 
     let shouldResumeTurn = false;
+    let approvedToolSummary = '';
 
     if (!expired && (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always') && agent) {
       if (realToolName && realToolName !== 'request_approval') {
@@ -4062,29 +4091,43 @@ export class AgentKernel {
         });
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
 
-        const jRes = await this.toolJournal.run<ToolExecutionResult>({
-          conversationId: params.agentId,
-          turnId: journalTurnId,
-          toolCallId: tcId,
-          toolName: realToolName,
-          args: tcArgs,
-          execute: () =>
-            this.tools.execute(speakerId, userId, realToolName, tcArgs, {
-              conversationAgentId: params.agentId,
-              requestId: reqId,
-            }),
-        });
-        const execRes: ToolExecutionResult =
-          jRes.status === 'unknown'
-            ? {
-                output: {
-                  error: jRes.value.message,
-                  executionStatus: 'unknown',
-                  automaticReplayBlocked: true,
-                },
-                isError: true,
-              }
-            : jRes.value;
+        let execRes: ToolExecutionResult;
+        try {
+          const jRes = await this.toolJournal.run<ToolExecutionResult>({
+            conversationId: params.agentId,
+            turnId: journalTurnId,
+            toolCallId: tcId,
+            toolName: realToolName,
+            args: tcArgs,
+            execute: () =>
+              this.tools.execute(speakerId, userId, realToolName, tcArgs, {
+                conversationAgentId: params.agentId,
+                requestId: reqId,
+              }),
+          });
+          execRes =
+            jRes.status === 'unknown'
+              ? {
+                  output: {
+                    error: jRes.value.message,
+                    executionStatus: 'unknown',
+                    automaticReplayBlocked: true,
+                  },
+                  isError: true,
+                }
+              : jRes.value;
+        } catch (err) {
+          execRes = {
+            output: { error: err instanceof Error ? err.message : String(err) },
+            isError: true,
+          };
+        }
+        try {
+          const rawOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output ?? {});
+          approvedToolSummary = rawOut.length > 1500 ? `${rawOut.slice(0, 1500)}...[truncated]` : rawOut;
+        } catch {
+          approvedToolSummary = '';
+        }
 
         const tcDone = this.db.updateTranscriptEntry(params.agentId, {
           ...tcEntry,
@@ -4321,13 +4364,9 @@ export class AgentKernel {
         const memberRec = this.db.getAgentRecord(speakerId);
         if (originGroup && originGroup.isGroup && memberRec) {
           const decisionLabel = params.decision === 'deny' ? 'denied' : 'approved';
-          const resumeHint = `[Group room resume after 1:1 approval] Your pending action (${realToolName ?? 'tool'}) was ${decisionLabel} by the user in your 1:1 DM. Continue and post the outcome directly in this group chat "${originGroup.name}".`;
-          const resumeReqId = `req-${uuid().slice(0, 12)}`;
-          const ctrl = new AbortController();
-          void this.runBotLoop(originGroup, memberRec, userId, resumeReqId, ctrl.signal, true, undefined, {
-            hiddenPrompt: resumeHint,
-            role: 'parent',
-          }).catch(() => {});
+          const outClause = approvedToolSummary ? `\n\nTool output summary:\n${approvedToolSummary}` : '';
+          const resumeHint = `[Group room resume after 1:1 approval] Your pending action (${realToolName ?? 'tool'}) was ${decisionLabel} by the user in your 1:1 DM.${outClause}\n\nContinue and post the outcome directly in this group chat "${originGroup.name}".`;
+          void this.runHiddenTurn(originGroup.id, userId, resumeHint, { role: 'parent' });
         } else {
           this.runFollowUpTurn(params.agentId, userId, '');
         }
@@ -4347,6 +4386,7 @@ export class AgentKernel {
       ...entry,
       formResolution: { status: 'submitted', values, submittedAtMs: Date.now() },
     });
+    this.pendingBatches.consume(agentId, entryId);
     const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
@@ -4372,6 +4412,7 @@ export class AgentKernel {
       ...entry,
       formResolution: { status: 'dismissed', dismissedAtMs: Date.now() },
     });
+    this.pendingBatches.consume(agentId, entryId);
     const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
@@ -4392,6 +4433,7 @@ export class AgentKernel {
       ...entry,
       respondedValue: value,
     });
+    this.pendingBatches.consume(agentId, entryId);
     const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
@@ -4423,6 +4465,7 @@ export class AgentKernel {
       ...entry,
       widgetDismissed: true,
     });
+    this.pendingBatches.consume(agentId, entryId);
     const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
@@ -4832,15 +4875,13 @@ export class AgentKernel {
     });
     const toolSchemaTokens = offeredTools.length > 0 ? estimateTextTokens(JSON.stringify(offeredTools)) : 0;
 
-    let lastCompactionIdx = -1;
-    let lastCompactionAtMs: number | null = null;
-    for (let i = allEntries.length - 1; i >= 0; i--) {
-      if (allEntries[i]!.kind === 'context-compaction') {
-        lastCompactionIdx = i;
-        lastCompactionAtMs = allEntries[i]!.timestampMs ?? null;
-        break;
-      }
-    }
+    const latestCmp = this.db.getLatestActiveCompaction(agentId);
+    const lastCompactionAtMs = latestCmp?.timestampMs ?? null;
+    const activeEntries = this.db.getActiveTranscriptAfterSeq(
+      agentId,
+      latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0,
+      500,
+    );
 
     let systemTokens = systemPromptTokens;
     let conversationTokens = 0;
@@ -4868,23 +4909,20 @@ export class AgentKernel {
       });
     }
 
-    if (lastCompactionIdx >= 0) {
-      const cmp = allEntries[lastCompactionIdx]!;
-      const sumText = String((cmp as { summary?: string }).summary ?? '');
+    if (latestCmp) {
+      const sumText = String(latestCmp.summary ?? '');
       const cmpTok = Math.max(1, estimateTextTokens(sumText));
       systemTokens += cmpTok;
       if (includeItems && (category === 'all' || category === 'system')) {
         items.push({
-          id: cmp.id ?? '',
-          kind: cmp.kind,
+          id: latestCmp.id ?? '',
+          kind: 'context-compaction',
           category: 'system',
           tokens: cmpTok,
-          preview: JSON.stringify(cmp).slice(0, 120),
+          preview: sumText.slice(0, 120),
         });
       }
     }
-
-    const activeEntries = lastCompactionIdx >= 0 ? allEntries.slice(lastCompactionIdx + 1) : allEntries;
 
     for (const e of activeEntries) {
       if ((e as { branched?: boolean }).branched) continue;

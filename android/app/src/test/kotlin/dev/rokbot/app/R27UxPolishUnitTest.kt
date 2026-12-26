@@ -15,9 +15,14 @@ import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.chat.formatVoiceCallReceiptLabel
 import dev.rokbot.app.ui.chat.humanizeApprovalTitle
 import dev.rokbot.app.ui.chat.shouldShowApprovalExpandLink
+import dev.rokbot.app.ui.components.BlockModalSheetBottomBounceNestedScroll
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
 import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -340,5 +345,34 @@ class R27UxPolishUnitTest {
         val composingAgent = AgentSummary(id = "bot-c", name = "Composing Bot", isComposingMessage = true, lastViewedAt = 1_000L)
         assertFalse(shouldMarkBackgroundTranscriptEntryUnread(sendMessage, emptySet(), runningAgent, 0L))
         assertFalse(shouldMarkBackgroundTranscriptEntryUnread(sendMessage, emptySet(), composingAgent, 0L))
+    }
+
+    @Test
+    fun blockModalSheetBottomBounce_consumesOnlyUpwardPostScrollAndPostFling() = runTest {
+        val conn = BlockModalSheetBottomBounceNestedScroll
+        assertEquals(
+            Offset(0f, -120f),
+            conn.onPostScroll(Offset.Zero, Offset(0f, -120f), NestedScrollSource.UserInput)
+        )
+        assertEquals(
+            Offset.Zero,
+            conn.onPostScroll(Offset.Zero, Offset(0f, 120f), NestedScrollSource.UserInput)
+        )
+        assertEquals(
+            Velocity(0f, -3500f),
+            conn.onPostFling(Velocity.Zero, Velocity(0f, -3500f))
+        )
+        assertEquals(
+            Velocity.Zero,
+            conn.onPostFling(Velocity.Zero, Velocity(0f, 3500f))
+        )
+        assertEquals(
+            Offset.Zero,
+            conn.onPreScroll(Offset(0f, -120f), NestedScrollSource.UserInput)
+        )
+        assertEquals(
+            Velocity.Zero,
+            conn.onPreFling(Velocity(0f, -3500f))
+        )
     }
 }

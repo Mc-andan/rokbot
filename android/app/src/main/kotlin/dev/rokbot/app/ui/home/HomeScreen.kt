@@ -4014,7 +4014,7 @@ private fun CreateSectionSheet(
                         Text(tr("暂无可选 Bot", "No Bots available"), color = colors.textMuted, fontSize = 14.sp)
                     }
                 } else {
-                    LazyColumn {
+                    LazyColumn(modifier = Modifier.blockModalSheetBottomBounce()) {
                         items(agents, key = { it.id }) { agent ->
                             val picked = agent.id in selectedIds
                             Row(

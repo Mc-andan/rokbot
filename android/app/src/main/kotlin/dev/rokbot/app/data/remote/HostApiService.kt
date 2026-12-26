@@ -403,6 +403,7 @@ class HostApiService(
             it == "notifications" ||
                 it == "autoReviewInstructions" ||
                 it == "localToolPermission" ||
+                it == "highRiskCommandApprovalEnabled" ||
                 it == "pinnedAgentIds" ||
                 it == "sidebarSections" ||
                 it == "userTimeZone" ||

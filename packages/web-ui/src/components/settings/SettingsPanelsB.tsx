@@ -58,6 +58,9 @@ export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
+  const isStrictAdmin =
+    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
+    (!isMember && activeAccount?.adminTrusted === true);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -148,6 +151,35 @@ export const AutoReviewSettingsPanel: React.FC = () => {
             }}
           />
         </div>
+
+        {isStrictAdmin && (
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--rok-border)]">
+            <div className="min-w-0">
+              <div className="text-sm font-medium flex items-center gap-1.5">
+                <span>{bi('高危命令二次审批', 'High-risk command approval', lang)}</span>
+                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]">
+                  {bi('仅管理员', 'Admin only', lang)}
+                </span>
+              </div>
+              <div className="text-xs text-[var(--rok-text-muted)]">
+                {bi(
+                  '拦截 rm -rf、sudo、chmod 777 等高危 Shell 命令；关闭后仅对管理员账号免审，成员仍受保护',
+                  'Require approval for rm -rf, sudo, chmod 777, etc. Disabling applies to admin accounts only; members remain protected.',
+                  lang,
+                )}
+              </div>
+            </div>
+            <RokBotSwitch
+              testId="settings-high-risk-approval-switch"
+              checked={hostSettings.highRiskCommandApprovalEnabled !== false}
+              onChange={(checked) =>
+                void updateHostSettings({
+                  highRiskCommandApprovalEnabled: checked,
+                })
+              }
+            />
+          </div>
+        )}
       </div>
 
       <div className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3">
@@ -1125,6 +1157,9 @@ export const ComputersSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
+  const isStrictAdmin =
+    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
+    (!isMember && activeAccount?.adminTrusted === true);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const openSettings = useUiStore((s) => s.openSettings);
@@ -2303,6 +2338,9 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const hostVersion = useSessionStore((s) => s.hostVersion);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
+  const isStrictAdmin =
+    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
+    (!isMember && activeAccount?.adminTrusted === true);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);

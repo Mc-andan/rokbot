@@ -387,6 +387,7 @@ const DEFAULT_SETTINGS: HostSettings = {
   botColorInChatEnabled: false,
   streamingReplies: false,
   localToolPermission: 'ask',
+  highRiskCommandApprovalEnabled: true,
 };
 
 /**

@@ -19,6 +19,9 @@ import dev.rokbot.app.ui.components.BlockModalSheetBottomBounceNestedScroll
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
 import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
+import dev.rokbot.app.ui.settings.canManageHighRiskCommandApproval
+import dev.rokbot.app.data.model.HostSettings
+import dev.rokbot.app.data.remote.HostEventDecoder
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
@@ -374,5 +377,21 @@ class R27UxPolishUnitTest {
             Velocity.Zero,
             conn.onPreFling(Velocity(0f, -3500f))
         )
+    }
+
+    @Test
+    fun highRiskCommandApproval_isStrictlyAdminOnlyAndDefaultsToTrue() {
+        assertTrue(canManageHighRiskCommandApproval("admin"))
+        assertTrue(canManageHighRiskCommandApproval("ADMIN"))
+        assertFalse(canManageHighRiskCommandApproval("member"))
+        assertFalse(canManageHighRiskCommandApproval(""))
+
+        val defaultDecoded = HostEventDecoder.json.decodeFromString<HostSettings>("{}")
+        assertTrue(defaultDecoded.highRiskCommandApprovalEnabled)
+
+        val disabledDecoded = HostEventDecoder.json.decodeFromString<HostSettings>(
+            """{"highRiskCommandApprovalEnabled":false}"""
+        )
+        assertFalse(disabledDecoded.highRiskCommandApprovalEnabled)
     }
 }

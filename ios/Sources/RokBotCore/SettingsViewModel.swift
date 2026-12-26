@@ -341,6 +341,12 @@ public final class SettingsViewModel {
         }
     }
 
+    public func setHighRiskCommandApprovalEnabled(_ enabled: Bool) async {
+        if let updated = try? await http.setHostSettings(["highRiskCommandApprovalEnabled": .bool(enabled)]) {
+            hostSettings = updated
+        }
+    }
+
     public func setNotificationFrequency(_ freq: String) async {
         await updateNotificationSettings(frequency: freq)
     }

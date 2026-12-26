@@ -393,9 +393,17 @@ export async function classifyAutoReviewAction(params: {
     }
   }
 
-  // 2) Deterministic high-risk command guardrails
+  // 2) Deterministic high-risk command guardrails (admin-only override via host_settings)
+  const settings = params.db.getHostSettings(params.userId);
+  const callerUser = params.db.getUserById(params.userId);
+  const isCallerAdmin = callerUser?.role === 'admin';
+  const enforceHighRiskGuardrail = !isCallerAdmin || settings.highRiskCommandApprovalEnabled !== false;
+
   const argsJson = JSON.stringify(params.args ?? {});
-  if (params.toolName === 'box_exec' || params.toolName === 'await_shell' || params.toolName.endsWith('exec')) {
+  if (
+    enforceHighRiskGuardrail &&
+    (params.toolName === 'box_exec' || params.toolName === 'await_shell' || params.toolName.endsWith('exec'))
+  ) {
     const cmd = String(params.args?.command ?? '');
     for (const pat of HIGH_RISK_SHELL_PATTERNS) {
       if (pat.test(cmd)) {
@@ -409,7 +417,6 @@ export async function classifyAutoReviewAction(params: {
   }
 
   // 3) Check user autoReviewInstructions if enabled and not running demo-only mode
-  const settings = params.db.getHostSettings(params.userId);
   const instr = settings.autoReviewInstructions;
   const allowInstructions = Array.isArray(instr?.allowInstructions) ? instr.allowInstructions : [];
   const blockInstructions = Array.isArray(instr?.blockInstructions) ? instr.blockInstructions : [];

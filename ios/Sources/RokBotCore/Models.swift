@@ -488,6 +488,7 @@ public struct HostSettings: Sendable, Hashable {
     public var notificationsMuted: Bool { raw.value(at: "notifications.isEnabled")?.bool == false }
     public var autoReviewEnabled: Bool { raw.value(at: "autoReviewInstructions.isEnabled")?.bool ?? false }
     public var localToolPermission: String { raw["localToolPermission"]?.string ?? "ask" }
+    public var highRiskCommandApprovalEnabled: Bool { raw["highRiskCommandApprovalEnabled"]?.bool ?? true }
     public var userTimeZone: String? { raw["userTimeZone"]?.string }
     public var userTimeZoneOverride: Bool { raw["userTimeZoneOverride"]?.bool ?? false }
     public var defaultBotAvatarStyle: BotAvatarStyle { BotAvatarStyle.from(id: raw["defaultBotAvatarStyle"]?.string) }

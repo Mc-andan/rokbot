@@ -2822,6 +2822,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<div class="field-group" style="display:flex;flex-direction:column;justify-content:center;gap:10px">' +
         '<div class="row">' + switchHtml('tsNotifEnabled', tsNotif.isEnabled !== false) + '<span style="font-size:13px">' + t('默认开启桌面/主机通知', 'Enable notifications by default') + '</span></div>' +
         '<div class="row">' + switchHtml('tsSuggEnabled', tsSugg.enabled !== false) + '<span style="font-size:13px">' + t('默认开启输入建议与补全', 'Enable input suggestions & completion') + '</span></div>' +
+        '<div class="row">' + switchHtml('tsHighRiskApproval', ts.highRiskCommandApprovalEnabled !== false) + '<span style="font-size:13px">' + t('高危命令二次审批（仅管理员可关闭）', 'High-risk command approval (admin-only override)') + '</span></div>' +
         '</div>' +
         '</div>' +
         '</div>' +
@@ -3077,6 +3078,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         userTimeZone: tzVal,
         timeZone: tzVal,
         localToolPermission: document.getElementById('tsLocalToolPerm').value,
+        highRiskCommandApprovalEnabled: Boolean(document.getElementById('tsHighRiskApproval').checked),
         notifications: {
           isEnabled: Boolean(document.getElementById('tsNotifEnabled').checked),
           frequency: document.getElementById('tsNotifFreq').value

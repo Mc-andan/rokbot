@@ -595,6 +595,8 @@ data class HostSettings(
     val autoReviewInstructions: AutoReviewInstructions = AutoReviewInstructions(),
     val localToolPermission: String = "ask",
     @Serializable(with = LenientBooleanSerializer::class)
+    val highRiskCommandApprovalEnabled: Boolean = true,
+    @Serializable(with = LenientBooleanSerializer::class)
     val webauthnProxyEnabled: Boolean = true,
     val pinnedAgentIds: List<String> = emptyList(),
     val sidebarSections: List<SidebarSection> = emptyList(),

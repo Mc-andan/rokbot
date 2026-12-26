@@ -165,6 +165,9 @@ struct ParityModelsTests {
         #expect(HomeArrangement.shouldShowUnreadDot(genuineUnread) == true)
         #expect(HomeArrangement.matchesUnreadFilter(genuineUnread, filter: .unread) == true)
 
+        #expect(HostSettings().highRiskCommandApprovalEnabled == true)
+        #expect(HostSettings(raw: .object(["highRiskCommandApprovalEnabled": .bool(false)])).highRiskCommandApprovalEnabled == false)
+
         var userDirect = AgentSummary(id: "d1", name: "Direct", lastMessageAt: 2000, lastViewedAt: 1000)
         userDirect.lastMessageAuthorId = "user"
         #expect(HomeArrangement.groupFor(userDirect) == .read)

@@ -92,6 +92,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   mcpBoxServers: [],
   autoReviewInstructions: { isEnabled: false, allowInstructions: [], blockInstructions: [] },
   localToolPermission: 'ask',
+  highRiskCommandApprovalEnabled: true,
   webauthnProxyEnabled: true,
   pinnedAgentIds: [],
   sidebarSections: [],
@@ -2016,6 +2017,7 @@ export class HostDatabase {
       allowInstructions: Array.isArray(rawAuto?.allowInstructions) ? rawAuto.allowInstructions.map(String) : [],
       blockInstructions: Array.isArray(rawAuto?.blockInstructions) ? rawAuto.blockInstructions.map(String) : [],
     };
+    merged.highRiskCommandApprovalEnabled = globalSettings.highRiskCommandApprovalEnabled !== false;
     if (!Array.isArray(merged.pinnedAgentIds)) {
       merged.pinnedAgentIds = [];
     }
@@ -2077,6 +2079,9 @@ export class HostDatabase {
         userDirty = true;
         fields.push(k);
       } else if (role === 'admin') {
+        if (k === 'highRiskCommandApprovalEnabled' && typeof v !== 'boolean') {
+          throw badRequest('highRiskCommandApprovalEnabled must be a boolean');
+        }
         globalSettings[k] = v;
         globalDirty = true;
         fields.push(k);

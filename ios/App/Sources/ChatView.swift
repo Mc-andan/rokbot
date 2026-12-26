@@ -10823,6 +10823,12 @@ private struct FullscreenVideoPlayerView: View {
         return nil
     }
 
+    nonisolated private static func performSaveVideoToPhotos(fileURL: URL) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+        }
+    }
+
     private func saveVideoToPhotos() async {
         isSaving = true
         defer { isSaving = false }
@@ -10848,9 +10854,7 @@ private struct FullscreenVideoPlayerView: View {
             return
         }
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            }
+            try await Self.performSaveVideoToPhotos(fileURL: url)
             RokBotHaptics.confirm()
             statusMessage = L10n.t("已保存到相册", "Saved to Photos")
         } catch {

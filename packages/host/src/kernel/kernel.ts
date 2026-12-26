@@ -1224,6 +1224,7 @@ export class AgentKernel {
       isRunning: true,
       hasUnread: false,
       unreadCount: 0,
+      lastViewedAtMs: Math.max(agent.lastViewedAtMs ?? 0, now + paths.length),
       lastActivityAtMs: now + paths.length,
     });
 
@@ -1496,6 +1497,7 @@ export class AgentKernel {
         });
     const effectiveTurnOpts = pendingWorkKey ? { ...turnOpts, pendingWorkKey } : turnOpts;
 
+    const viewedAtTurnStart = agent.lastViewedAtMs ?? 0;
     const startedEntry = this.db.appendTranscriptEntry(agentId, {
       kind: 'turn-started',
       id: `ts-${turnId}`,
@@ -1503,6 +1505,7 @@ export class AgentKernel {
       requestId,
       timestampMs: turnStart,
     });
+    const turnStartSeq = typeof startedEntry.seq === 'number' ? startedEntry.seq : 0;
     this.bus.publish(
       'transcript',
       { type: 'appended', agentId, entry: startedEntry },
@@ -1599,7 +1602,18 @@ export class AgentKernel {
     const activeForegroundView = Boolean(
       latest && latest.isActive && this.bus.hasForegroundClient(latest.ownerUserId),
     );
-    const shouldUnread = latest ? latest.lastViewedAtMs < endMs && !activeForegroundView : false;
+    const latestVisibleBotTs = this.db.getLatestVisibleBotEntryTimestampMsAfterSeq(agentId, turnStartSeq);
+    const hasVisibleError = status === 'error' && !turnOpts?.isOnboarding;
+    const effectiveOutputTs = hasVisibleError
+      ? Math.max(latestVisibleBotTs ?? 0, endMs)
+      : (latestVisibleBotTs ?? 0);
+    const userViewedAfterOutput = latest
+      ? latest.lastViewedAtMs > effectiveOutputTs ||
+        (latest.lastViewedAtMs === effectiveOutputTs && latest.lastViewedAtMs > viewedAtTurnStart)
+      : true;
+    const shouldUnread = Boolean(
+      latest && effectiveOutputTs > 0 && !userViewedAfterOutput && !activeForegroundView,
+    );
     const finalRec = this.db.updateAgentFields(agentId, {
       isRunning: false,
       isComposingMessage: false,

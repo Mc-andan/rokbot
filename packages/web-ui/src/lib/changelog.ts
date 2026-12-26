@@ -18,6 +18,37 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.1.31',
+    date: '2026-12-26',
+    highlightsZh: [
+      'Host v0.1.24 多租户权限与隔离体系全面重构：严守数据面与控制面分离（管理员日常聊天默认仅展示自己的 Bot，新增只读租户视角切换器）、Fail-Closed 权限模型、全链路 SSRF/本地 MCP/插件/CUA/Canvas/Box/记忆隔离、每用户配额与高风险命令审批防绕过。',
+      '移除聊天文件 25 MB / 200 MB 上传上限：Host 改为分片流式落盘校验与 Box 流式同步，Web、桌面端、Android 与 iOS 全端同步放开大文件聊天上传。',
+      '移动端视频查看全面支持双指缩放、拖拽平移与双击复位（Android MediaLightbox、iOS FullscreenVideoPlayerView / ThemeComponents、移动 Web LightboxModal），并完成四端权限门控与账号切换缓存清理对齐。',
+    ],
+    highlightsEn: [
+      'Host v0.1.24 overhauls multi-tenant permissions and isolation: strict data-plane vs. control-plane split (admins see only their own Bots by default with an optional read-only tenant inspection switcher), fail-closed authorization, full SSRF/local-MCP/plugin/CUA/Canvas/Box/memory isolation, per-user quotas, and non-bypassable high-risk shell guardrails for members.',
+      'Removed the 25 MB / 200 MB chat file upload limits: Host now commits chunked uploads via streaming disk writes and streams Box attachment sync, with Web, Desktop, Android, and iOS all unlocked for large chat files.',
+      'Mobile video viewers now support pinch-to-zoom, pan, and double-tap reset across Android (MediaLightbox), iOS (FullscreenVideoPlayerView / ThemeComponents), and mobile Web (LightboxModal), alongside aligned fail-closed role checks and account-switch cache purging on all four clients.',
+    ],
+    items: [
+      {
+        zh: 'Host v0.1.24 多租户权限与隔离体系全面重构：严守数据面与控制面分离（管理员日常聊天默认仅展示自己的 Bot，新增只读租户视角切换器）、Fail-Closed 权限模型、全链路 SSRF/本地 MCP/插件/CUA/Canvas/Box/记忆隔离、每用户配额与高风险命令审批防绕过。',
+        en: 'Host v0.1.24 overhauls multi-tenant permissions and isolation: strict data-plane vs. control-plane split (admins see only their own Bots by default with an optional read-only tenant inspection switcher), fail-closed authorization, full SSRF/local-MCP/plugin/CUA/Canvas/Box/memory isolation, per-user quotas, and non-bypassable high-risk shell guardrails for members.',
+        platforms: ['all'],
+      },
+      {
+        zh: '移除聊天文件 25 MB / 200 MB 上传上限：Host 改为分片流式落盘校验与 Box 流式同步，Web、桌面端、Android 与 iOS 全端同步放开大文件聊天上传。',
+        en: 'Removed the 25 MB / 200 MB chat file upload limits: Host now commits chunked uploads via streaming disk writes and streams Box attachment sync, with Web, Desktop, Android, and iOS all unlocked for large chat files.',
+        platforms: ['all'],
+      },
+      {
+        zh: '移动端视频查看全面支持双指缩放、拖拽平移与双击复位（Android MediaLightbox、iOS FullscreenVideoPlayerView / ThemeComponents、移动 Web LightboxModal），并完成四端权限门控与账号切换缓存清理对齐。',
+        en: 'Mobile video viewers now support pinch-to-zoom, pan, and double-tap reset across Android (MediaLightbox), iOS (FullscreenVideoPlayerView / ThemeComponents), and mobile Web (LightboxModal), alongside aligned fail-closed role checks and account-switch cache purging on all four clients.',
+        platforms: ['all'],
+      },
+    ],
+  },
+  {
     version: '0.1.30',
     date: '2026-12-26',
     highlightsZh: [

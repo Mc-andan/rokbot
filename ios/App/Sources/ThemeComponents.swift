@@ -2384,45 +2384,71 @@ struct VoiceMemoPellet: View {
         return "1×"
     }
 
-    var body: some View {
-        let liveProgress = duration > 0 ? min(1.0, max(0.0, currentTime / duration)) : 0.0
-        let displayProgress = isScrubbing ? scrubFraction : liveProgress
-        let displayElapsed = isScrubbing && duration > 0 ? scrubFraction * duration : currentTime
-        let remaining = max(0, duration - displayElapsed)
-        let speedActive = abs(speed - 1.0) > 0.05
+    private var liveProgress: Double {
+        guard duration > 0.0 else { return 0.0 }
+        let ratio: Double = currentTime / duration
+        return min(Double(1.0), max(Double(0.0), ratio))
+    }
 
+    private var displayProgress: Double {
+        isScrubbing ? scrubFraction : liveProgress
+    }
+
+    private var remainingDuration: Double {
+        let elapsed: Double = (isScrubbing && duration > 0.0) ? (scrubFraction * duration) : currentTime
+        return max(Double(0.0), duration - elapsed)
+    }
+
+    private var isSpeedActive: Bool {
+        abs(Double(speed) - 1.0) > 0.05
+    }
+
+    private func handleVoiceMemoAppear() {
+        coordinator.register(
+            id: memoId,
+            pause: {
+                player?.pause()
+                isPlaying = false
+            },
+            play: {
+                Task {
+                    if !isPlaying {
+                        await togglePlayback()
+                    }
+                }
+            }
+        )
+        livePlayback.duration = duration
+        livePlayback.seekHandler = { fraction in
+            Task { await seek(fraction: fraction) }
+        }
+        livePlayback.togglePlayHandler = {
+            Task { await togglePlayback() }
+        }
+    }
+
+    private func preloadVoiceMemoDuration() async {
+        if duration <= 0, let ms = att?.durationMs, ms > 0 {
+            duration = ms / 1000.0
+        } else if duration <= 0, let txt = resolvedPresetTranscript, !txt.isEmpty {
+            duration = TranscriptEntry.estimateSpokenDurationMs(txt) / 1000.0
+        }
+        if duration <= 0 {
+            await preloadDurationIfNeeded()
+        }
+    }
+
+    var body: some View {
         voiceMemoContent(
             displayProgress: displayProgress,
-            remaining: remaining,
-            speedActive: speedActive
+            remaining: remainingDuration,
+            speedActive: isSpeedActive
         )
         .task(id: "\(inlineTranscriptOpen)|\(transcriptReloadNonce)") {
             guard inlineTranscriptOpen else { return }
             await loadInlineTranscriptIfNeeded()
         }
-        .onAppear {
-            coordinator.register(
-                id: memoId,
-                pause: {
-                    player?.pause()
-                    isPlaying = false
-                },
-                play: {
-                    Task {
-                        if !isPlaying {
-                            await togglePlayback()
-                        }
-                    }
-                }
-            )
-            livePlayback.duration = duration
-            livePlayback.seekHandler = { fraction in
-                Task { await seek(fraction: fraction) }
-            }
-            livePlayback.togglePlayHandler = {
-                Task { await togglePlayback() }
-            }
-        }
+        .onAppear(perform: handleVoiceMemoAppear)
         .onChange(of: currentTime) { _, newTime in
             livePlayback.currentTime = newTime
         }
@@ -2433,14 +2459,7 @@ struct VoiceMemoPellet: View {
             livePlayback.isPlaying = playing
         }
         .task(id: att?.path ?? att?.id ?? fallbackTranscript ?? "") {
-            if duration <= 0, let ms = att?.durationMs, ms > 0 {
-                duration = ms / 1000.0
-            } else if duration <= 0, let txt = resolvedPresetTranscript, !txt.isEmpty {
-                duration = TranscriptEntry.estimateSpokenDurationMs(txt) / 1000.0
-            }
-            if duration <= 0 {
-                await preloadDurationIfNeeded()
-            }
+            await preloadVoiceMemoDuration()
         }
         .onDisappear {
             coordinator.unregister(id: memoId)

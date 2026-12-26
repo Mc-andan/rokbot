@@ -2,7 +2,7 @@ import { createSign } from 'node:crypto';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { validateWebhookTargetUrl } from '../kernel/kernel.js';
-import { assertSafeFetchUrl } from '../util/ssrf.js';
+import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 
 /**
  * Cleanroom Push Transport Dispatcher.
@@ -69,6 +69,7 @@ export class PushDispatcher {
   constructor(
     private readonly db: HostDatabase,
     private readonly fetchImpl: FetchLike = globalThis.fetch as FetchLike,
+    private readonly lookupFn?: DnsLookupFn,
   ) {}
 
   async dispatchToDeviceConfig(
@@ -95,7 +96,7 @@ export class PushDispatcher {
         return { provider, delivered: false, configured: false, error: `missing ${provider} url` };
       }
       try {
-        await assertSafeFetchUrl(targetUrl, false);
+        await assertSafeFetchUrl(targetUrl, false, this.lookupFn);
       } catch (err) {
         return {
           provider,
@@ -231,7 +232,7 @@ export class PushDispatcher {
         return { provider, delivered: false, configured: false, error: 'missing unifiedpush endpoint' };
       }
       try {
-        await assertSafeFetchUrl(endpoint, false);
+        await assertSafeFetchUrl(endpoint, false, this.lookupFn);
       } catch (err) {
         return {
           provider,

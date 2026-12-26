@@ -1061,7 +1061,8 @@ struct AdjustPhotoSheet: View {
     }
 
     private func emptyPickerPlaceholder(palette p: RokBotPalette) -> some View {
-        PhotosPicker(selection: $pickerItem, matching: .images) {
+        let size = viewportSize
+        return PhotosPicker(selection: $pickerItem, matching: .images) {
             VStack(spacing: 12) {
                 Image(systemName: "photo.on.rectangle.angled")
                     .font(.system(size: 38, weight: .light))
@@ -1073,7 +1074,7 @@ struct AdjustPhotoSheet: View {
                     .font(.caption)
                     .foregroundStyle(p.textMuted)
             }
-            .frame(width: viewportSize, height: viewportSize)
+            .frame(width: size, height: size)
             .background(p.bgSurface2)
             .clipShape(Circle())
             .overlay(Circle().stroke(p.border, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
@@ -1082,9 +1083,11 @@ struct AdjustPhotoSheet: View {
     }
 
     private func actionBar(palette p: RokBotPalette) -> some View {
-        HStack(spacing: 12) {
+        let hasSourceImage = sourceImage != nil
+        let pickerLabelText = hasSourceImage ? L10n.t("换一张", "Change") : L10n.t("选择图片", "Choose Photo")
+        return HStack(spacing: 12) {
             PhotosPicker(selection: $pickerItem, matching: .images) {
-                Text(sourceImage == nil ? L10n.t("选择图片", "Choose Photo") : L10n.t("换一张", "Change"))
+                Text(pickerLabelText)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(p.textPrimary)
                     .frame(maxWidth: .infinity)
@@ -1103,16 +1106,16 @@ struct AdjustPhotoSheet: View {
                     } else {
                         Text(L10n.t("完成", "Use Photo"))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(sourceImage != nil ? p.accentText : p.textMuted)
+                            .foregroundStyle(hasSourceImage ? p.accentText : p.textMuted)
                     }
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
-                .background(sourceImage != nil ? p.accent : p.bgSurface2)
+                .background(hasSourceImage ? p.accent : p.bgSurface2)
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(sourceImage == nil || isExporting)
+            .disabled(!hasSourceImage || isExporting)
         }
     }
 
@@ -2388,175 +2391,11 @@ struct VoiceMemoPellet: View {
         let remaining = max(0, duration - displayElapsed)
         let speedActive = abs(speed - 1.0) > 0.05
 
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                // 38pt ghost play button (textPrimary, no filled backing)
-                Button {
-                    RokBotHaptics.tick()
-                    Task { await togglePlayback() }
-                } label: {
-                    ZStack {
-                        Color.clear
-                            .frame(width: 38, height: 38)
-                            .contentShape(Circle())
-                        if isLoading {
-                            ProgressView()
-                                .scaleEffect(0.72)
-                                .tint(palette.textPrimary)
-                        } else {
-                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(palette.textPrimary)
-                                .offset(x: isPlaying ? 0 : 1)
-                        }
-                    }
-                }
-                .buttonStyle(RokBotTactileButtonStyle(pressedScale: 0.90))
-                .accessibilityLabel(isPlaying ? L10n.t("暂停语音", "Pause audio") : L10n.t("播放语音", "Play audio"))
-
-                // Single Canvas dual-tone waveform; tap toggles inline transcript, horizontal drag scrubs
-                Canvas { ctx, size in
-                    let barW: CGFloat = 2.0
-                    let gap: CGFloat = 2.0
-                    let step = barW + gap
-                    let barCount = max(12, min(72, Int((size.width + gap) / step)))
-                    let totalW = CGFloat(barCount) * barW + CGFloat(max(0, barCount - 1)) * gap
-                    let startX = max(0, (size.width - totalW) * 0.5)
-                    let maxBarH = size.height
-                    let minBarH: CGFloat = 3.0
-                    let activeColor = palette.textPrimary
-                    let idleColor = palette.textPrimary.opacity(0.35)
-
-                    for idx in 0..<barCount {
-                        let amp = waveformAmplitude(index: idx, total: barCount)
-                        let h = max(minBarH, amp * maxBarH)
-                        let x = startX + CGFloat(idx) * step
-                        let y = (size.height - h) * 0.5
-                        let rect = CGRect(x: x, y: y, width: barW, height: h)
-                        let path = Path(roundedRect: rect, cornerRadius: barW * 0.5)
-                        let frac = Double(idx + 1) / Double(barCount)
-                        let lit = frac <= displayProgress + 0.001
-                        ctx.fill(path, with: .color(lit ? activeColor : idleColor))
-                    }
-                }
-                .frame(minWidth: 120, maxWidth: .infinity)
-                .frame(height: isScrubbing ? 24 : 20)
-                .frame(height: 38)
-                .contentShape(Rectangle())
-                .overlay {
-                    HorizontalScrubOverlay(
-                        coordinator: nil,
-                        onScrubFraction: { frac in
-                            if !isScrubbing {
-                                isScrubbing = true
-                                RokBotHaptics.tick()
-                            }
-                            scrubFraction = frac
-                        },
-                        onScrubEnded: { frac in
-                            if isScrubbing {
-                                isScrubbing = false
-                                Task { await seek(fraction: frac) }
-                            } else {
-                                RokBotHaptics.tick()
-                                withAnimation(.easeInOut(duration: 0.20)) {
-                                    inlineTranscriptOpen.toggle()
-                                }
-                            }
-                        }
-                    )
-                }
-                .accessibilityHint(L10n.t("点按展开语音文字，左右滑动定位进度", "Tap to expand transcript, drag to scrub"))
-
-                // Vertical monochrome speed + countdown stack
-                VStack(alignment: .center, spacing: 1) {
-                    Button {
-                        RokBotHaptics.tick()
-                        let next: Float = abs(speed - 1.0) < 0.05 ? 1.5 : (abs(speed - 1.5) < 0.05 ? 2.0 : 1.0)
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            speed = next
-                        }
-                        if isPlaying, let player {
-                            player.rate = next
-                        }
-                    } label: {
-                        Text(speedLabel)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(minWidth: 38)
-                            .padding(.vertical, 3)
-                            .background(palette.textPrimary.opacity(speedActive ? 0.14 : 0.07))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.t("播放倍速 \(speedLabel)", "Playback speed \(speedLabel)"))
-
-                    Text(duration > 0 ? formatShortClock(remaining) : "--:--")
-                        .font(.system(size: 11.5, weight: .regular))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-            .padding(.leading, 9)
-            .padding(.trailing, 13)
-            .padding(.vertical, 9)
-            .frame(maxWidth: 304)
-            .background(palette.bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .contentShape(Rectangle())
-
-            if inlineTranscriptOpen {
-                inlineTranscriptCard(displayProgress: displayProgress)
-                    .frame(maxWidth: 304, alignment: .leading)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-
-            if isPlaying || coordinator.activeMemoId == memoId {
-                HStack(spacing: 6) {
-                    Button {
-                        RokBotHaptics.tick()
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                            coordinator.autoAdvanceEnabled.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: coordinator.autoAdvanceEnabled ? "infinity.circle.fill" : "infinity.circle")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text(L10n.t("自动连播下一条", "Auto-play next"))
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundStyle(coordinator.autoAdvanceEnabled ? palette.bgCard : palette.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(coordinator.autoAdvanceEnabled ? palette.textPrimary : palette.bgSurface2)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if let loadError, !loadError.isEmpty {
-                Button {
-                    RokBotHaptics.lightClick()
-                    self.loadError = nil
-                    Task { await togglePlayback() }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
-                        Text(L10n.t("语音播放失败 · 点按重试", "Playback failed · Tap to retry"))
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(palette.danger)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.danger.opacity(0.10))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
+        voiceMemoContent(
+            displayProgress: displayProgress,
+            remaining: remaining,
+            speedActive: speedActive
+        )
         .task(id: "\(inlineTranscriptOpen)|\(transcriptReloadNonce)") {
             guard inlineTranscriptOpen else { return }
             await loadInlineTranscriptIfNeeded()
@@ -2607,6 +2446,193 @@ struct VoiceMemoPellet: View {
             coordinator.unregister(id: memoId)
             cleanupPlayer()
         }
+    }
+
+    private func voiceMemoContent(displayProgress: Double, remaining: Double, speedActive: Bool) -> some View {
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                playToggleButton
+                waveformScrubberView(displayProgress: displayProgress)
+                speedAndDurationStack(remaining: remaining, speedActive: speedActive)
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, 13)
+            .padding(.vertical, 9)
+            .frame(maxWidth: 304)
+            .background(palette.bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .contentShape(Rectangle())
+
+            if inlineTranscriptOpen {
+                inlineTranscriptCard(displayProgress: displayProgress)
+                    .frame(maxWidth: 304, alignment: .leading)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+
+            if isPlaying || coordinator.activeMemoId == memoId {
+                autoAdvanceToggleRow
+            }
+
+            if let loadError, !loadError.isEmpty {
+                loadErrorButton()
+            }
+        }
+    }
+
+    private var playToggleButton: some View {
+        Button {
+            RokBotHaptics.tick()
+            Task { await togglePlayback() }
+        } label: {
+            ZStack {
+                Color.clear
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
+                if isLoading {
+                    ProgressView()
+                        .scaleEffect(0.72)
+                        .tint(palette.textPrimary)
+                } else {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .offset(x: isPlaying ? 0 : 1)
+                }
+            }
+        }
+        .buttonStyle(RokBotTactileButtonStyle(pressedScale: 0.90))
+        .accessibilityLabel(isPlaying ? L10n.t("暂停语音", "Pause audio") : L10n.t("播放语音", "Play audio"))
+    }
+
+    private func waveformScrubberView(displayProgress: Double) -> some View {
+        Canvas { ctx, size in
+            let barW: CGFloat = 2.0
+            let gap: CGFloat = 2.0
+            let step = barW + gap
+            let barCount = max(12, min(72, Int((size.width + gap) / step)))
+            let totalW = CGFloat(barCount) * barW + CGFloat(max(0, barCount - 1)) * gap
+            let startX = max(0, (size.width - totalW) * 0.5)
+            let maxBarH = size.height
+            let minBarH: CGFloat = 3.0
+            let activeColor = palette.textPrimary
+            let idleColor = palette.textPrimary.opacity(0.35)
+
+            for idx in 0..<barCount {
+                let amp = waveformAmplitude(index: idx, total: barCount)
+                let h = max(minBarH, amp * maxBarH)
+                let x = startX + CGFloat(idx) * step
+                let y = (size.height - h) * 0.5
+                let rect = CGRect(x: x, y: y, width: barW, height: h)
+                let path = Path(roundedRect: rect, cornerRadius: barW * 0.5)
+                let frac = Double(idx + 1) / Double(barCount)
+                let lit = frac <= displayProgress + 0.001
+                ctx.fill(path, with: .color(lit ? activeColor : idleColor))
+            }
+        }
+        .frame(minWidth: 120, maxWidth: .infinity)
+        .frame(height: isScrubbing ? 24 : 20)
+        .frame(height: 38)
+        .contentShape(Rectangle())
+        .overlay {
+            HorizontalScrubOverlay(
+                coordinator: nil,
+                onScrubFraction: { frac in
+                    if !isScrubbing {
+                        isScrubbing = true
+                        RokBotHaptics.tick()
+                    }
+                    scrubFraction = frac
+                },
+                onScrubEnded: { frac in
+                    if isScrubbing {
+                        isScrubbing = false
+                        Task { await seek(fraction: frac) }
+                    } else {
+                        RokBotHaptics.tick()
+                        withAnimation(.easeInOut(duration: 0.20)) {
+                            inlineTranscriptOpen.toggle()
+                        }
+                    }
+                }
+            )
+        }
+        .accessibilityHint(L10n.t("点按展开语音文字，左右滑动定位进度", "Tap to expand transcript, drag to scrub"))
+    }
+
+    private func speedAndDurationStack(remaining: Double, speedActive: Bool) -> some View {
+        VStack(alignment: .center, spacing: 1) {
+            Button {
+                RokBotHaptics.tick()
+                let next: Float = abs(speed - 1.0) < 0.05 ? 1.5 : (abs(speed - 1.5) < 0.05 ? 2.0 : 1.0)
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    speed = next
+                }
+                if isPlaying, let player {
+                    player.rate = next
+                }
+            } label: {
+                Text(speedLabel)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(minWidth: 38)
+                    .padding(.vertical, 3)
+                    .background(palette.textPrimary.opacity(speedActive ? 0.14 : 0.07))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("播放倍速 \(speedLabel)", "Playback speed \(speedLabel)"))
+
+            Text(duration > 0 ? formatShortClock(remaining) : "--:--")
+                .font(.system(size: 11.5, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+        }
+    }
+
+    private var autoAdvanceToggleRow: some View {
+        HStack(spacing: 6) {
+            Button {
+                RokBotHaptics.tick()
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                    coordinator.autoAdvanceEnabled.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: coordinator.autoAdvanceEnabled ? "infinity.circle.fill" : "infinity.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(L10n.t("自动连播下一条", "Auto-play next"))
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(coordinator.autoAdvanceEnabled ? palette.bgCard : palette.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(coordinator.autoAdvanceEnabled ? palette.textPrimary : palette.bgSurface2)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func loadErrorButton() -> some View {
+        Button {
+            RokBotHaptics.lightClick()
+            self.loadError = nil
+            Task { await togglePlayback() }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                Text(L10n.t("语音播放失败 · 点按重试", "Playback failed · Tap to retry"))
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(palette.danger)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(palette.danger.opacity(0.10))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

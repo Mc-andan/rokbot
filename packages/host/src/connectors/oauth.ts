@@ -3,7 +3,7 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { badRequest, notFound } from '../util/http.js';
 import { newToken } from '../util/ids.js';
-import { assertSafeEndpointUrlSync, assertSafeFetchUrl } from '../util/ssrf.js';
+import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import type { ConnectorsManager } from './manager.js';
 
 /**
@@ -47,6 +47,7 @@ export class OAuthPkceManager {
     private readonly db: HostDatabase,
     private readonly connectors: ConnectorsManager,
     private readonly fetchImpl: FetchLike = globalThis.fetch as FetchLike,
+    private readonly lookupFn?: DnsLookupFn,
   ) {}
 
   startAuthorization(params: {
@@ -124,7 +125,7 @@ export class OAuthPkceManager {
 
     if (entry.tokenUrl && entry.clientId) {
       try {
-        await assertSafeFetchUrl(entry.tokenUrl, false);
+        await assertSafeFetchUrl(entry.tokenUrl, false, this.lookupFn);
       } catch (err) {
         throw badRequest(`tokenUrl blocked: ${err instanceof Error ? err.message : 'unsafe URL'}`);
       }
@@ -202,7 +203,7 @@ export class OAuthPkceManager {
 
     if (tokenUrl && clientId) {
       try {
-        await assertSafeFetchUrl(tokenUrl, false);
+        await assertSafeFetchUrl(tokenUrl, false, this.lookupFn);
       } catch (err) {
         throw badRequest(`tokenUrl blocked: ${err instanceof Error ? err.message : 'unsafe URL'}`);
       }

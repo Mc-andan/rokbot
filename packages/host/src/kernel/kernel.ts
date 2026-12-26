@@ -8,7 +8,7 @@ import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
-import { assertSafeEndpointUrlSync, assertSafeFetchUrl } from '../util/ssrf.js';
+import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
@@ -94,7 +94,7 @@ export type WebhookEventName = (typeof WEBHOOK_EVENT_NAMES)[number] | 'test';
 
 export function validateWebhookTargetUrl(
   rawUrl: string,
-  opts?: { allowLocalhost?: boolean },
+  opts?: { allowLocalhost?: boolean; lookupFn?: DnsLookupFn },
 ): { ok: true; url: URL } | { ok: false; reason: string } {
   try {
     const parsed = assertSafeEndpointUrlSync(rawUrl, Boolean(opts?.allowLocalhost));
@@ -110,7 +110,7 @@ export async function deliverOutboundWebhook(
   eventName: string,
   payload: unknown,
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
-  opts?: { allowLocalhost?: boolean },
+  opts?: { allowLocalhost?: boolean; lookupFn?: DnsLookupFn },
 ): Promise<{
   id: string;
   webhookId: string;
@@ -127,7 +127,7 @@ export async function deliverOutboundWebhook(
   const allowLocalhost = Boolean(opts?.allowLocalhost);
   let check: { ok: true; url: URL } | { ok: false; reason: string };
   try {
-    const safeUrl = await assertSafeFetchUrl(hook.target_url, allowLocalhost);
+    const safeUrl = await assertSafeFetchUrl(hook.target_url, allowLocalhost, opts?.lookupFn);
     check = { ok: true, url: safeUrl };
   } catch (err) {
     check = { ok: false, reason: err instanceof Error ? err.message : 'blocked webhook URL' };

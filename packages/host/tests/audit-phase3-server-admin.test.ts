@@ -196,7 +196,9 @@ describe('Phase 3 audit regressions: server hardening, auth/IDOR, OAuth, and Adm
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
-    const mgr = new OAuthPkceManager(server.db, server.connectors, mockFetch);
+    const mgr = new OAuthPkceManager(server.db, server.connectors, mockFetch, async () => [
+      { address: '93.184.216.34' },
+    ]);
     expect(() =>
       mgr.startAuthorization({
         userId: admin.id,

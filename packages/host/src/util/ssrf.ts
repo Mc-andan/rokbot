@@ -89,10 +89,16 @@ export function assertSafeEndpointUrlSync(rawUrl: string, allowLocalhost = false
   return parsed;
 }
 
+export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string }>>;
+
 /**
  * Full async SSRF check including DNS resolution of all A/AAAA records.
  */
-export async function assertSafeFetchUrl(rawUrl: string, allowLocalhost = false): Promise<URL> {
+export async function assertSafeFetchUrl(
+  rawUrl: string,
+  allowLocalhost = false,
+  lookupFn?: DnsLookupFn,
+): Promise<URL> {
   const parsed = assertSafeEndpointUrlSync(rawUrl, allowLocalhost);
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
 
@@ -100,7 +106,7 @@ export async function assertSafeFetchUrl(rawUrl: string, allowLocalhost = false)
     return parsed;
   }
 
-  const resolved = await dns.lookup(hostname, { all: true });
+  const resolved = lookupFn ? await lookupFn(hostname) : await dns.lookup(hostname, { all: true });
   if (resolved.length === 0) {
     throw new Error(`Unable to resolve host: ${hostname}`);
   }

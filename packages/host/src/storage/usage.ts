@@ -380,9 +380,11 @@ export function buildUsageOverview(
   tz: string,
   requestedPeriod = '7d',
   resolvePrice?: UsagePriceResolver,
+  scope: 'self' | 'all' = 'self',
 ) {
   const nowMs = Date.now();
-  const rows = loadRows(db, userId, role, nowMs - 31 * 86_400_000, resolvePrice);
+  const effectiveRole: UserRole = role === 'admin' && scope === 'all' ? 'admin' : 'member';
+  const rows = loadRows(db, userId, effectiveRole, nowMs - 31 * 86_400_000, resolvePrice);
   const periods = [
     buildPeriodBlock('today', rows, tz, nowMs),
     buildPeriodBlock('7d', rows, tz, nowMs),
@@ -439,9 +441,10 @@ export function buildUsageReport(
     days = Math.max(1, Math.ceil((untilMs - sinceMs) / 86_400_000));
   }
   const scope = params.scope === 'all' && role === 'admin' ? 'all' : 'self';
+  const effectiveRole: UserRole = role === 'admin' && scope === 'all' ? 'admin' : 'member';
 
   const loadSince = rangeId === 'all' ? 0 : Math.max(0, sinceMs - days * 86_400_000);
-  const allLoadedRows = loadRows(db, userId, scope === 'all' ? 'admin' : role, loadSince, params.resolvePrice);
+  const allLoadedRows = loadRows(db, userId, effectiveRole, loadSince, params.resolvePrice);
   const matchesFilter = (r: UsageRow): boolean => {
     if (params.filters.model && r.model !== params.filters.model) return false;
     if (params.filters.provider && r.providerId !== params.filters.provider) return false;
@@ -560,7 +563,7 @@ export function buildUsageReport(
   }
 
   const agentNames = new Map<string, string>();
-  for (const ag of db.listAgentRecordsForUser(userId, 'admin')) {
+  for (const ag of db.listAgentRecordsForUser(userId, effectiveRole, { includeAllForAdmin: effectiveRole === 'admin' })) {
     agentNames.set(ag.id, ag.name);
   }
   const userNames = new Map<string, string>();

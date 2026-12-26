@@ -316,7 +316,7 @@ struct SettingsView: View {
                                 .padding(.vertical, 12)
                                 .id("streaming")
 
-                                if !isMemberRole {
+                                if isAdminRole {
                                     RokBotDivider()
 
                                     navRow(
@@ -356,7 +356,7 @@ struct SettingsView: View {
                                 }
                                 .id("task-progress")
 
-                                if !isMemberRole {
+                                if isAdminRole {
                                     RokBotDivider()
 
                                     HStack(spacing: 12) {
@@ -500,7 +500,7 @@ struct SettingsView: View {
                             // 5. Extensions & Tools
                             sectionLabel(L10n.t("扩展与工具", "Extensions & Tools"), palette: p)
                             RokBotCardGroup {
-                                if !isMemberRole {
+                                if isAdminRole {
                                     navSubtitleRow(
                                         title: L10n.t("连接应用", "Connect apps"),
                                         subtitle: L10n.t("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
@@ -544,7 +544,7 @@ struct SettingsView: View {
                                 }
                                 .id("context")
 
-                                if !isMemberRole {
+                                if isAdminRole {
                                     RokBotDivider()
 
                                     navRow(title: L10n.t("导入记忆", "Import memory"), icon: "square.and.arrow.down", palette: p) {

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -16,6 +17,7 @@ import {
 } from '@rokbot/protocol';
 import { openSqlite } from './schema.js';
 import { SearchIndex } from './search.js';
+import { newToken } from '../util/ids.js';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
 import { badRequest } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -1051,21 +1053,76 @@ export class HostDatabase {
     return r ? this.mapAgentRecord(r) : null;
   }
 
-  listAgentRecordsForUser(userId: string, role: UserRole): AgentRecord[] {
-    const rows =
-      role === 'admin'
-        ? (this.db.prepare('SELECT * FROM agents ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[])
-        : (this.db
-            .prepare('SELECT * FROM agents WHERE owner_user_id = ? ORDER BY updated_at_ms DESC')
-            .all(userId) as Record<string, unknown>[]);
+  private getAvatarSecret(): string {
+    const cur = this.getJsonScope<{ key?: string }>('avatar_ticket_secret', {});
+    if (cur?.key && cur.key.length >= 16) return cur.key;
+    const key = newToken();
+    this.setJsonScope('avatar_ticket_secret', { key });
+    return key;
+  }
+
+  signAvatarUrl(agentId: string, version: number | string): string {
+    return createHmac('sha256', this.getAvatarSecret())
+      .update(`${agentId}|${String(version)}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+
+  verifyAvatarSig(agentId: string, version: number | string | null | undefined, sig: string | null | undefined): boolean {
+    if (!sig || version === null || version === undefined || version === '') return false;
+    const expected = this.signAvatarUrl(agentId, version);
+    if (sig.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) {
+      diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+
+  listOwnedAgentRecords(userId: string): AgentRecord[] {
+    if (!userId) return [];
+    const rows = this.db
+      .prepare('SELECT * FROM agents WHERE owner_user_id = ? ORDER BY updated_at_ms DESC')
+      .all(userId) as Record<string, unknown>[];
     return rows.map((r) => this.mapAgentRecord(r));
   }
 
-  canUserAccessAgent(userId: string, role: UserRole, agentId: string): AgentRecord | null {
+  listAllAgentRecords(filter?: { ownerUserId?: string }): AgentRecord[] {
+    const rows = filter?.ownerUserId
+      ? (this.db
+          .prepare('SELECT * FROM agents WHERE owner_user_id = ? ORDER BY updated_at_ms DESC')
+          .all(filter.ownerUserId) as Record<string, unknown>[])
+      : (this.db.prepare('SELECT * FROM agents ORDER BY updated_at_ms DESC').all() as Record<string, unknown>[]);
+    return rows.map((r) => this.mapAgentRecord(r));
+  }
+
+  listAgentRecordsForUser(
+    userId: string,
+    role: UserRole,
+    opts?: { includeAllForAdmin?: boolean; viewAsUserId?: string },
+  ): AgentRecord[] {
+    if (role === 'admin' && opts?.viewAsUserId) {
+      return this.listOwnedAgentRecords(opts.viewAsUserId);
+    }
+    if (role === 'admin' && opts?.includeAllForAdmin) {
+      return this.listAllAgentRecords();
+    }
+    // Data-plane default: BOTH admin and member see ONLY their own Bots.
+    return this.listOwnedAgentRecords(userId);
+  }
+
+  canUserAccessAgent(
+    userId: string,
+    role: UserRole,
+    agentId: string,
+    opts?: { includeAllForAdmin?: boolean; viewAsUserId?: string },
+  ): AgentRecord | null {
     const rec = this.getAgentRecord(agentId);
     if (!rec) return null;
-    if (role !== 'admin' && rec.ownerUserId !== userId) return null;
-    return rec;
+    if (rec.ownerUserId === userId) return rec;
+    if (role === 'admin' && opts?.viewAsUserId && rec.ownerUserId === opts.viewAsUserId) return rec;
+    if (role === 'admin' && opts?.includeAllForAdmin) return rec;
+    return null;
   }
 
   insertAgent(rec: AgentRecord, memberIds: string[] = []): void {
@@ -1172,7 +1229,11 @@ export class HostDatabase {
 
   setActiveAgent(id: string): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare('UPDATE agents SET is_active = 0').run();
+      const row = this.db.prepare('SELECT owner_user_id FROM agents WHERE id = ?').get(id) as
+        | { owner_user_id?: string }
+        | undefined;
+      if (!row?.owner_user_id) return;
+      this.db.prepare('UPDATE agents SET is_active = 0 WHERE owner_user_id = ?').run(row.owner_user_id);
       this.db.prepare('UPDATE agents SET is_active = 1 WHERE id = ?').run(id);
     });
     tx();
@@ -1373,6 +1434,8 @@ export class HostDatabase {
       }
     }
 
+    const ownerUser = rec.ownerUserId ? this.getUserById(rec.ownerUserId) : null;
+    const avatarSig = hasAvatarFile ? this.signAvatarUrl(rec.id, rec.avatarVersion) : '';
     return {
       id: rec.id,
       name: rec.name,
@@ -1380,8 +1443,10 @@ export class HostDatabase {
       description: rec.description,
       instructions: rec.instructions ?? '',
       role: rec.role,
+      ownerUserId: rec.ownerUserId,
+      ...(ownerUser ? { ownerUsername: ownerUser.username, ownerDisplayName: ownerUser.displayName } : {}),
       avatarDataUrl,
-      avatarUrl: hasAvatarFile ? `/avatars/${rec.id}?v=${rec.avatarVersion}` : null,
+      avatarUrl: hasAvatarFile ? `/avatars/${encodeURIComponent(rec.id)}?v=${rec.avatarVersion}&sig=${avatarSig}` : null,
       avatarVersion: hasAvatarFile ? rec.avatarVersion : null,
       avatarShape: rec.avatarShape,
       avatarColor: rec.avatarColor,
@@ -2582,8 +2647,12 @@ export class HostDatabase {
     return path.join(this.agentsDir, agentId, 'memory', 'profile.md');
   }
 
-  getUserMemoryPath(): string {
-    return path.join(this.userMemoryDir, 'profile.md');
+  getUserMemoryPath(userId?: string): string {
+    if (!userId) {
+      return path.join(this.userMemoryDir, 'profile.md');
+    }
+    const safeUserId = userId.replace(/[^A-Za-z0-9._-]/g, '_');
+    return path.join(this.userMemoryDir, `${safeUserId}.md`);
   }
 
   getAgentMemory(agentId: string): { agentId: string; content: string; updatedAtMs: number } {
@@ -2627,7 +2696,7 @@ export class HostDatabase {
     if (row) {
       return { userId, content: row.content, updatedAtMs: Number(row.updated_at_ms) };
     }
-    const diskPath = this.getUserMemoryPath();
+    const diskPath = this.getUserMemoryPath(userId);
     if (fs.existsSync(diskPath)) {
       try {
         const content = fs.readFileSync(diskPath, 'utf8');
@@ -2635,6 +2704,20 @@ export class HostDatabase {
         return { userId, content, updatedAtMs: Math.round(st.mtimeMs) };
       } catch {
         // ignore disk read errors
+      }
+    }
+    // Legacy global profile.md fallback is strictly limited to the primary admin account (never members).
+    const firstAdmin = this.getFirstAdminUser();
+    if (firstAdmin && firstAdmin.id === userId) {
+      const legacyPath = path.join(this.userMemoryDir, 'profile.md');
+      if (fs.existsSync(legacyPath)) {
+        try {
+          const content = fs.readFileSync(legacyPath, 'utf8');
+          const st = fs.statSync(legacyPath);
+          return { userId, content, updatedAtMs: Math.round(st.mtimeMs) };
+        } catch {
+          // ignore
+        }
       }
     }
     return { userId, content: '', updatedAtMs: 0 };
@@ -2648,7 +2731,7 @@ export class HostDatabase {
          ON CONFLICT(user_id) DO UPDATE SET content = excluded.content, updated_at_ms = excluded.updated_at_ms`,
       )
       .run(userId, content, now);
-    const diskPath = this.getUserMemoryPath();
+    const diskPath = this.getUserMemoryPath(userId);
     fs.mkdirSync(path.dirname(diskPath), { recursive: true });
     fs.writeFileSync(diskPath, content, 'utf8');
     return { userId, content, updatedAtMs: now };
@@ -3032,5 +3115,153 @@ export class HostDatabase {
       })(),
       createdAtMs: Number(r.created_at_ms),
     }));
+  }
+
+  /* ------------------------------ User Quotas ------------------------------ */
+
+  getUserQuota(userId: string): {
+    userId: string;
+    enabled: boolean;
+    allowedProfileIds: string[] | null;
+    allowedProviderIds: string[] | null;
+    dailySpendLimitUsd: number | null;
+    monthlySpendLimitUsd: number | null;
+    dailyTokenLimit: number | null;
+    concurrencyLimit: number | null;
+    mediaRpmLimit: number | null;
+    updatedAtMs: number;
+  } {
+    const row = this.db
+      .prepare('SELECT * FROM user_quotas WHERE user_id = ?')
+      .get(userId) as Record<string, unknown> | undefined;
+    if (!row) {
+      return {
+        userId,
+        enabled: true,
+        allowedProfileIds: null,
+        allowedProviderIds: null,
+        dailySpendLimitUsd: null,
+        monthlySpendLimitUsd: null,
+        dailyTokenLimit: null,
+        concurrencyLimit: null,
+        mediaRpmLimit: null,
+        updatedAtMs: 0,
+      };
+    }
+    const parseOptArr = (raw: unknown): string[] | null => {
+      if (typeof raw !== 'string' || !raw.trim()) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(String) : null;
+      } catch {
+        return null;
+      }
+    };
+    const parseOptNum = (raw: unknown): number | null =>
+      typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+    return {
+      userId,
+      enabled: row.enabled !== 0,
+      allowedProfileIds: parseOptArr(row.allowed_profile_ids_json),
+      allowedProviderIds: parseOptArr(row.allowed_provider_ids_json),
+      dailySpendLimitUsd: parseOptNum(row.daily_spend_limit_usd),
+      monthlySpendLimitUsd: parseOptNum(row.monthly_spend_limit_usd),
+      dailyTokenLimit: parseOptNum(row.daily_token_limit),
+      concurrencyLimit: parseOptNum(row.concurrency_limit),
+      mediaRpmLimit: parseOptNum(row.media_rpm_limit),
+      updatedAtMs: Number(row.updated_at_ms ?? 0),
+    };
+  }
+
+  setUserQuota(
+    userId: string,
+    patch: {
+      enabled?: boolean;
+      allowedProfileIds?: string[] | null;
+      allowedProviderIds?: string[] | null;
+      dailySpendLimitUsd?: number | null;
+      monthlySpendLimitUsd?: number | null;
+      dailyTokenLimit?: number | null;
+      concurrencyLimit?: number | null;
+      mediaRpmLimit?: number | null;
+    },
+  ) {
+    const cur = this.getUserQuota(userId);
+    const now = Date.now();
+    const next = {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
+      allowedProfileIds:
+        patch.allowedProfileIds !== undefined ? patch.allowedProfileIds : cur.allowedProfileIds,
+      allowedProviderIds:
+        patch.allowedProviderIds !== undefined ? patch.allowedProviderIds : cur.allowedProviderIds,
+      dailySpendLimitUsd:
+        patch.dailySpendLimitUsd !== undefined ? patch.dailySpendLimitUsd : cur.dailySpendLimitUsd,
+      monthlySpendLimitUsd:
+        patch.monthlySpendLimitUsd !== undefined ? patch.monthlySpendLimitUsd : cur.monthlySpendLimitUsd,
+      dailyTokenLimit:
+        patch.dailyTokenLimit !== undefined ? patch.dailyTokenLimit : cur.dailyTokenLimit,
+      concurrencyLimit:
+        patch.concurrencyLimit !== undefined ? patch.concurrencyLimit : cur.concurrencyLimit,
+      mediaRpmLimit:
+        patch.mediaRpmLimit !== undefined ? patch.mediaRpmLimit : cur.mediaRpmLimit,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO user_quotas (
+           user_id, enabled, allowed_profile_ids_json, allowed_provider_ids_json,
+           daily_spend_limit_usd, monthly_spend_limit_usd, daily_token_limit,
+           concurrency_limit, media_rpm_limit, updated_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           allowed_profile_ids_json = excluded.allowed_profile_ids_json,
+           allowed_provider_ids_json = excluded.allowed_provider_ids_json,
+           daily_spend_limit_usd = excluded.daily_spend_limit_usd,
+           monthly_spend_limit_usd = excluded.monthly_spend_limit_usd,
+           daily_token_limit = excluded.daily_token_limit,
+           concurrency_limit = excluded.concurrency_limit,
+           media_rpm_limit = excluded.media_rpm_limit,
+           updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        userId,
+        next.enabled ? 1 : 0,
+        next.allowedProfileIds !== null ? JSON.stringify(next.allowedProfileIds) : null,
+        next.allowedProviderIds !== null ? JSON.stringify(next.allowedProviderIds) : null,
+        next.dailySpendLimitUsd,
+        next.monthlySpendLimitUsd,
+        next.dailyTokenLimit,
+        next.concurrencyLimit,
+        next.mediaRpmLimit,
+        now,
+      );
+    return this.getUserQuota(userId);
+  }
+
+  getUserSpendAndTokens(userId: string, sinceMs: number): { spendUsd: number; totalTokens: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS spend_usd,
+           COALESCE(SUM(input_tokens + output_tokens + cached_tokens + reasoning_tokens), 0) AS total_tokens
+         FROM token_usage_events
+         WHERE user_id = ? AND created_at_ms >= ?`,
+      )
+      .get(userId, sinceMs) as { spend_usd?: number; total_tokens?: number } | undefined;
+    return {
+      spendUsd: Number(row?.spend_usd ?? 0),
+      totalTokens: Number(row?.total_tokens ?? 0),
+    };
+  }
+
+  getProviderSpendUsd(providerId: string, sinceMs: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS spend_usd
+         FROM token_usage_events
+         WHERE provider_id = ? AND created_at_ms >= ?`,
+      )
+      .get(providerId, sinceMs) as { spend_usd?: number } | undefined;
+    return Number(row?.spend_usd ?? 0);
   }
 }

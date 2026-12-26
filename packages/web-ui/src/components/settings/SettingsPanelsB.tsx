@@ -31,7 +31,7 @@ import type {
 } from '@rokbot/protocol';
 import { isNewerSemver, WEB_UI_VERSION } from '@/lib/app-version';
 import { bi } from '@/lib/i18n';
-import { isMemberAccount } from '@/lib/permissions';
+import { isAdminAccount, isMemberAccount } from '@/lib/permissions';
 import { useSessionStore } from '@/stores/session-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -58,9 +58,7 @@ export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
-  const isStrictAdmin =
-    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
-    (!isMember && activeAccount?.adminTrusted === true);
+  const isStrictAdmin = isAdminAccount(activeAccount);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const pushToast = useUiStore((s) => s.pushToast);
@@ -1157,9 +1155,7 @@ export const ComputersSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
-  const isStrictAdmin =
-    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
-    (!isMember && activeAccount?.adminTrusted === true);
+  const isStrictAdmin = isAdminAccount(activeAccount);
   const hostSettings = useSessionStore((s) => s.hostSettings);
   const updateHostSettings = useSessionStore((s) => s.updateHostSettings);
   const openSettings = useUiStore((s) => s.openSettings);
@@ -1406,8 +1402,8 @@ export const ComputersSettingsPanel: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Antigravity 远程托管 (AGY Remote L2 Fusion — shown only when plugin is enabled) */}
-      {agyRemoteEnabled && (
+      {/* 3. Antigravity 远程托管 (AGY Remote L2 Fusion — admin only when plugin is enabled) */}
+      {agyRemoteEnabled && isStrictAdmin && (
       <section data-testid="computers-agy-remote-section" className="space-y-2">
         <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--rok-text-muted)]">
           <span>{bi('Antigravity 远程托管', 'Antigravity Remote Hosting', lang)}</span>
@@ -1504,23 +1500,25 @@ export const ComputersSettingsPanel: React.FC = () => {
       </section>
       )}
 
-      {/* Quick links to Auto Review & Diagnostics */}
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button
-          type="button"
-          onClick={() => openSettings('autoreview')}
-          className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
-        >
-          {bi('自动审查规则', 'Auto Review Rules', lang)}
-        </button>
-        <button
-          type="button"
-          onClick={() => openSettings('diagnostics')}
-          className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
-        >
-          {bi('运行诊断', 'Run Diagnostics', lang)}
-        </button>
-      </div>
+      {/* Quick links to Auto Review & Diagnostics (admin-only host diagnostics) */}
+      {isStrictAdmin && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => openSettings('autoreview')}
+            className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
+          >
+            {bi('自动审查规则', 'Auto Review Rules', lang)}
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings('diagnostics')}
+            className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-xs font-medium cursor-pointer transition"
+          >
+            {bi('运行诊断', 'Run Diagnostics', lang)}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -2338,9 +2336,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const hostVersion = useSessionStore((s) => s.hostVersion);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isMember = isMemberAccount(activeAccount);
-  const isStrictAdmin =
-    activeAccount?.user?.role?.toLowerCase() === 'admin' ||
-    (!isMember && activeAccount?.adminTrusted === true);
+  const isStrictAdmin = isAdminAccount(activeAccount);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const setOnboardingOpen = useUiStore((s) => s.setOnboardingOpen);
   const appUpdateNotice = useUiStore((s) => s.appUpdateNotice);

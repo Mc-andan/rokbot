@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -201,6 +201,20 @@ const BOX_READ_ONLY_TOOLS = new Set([
   'box_screenshot',
   'send_file',
   'box_send_file',
+]);
+const BOX_POLICY_EXTRA_TOOLS = new Set([
+  'CopyToBox',
+  'CopyFromBox',
+  'box_browser_navigate',
+  'box_browser_snapshot',
+  'box_browser_act',
+  'box_browser_eval',
+  'box_browser_tabs',
+  'box_browser_console',
+  'oasis_browse',
+  'oasis_act',
+  'oasis_print_pdf',
+  'oasis_render_png',
 ]);
 
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
@@ -2020,7 +2034,13 @@ export class ToolRunner {
     }
 
     if (this.connectors) {
-      for (const { connector, tool, qualifiedName } of this.connectors.listEnabledConnectorTools()) {
+      const targetUserId = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+      const targetRole: 'admin' | 'member' =
+        targetUserId && this.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
+      const connList = targetUserId
+        ? this.connectors.listEnabledConnectorTools({ userId: targetUserId, role: targetRole })
+        : this.connectors.listEnabledConnectorTools();
+      for (const { connector, tool, qualifiedName } of connList) {
         const explicitToolPerm =
           botPerms?.tools[qualifiedName] ??
           botPerms?.tools[`${connector.id}__${tool.name}`] ??
@@ -2145,7 +2165,8 @@ export class ToolRunner {
     }
 
     if (this.connectors) {
-      const owner = this.connectors.findToolOwner(toolName);
+      const callerRole: 'admin' | 'member' = this.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member';
+      const owner = this.connectors.findToolOwner(toolName, { userId, role: callerRole });
       if (owner) {
         const res = this.connectors.resolveToolPermission({
           agentId,
@@ -2180,8 +2201,14 @@ export class ToolRunner {
     const guiAction = isBoxGui ? String(args.action ?? '') : '';
     const isReadOnlyBoxGui = isBoxGui && (guiAction === 'screen' || guiAction === 'windows');
 
-    if (BOX_MUTATING_TOOLS.has(toolName) || BOX_READ_ONLY_TOOLS.has(toolName) || isBoxGui) {
-      const isReadOnly = BOX_READ_ONLY_TOOLS.has(toolName) || isReadOnlyBoxGui;
+    if (
+      BOX_MUTATING_TOOLS.has(toolName) ||
+      BOX_READ_ONLY_TOOLS.has(toolName) ||
+      BOX_POLICY_EXTRA_TOOLS.has(toolName) ||
+      isBoxGui
+    ) {
+      const isReadOnly =
+        BOX_READ_ONLY_TOOLS.has(toolName) || BOX_POLICY_EXTRA_TOOLS.has(toolName) || isReadOnlyBoxGui;
       if (this.connectors) {
         const res = this.connectors.resolveToolPermission({
           agentId,
@@ -2695,8 +2722,7 @@ export class ToolRunner {
     }
 
     if (toolName === 'ListAgents') {
-      const userRole = this.db.getUserById(userId)?.role ?? 'member';
-      const agents = this.db.listAgentRecordsForUser(userId, userRole);
+      const agents = this.db.listOwnedAgentRecords(userId);
       return {
         output: {
           agents: agents.map((a) => ({
@@ -2913,8 +2939,7 @@ export class ToolRunner {
     }
 
     if (toolName === 'ListGroupBots') {
-      const userRole = this.db.getUserById(userId)?.role ?? 'member';
-      const groups = this.db.listAgentRecordsForUser(userId, userRole).filter((a) => a.isGroup);
+      const groups = this.db.listOwnedAgentRecords(userId).filter((a) => a.isGroup);
       return {
         output: {
           groups: groups.map((g) => {
@@ -2932,8 +2957,7 @@ export class ToolRunner {
     if (toolName === 'ReadGroupChat') {
       const groupId = String(args.groupId ?? '').trim();
       if (!groupId) return { output: { error: 'groupId is required' }, isError: true };
-      const userRole = this.db.getUserById(userId)?.role ?? 'member';
-      const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+      const groupRec = this.db.canUserAccessAgent(userId, 'member', groupId);
       if (!groupRec || !groupRec.isGroup) {
         return { output: { error: `Group not found or inaccessible: ${groupId}` }, isError: true };
       }
@@ -3802,10 +3826,11 @@ export class ToolRunner {
       const resolved = path.resolve(hostPathRaw);
       const agentRoot = path.resolve(this.db.agentsDir, convId);
       const userMemRoot = path.resolve(this.db.userMemoryDir, userId);
+      const userMemFile = path.resolve(this.db.getUserMemoryPath(userId));
       const allowedRoots = [
         fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot,
         fs.existsSync(userMemRoot) ? fs.realpathSync(userMemRoot) : userMemRoot,
-        fs.existsSync(this.db.userMemoryDir) ? fs.realpathSync(this.db.userMemoryDir) : path.resolve(this.db.userMemoryDir),
+        fs.existsSync(userMemFile) ? fs.realpathSync(userMemFile) : userMemFile,
       ];
       if (!fs.existsSync(resolved)) {
         return { output: { error: 'host file not found' }, isError: true };
@@ -4415,16 +4440,15 @@ export class ToolRunner {
     if (toolName === 'search_transcripts') {
       const query = String(args.query ?? '').trim();
       const targetAgentId = typeof args.agentId === 'string' && args.agentId ? args.agentId : undefined;
-      const userRole = this.db.getUserById(userId)?.role ?? 'member';
       let agents: NonNullable<ReturnType<typeof this.db.getAgentRecord>>[];
       if (targetAgentId) {
-        if (!this.db.canUserAccessAgent(userId, userRole, targetAgentId)) {
+        const rec = this.db.canUserAccessAgent(userId, 'member', targetAgentId);
+        if (!rec) {
           return { output: { error: 'agent not found or inaccessible' }, isError: true };
         }
-        const rec = this.db.getAgentRecord(targetAgentId);
-        agents = rec ? [rec] : [];
+        agents = [rec];
       } else {
-        agents = this.db.listAgentRecordsForUser(userId, userRole);
+        agents = this.db.listOwnedAgentRecords(userId);
       }
       const res = this.db.searchTranscriptEntries({
         agents,
@@ -4586,8 +4610,13 @@ export class ToolRunner {
           ? path.basename(args.fileName.trim())
           : path.basename(rawPath) || 'attachment.bin';
       const safeName = requestedName.replace(/[^A-Za-z0-9._\-\u4e00-\u9fff]/g, '_') || 'attachment.bin';
-      const maxBytes = 25 * 1024 * 1024;
-      let fileBuf: Buffer | null = null;
+      const mime = mimeForFilename(safeName);
+      const inlineImagePreviewLimit = 32 * 1024 * 1024;
+      const attDir = path.join(this.db.agentsDir, convId, 'attachments');
+      fs.mkdirSync(attDir, { recursive: true });
+      const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
+      let sizeBytes = 0;
+      let fileSha256 = '';
 
       try {
         const agentStorageRoot = path.resolve(this.db.agentsDir, convId);
@@ -4603,10 +4632,21 @@ export class ToolRunner {
             return { output: { error: 'resolved path escapes current agent storage' }, isError: true };
           }
           const stat = fs.statSync(resolvedLocal);
-          if (stat.size > maxBytes) {
-            return { output: { error: `file too large (${stat.size} bytes > 25MB)` }, isError: true };
+          sizeBytes = stat.size;
+          fs.copyFileSync(resolvedLocal, absPath);
+          const hash = createHash('sha256');
+          const buf = Buffer.allocUnsafe(1024 * 1024);
+          const fd = fs.openSync(absPath, 'r');
+          try {
+            while (true) {
+              const n = fs.readSync(fd, buf, 0, buf.length, null);
+              if (n <= 0) break;
+              hash.update(n === buf.length ? buf : buf.subarray(0, n));
+            }
+          } finally {
+            fs.closeSync(fd);
           }
-          fileBuf = fs.readFileSync(resolvedLocal);
+          fileSha256 = hash.digest('hex');
         } else if (resolvedLocal.startsWith(path.resolve(this.db.agentsDir) + path.sep)) {
           return { output: { error: 'access denied to other agent storage' }, isError: true };
         } else {
@@ -4618,37 +4658,43 @@ export class ToolRunner {
             return { output: { error: `${resolvedForSend.errorCode}: ${resolvedForSend.reason ?? 'Bound box is unavailable'}`, code: resolvedForSend.errorCode }, isError: true };
           }
           const readForSend = await this.withBoxClientRetry(convId, userId, async (client) => {
-            const chunks: Buffer[] = [];
+            const hash = createHash('sha256');
+            const fd = fs.openSync(absPath, 'w');
             let offset = 0;
             let totalRead = 0;
-            for (let page = 0; page < 32; page++) {
-              const res = await client.readFileChunk(rawPath, offset, 1048576);
-              const chunk = Buffer.from(res.data ?? '', 'base64');
-              if (chunk.length > 0) {
-                totalRead += chunk.length;
-                if (totalRead > maxBytes) {
-                  return { tooLarge: true as const, totalRead };
+            try {
+              while (true) {
+                const res = await client.readFileChunk(rawPath, offset, 1048576);
+                const chunk = Buffer.from(res.data ?? '', 'base64');
+                if (chunk.length > 0) {
+                  fs.writeSync(fd, chunk, 0, chunk.length, offset);
+                  hash.update(chunk);
+                  totalRead += chunk.length;
+                  offset += chunk.length;
                 }
-                chunks.push(chunk);
-                offset += chunk.length;
+                if (res.eof || chunk.length === 0 || (res.size > 0 && offset >= res.size)) {
+                  break;
+                }
               }
-              if (res.eof || chunk.length === 0 || (res.size > 0 && offset >= res.size)) {
-                break;
-              }
+            } catch (err) {
+              fs.closeSync(fd);
+              fs.rmSync(absPath, { force: true });
+              throw err;
             }
-            return { tooLarge: false as const, buf: Buffer.concat(chunks) };
+            fs.closeSync(fd);
+            return { sizeBytes: totalRead, sha256: hash.digest('hex') };
           });
           if (readForSend.missing) {
+            fs.rmSync(absPath, { force: true });
             return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
           }
-          if (readForSend.value.tooLarge) {
-            return { output: { error: `file exceeds 25MB limit (${readForSend.value.totalRead} bytes)` }, isError: true };
-          }
-          fileBuf = readForSend.value.buf;
+          sizeBytes = readForSend.value.sizeBytes;
+          fileSha256 = readForSend.value.sha256;
         }
 
-        const mime = mimeForFilename(safeName);
-        if (mime.startsWith('image/')) {
+        if (mime.startsWith('image/') && sizeBytes <= inlineImagePreviewLimit) {
+          const fileBuf = fs.readFileSync(absPath);
+          fs.rmSync(absPath, { force: true });
           const dims = readImageDimensions(fileBuf);
           const width = dims?.width ?? 0;
           const height = dims?.height ?? 0;
@@ -4668,34 +4714,31 @@ export class ToolRunner {
           };
         }
 
-        const attDir = path.join(this.db.agentsDir, convId, 'attachments');
-        fs.mkdirSync(attDir, { recursive: true });
-        const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
-        fs.writeFileSync(absPath, fileBuf);
         this.db.db
           .prepare(
             `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(uuid(), convId, userId, safeName, absPath, mime, fileBuf.length, sha256Hex(fileBuf), Date.now());
+          .run(uuid(), convId, userId, safeName, absPath, mime, sizeBytes, fileSha256, Date.now());
         return {
           output: {
             ok: true,
             path: absPath,
             fileName: safeName,
             mimeType: mime,
-            sizeBytes: fileBuf.length,
+            sizeBytes,
             sentToChat: true,
           },
           fileAttachment: {
             path: absPath,
             fileName: safeName,
             mimeType: mime,
-            sizeBytes: fileBuf.length,
+            sizeBytes,
             ...(caption ? { caption } : {}),
           },
         };
       } catch (err) {
+        fs.rmSync(absPath, { force: true });
         return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
       }
     }
@@ -4805,14 +4848,24 @@ export class ToolRunner {
           if (toolName === 'box_glob') {
             const pattern = String(args.pattern ?? '').trim();
             const rawBasePath = String(args.path ?? '/workspace').trim() || '/workspace';
+            if (pattern.split(/[\\/]+/).includes('..') || rawBasePath.split(/[\\/]+/).includes('..')) {
+              return { output: { error: 'path traversal forbidden in box_glob' }, isError: true };
+            }
             const basePath =
               client instanceof HostLocalBoxClient ? client.resolvePath(rawBasePath) : rawBasePath;
             const maxResults =
               typeof args.maxResults === 'number' ? Math.max(1, Math.min(500, Math.floor(args.maxResults))) : 100;
             if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
             const py =
-              'import sys, pathlib, json; r = pathlib.Path(sys.argv[1]); pat = sys.argv[2]; lim = int(sys.argv[3]); ' +
-              'print(json.dumps(sorted(str(p) for p in r.glob(pat))[:lim]))';
+              'import sys, pathlib, json; r = pathlib.Path(sys.argv[1]).resolve(); pat = sys.argv[2]; lim = int(sys.argv[3]); ' +
+              'out = [];\n' +
+              'for p in sorted(r.glob(pat)):\n' +
+              '    rp = p.resolve()\n' +
+              '    if rp == r or str(rp).startswith(str(r) + "/"):\n' +
+              '        out.append(str(p))\n' +
+              '    if len(out) >= lim:\n' +
+              '        break\n' +
+              'print(json.dumps(out))';
             const res = await client.exec({
               cmd: ['python3', '-c', py, basePath, pattern, String(maxResults)],
               timeoutMs: 15_000,
@@ -5201,7 +5254,7 @@ export class ToolRunner {
       const op = toolName.replace('box_browser_', '') as 'navigate' | 'snapshot' | 'act' | 'eval' | 'tabs' | 'console';
       try {
         const outcome = await this.withBoxClientRetry(convId, userId, (boxClient) =>
-          runBoxBrowserAction(boxClient, op, args),
+          runBoxBrowserAction(boxClient, op, args, { ownerUserId: userId }),
         );
         if (outcome.missing) return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
         return outcome.value;
@@ -5214,9 +5267,13 @@ export class ToolRunner {
     }
 
     if (this.connectors) {
-      const owner = this.connectors.findToolOwner(toolName);
+      const callerRole: 'admin' | 'member' = this.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member';
+      const owner = this.connectors.findToolOwner(toolName, { userId, role: callerRole });
       if (owner) {
-        return await this.connectors.executeTool(owner.connector.id, owner.tool.name, args);
+        return await this.connectors.executeTool(owner.connector.id, owner.tool.name, args, {
+          userId,
+          role: callerRole,
+        });
       }
     }
 

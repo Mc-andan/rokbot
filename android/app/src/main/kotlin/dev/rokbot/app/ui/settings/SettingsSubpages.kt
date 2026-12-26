@@ -2554,7 +2554,7 @@ fun ModelSettingsSubpage(
     val role = remember(state.profile.role, state.isPaired) {
         state.profile.role?.takeIf { it.isNotBlank() } ?: Storage.getAccountRole(context).orEmpty()
     }
-    val isAdmin = !role.equals("member", ignoreCase = true)
+    val isAdmin = role.equals("admin", ignoreCase = true)
 
     var summaryResp by remember { mutableStateOf<ModelSummaryResponse?>(state.modelSummary) }
     var modelResp by remember { mutableStateOf<ModelGetResponse?>(null) }

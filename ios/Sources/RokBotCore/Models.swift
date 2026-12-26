@@ -170,6 +170,9 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
     public var memberIds: [String]
     public var progressText: String?
     public var activeProgress: AgentActiveProgress?
+    public var ownerUserId: String?
+    public var ownerUsername: String?
+    public var ownerDisplayName: String?
 
     public var isMain: Bool {
         isMainAgentFlag || id == "main" || origin == "system"
@@ -216,6 +219,9 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         self.memberIds = memberIds
         self.progressText = nil
         self.activeProgress = nil
+        self.ownerUserId = nil
+        self.ownerUsername = nil
+        self.ownerDisplayName = nil
     }
 
     public init?(json: JSONValue) {
@@ -274,6 +280,9 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
             activeProgress = AgentActiveProgress(json: p)
             progressText = p["summary"]?.string ?? p["title"]?.string ?? p["text"]?.string ?? p["currentStep"]?.string
         }
+        ownerUserId = json["ownerUserId"]?.string
+        ownerUsername = json["ownerUsername"]?.string
+        ownerDisplayName = json["ownerDisplayName"]?.string
     }
 
     /// Raw single-line rich-text preview preserving inline markdown (`**bold**`, `` `code` ``, etc.)
@@ -588,8 +597,13 @@ public struct HostProfile: Sendable, Codable, Hashable {
         self.pairedAt = pairedAt
     }
 
-    /// `sha256(gatewayUrl + deviceId)[:16]` (UX_SPEC §9).
-    public var hostId: String { Hashing.sha256Hex(gatewayUrl + deviceId).prefix(16).description }
+    /// `sha256(gatewayUrl + deviceId + ":" + userKey)[:16]` when user identity is present so
+    /// multiple accounts on the same Host never share persisted cache keys.
+    public var hostId: String {
+        let userKey = user?.id ?? user?.username ?? ""
+        let raw = userKey.isEmpty ? (gatewayUrl + deviceId) : (gatewayUrl + deviceId + ":" + userKey)
+        return Hashing.sha256Hex(raw).prefix(16).description
+    }
 }
 
 // MARK: - Misc shapes

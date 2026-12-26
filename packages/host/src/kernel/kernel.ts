@@ -8,6 +8,7 @@ import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
+import { assertSafeEndpointUrlSync, assertSafeFetchUrl } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
@@ -93,33 +94,14 @@ export type WebhookEventName = (typeof WEBHOOK_EVENT_NAMES)[number] | 'test';
 
 export function validateWebhookTargetUrl(
   rawUrl: string,
+  opts?: { allowLocalhost?: boolean },
 ): { ok: true; url: URL } | { ok: false; reason: string } {
-  let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return { ok: false, reason: 'invalid webhook targetUrl' };
+    const parsed = assertSafeEndpointUrlSync(rawUrl, Boolean(opts?.allowLocalhost));
+    return { ok: true, url: parsed };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : 'invalid webhook targetUrl' };
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'webhook targetUrl must use http or https' };
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host) {
-    return { ok: false, reason: 'webhook targetUrl missing hostname' };
-  }
-  // Block link-local / cloud metadata endpoints (169.254.169.254, 169.254.0.0/16, fe80::, metadata.*)
-  // while permitting localhost / 127.0.0.1 / ::1 for local dev & tests.
-  if (
-    host === '169.254.169.254' ||
-    host.startsWith('169.254.') ||
-    host.startsWith('::ffff:169.254.') ||
-    host.startsWith('fe80:') ||
-    host === 'metadata.google.internal' ||
-    host === 'metadata'
-  ) {
-    return { ok: false, reason: `blocked link-local metadata address: ${host}` };
-  }
-  return { ok: true, url: parsed };
 }
 
 export async function deliverOutboundWebhook(
@@ -128,6 +110,7 @@ export async function deliverOutboundWebhook(
   eventName: string,
   payload: unknown,
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  opts?: { allowLocalhost?: boolean },
 ): Promise<{
   id: string;
   webhookId: string;
@@ -141,7 +124,14 @@ export async function deliverOutboundWebhook(
   const automationId = hook.automation_id ? String(hook.automation_id) : null;
   const payloadPreview = JSON.stringify({ event: eventName, payload }).slice(0, 4096);
 
-  const check = validateWebhookTargetUrl(hook.target_url);
+  const allowLocalhost = Boolean(opts?.allowLocalhost);
+  let check: { ok: true; url: URL } | { ok: false; reason: string };
+  try {
+    const safeUrl = await assertSafeFetchUrl(hook.target_url, allowLocalhost);
+    check = { ok: true, url: safeUrl };
+  } catch (err) {
+    check = { ok: false, reason: err instanceof Error ? err.message : 'blocked webhook URL' };
+  }
   if (!check.ok) {
     const now = Date.now();
     const latencyMs = Math.max(1, now - started);
@@ -783,20 +773,18 @@ export class AgentKernel {
         },
         deleteAgentFn: ({ userId, agentId: targetId }) => {
           if (targetId === 'main') return { ok: false, error: 'Cannot delete the primary main bot' };
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
-          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
+          const existing = this.db.canUserAccessAgent(userId, 'member', targetId);
           if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
           this.interruptAgentRun(targetId);
           const deletedIds = this.db.deleteAgents([targetId]);
           if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
           this.forgetOnboarding(targetId);
           this.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
-          this.bus.publishAgentsSnapshot(userRole === 'admin' ? undefined : userId);
+          this.bus.publishAgentsSnapshot(existing.ownerUserId);
           return { ok: true, deleted: true };
         },
         updateAvatarFn: ({ userId, agentId: targetId, imageBytes, mimeType }) => {
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
-          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
+          const existing = this.db.canUserAccessAgent(userId, 'member', targetId);
           if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
           const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
           const dir = path.join(this.db.agentsDir, targetId);
@@ -815,10 +803,9 @@ export class AgentKernel {
           return { ok: true, avatarVersion: nextVersion };
         },
         createGroupFn: ({ userId, name, description, memberAgentIds }) => {
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
           const validMembers: string[] = [];
           for (const mid of memberAgentIds) {
-            const rec = this.db.canUserAccessAgent(userId, userRole, mid);
+            const rec = this.db.canUserAccessAgent(userId, 'member', mid);
             if (!rec || rec.isGroup) return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
             validMembers.push(mid);
           }
@@ -865,8 +852,7 @@ export class AgentKernel {
           return { ok: true, group: summary as unknown as Record<string, unknown> };
         },
         manageGroupMembersFn: ({ userId, groupId, action, memberAgentIds }) => {
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
-          const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+          const groupRec = this.db.canUserAccessAgent(userId, 'member', groupId);
           if (!groupRec || !groupRec.isGroup) {
             return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
           }
@@ -877,8 +863,10 @@ export class AgentKernel {
               validatedTargets.push(mid);
               continue;
             }
-            const rec = this.db.canUserAccessAgent(userId, userRole, mid);
-            if (!rec || rec.isGroup) return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
+            const rec = this.db.canUserAccessAgent(userId, 'member', mid);
+            if (!rec || rec.isGroup || rec.ownerUserId !== groupRec.ownerUserId) {
+              return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
+            }
             validatedTargets.push(mid);
           }
           let nextIds: string[];
@@ -906,8 +894,7 @@ export class AgentKernel {
           return { ok: true, memberIds: nextIds };
         },
         postToGroupFn: ({ fromAgentId, userId, groupId, message, triggerReplies, replyTo }) => {
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
-          const groupRec = this.db.canUserAccessAgent(userId, userRole, groupId);
+          const groupRec = this.db.canUserAccessAgent(userId, 'member', groupId);
           if (!groupRec || !groupRec.isGroup) {
             return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
           }
@@ -1145,7 +1132,7 @@ export class AgentKernel {
       rows = agentId
         ? (this.db.db
             .prepare(
-              `SELECT id, automation_id, target_url, secret, direction, events_json
+              `SELECT id, agent_id, owner_user_id, automation_id, target_url, secret, direction, events_json
                FROM webhooks
                WHERE enabled = 1
                  AND target_url != ''
@@ -1155,7 +1142,7 @@ export class AgentKernel {
             .all(agentId) as Record<string, unknown>[])
         : (this.db.db
             .prepare(
-              `SELECT id, automation_id, target_url, secret, direction, events_json
+              `SELECT id, agent_id, owner_user_id, automation_id, target_url, secret, direction, events_json
                FROM webhooks
                WHERE enabled = 1
                  AND target_url != ''
@@ -1179,6 +1166,12 @@ export class AgentKernel {
         continue;
       }
 
+      const hookOwnerId = row.owner_user_id
+        ? String(row.owner_user_id)
+        : row.agent_id
+          ? this.db.getAgentRecord(String(row.agent_id))?.ownerUserId
+          : undefined;
+      const allowLocalhost = hookOwnerId ? this.db.getUserById(hookOwnerId)?.role === 'admin' : false;
       const p = deliverOutboundWebhook(
         this.db,
         {
@@ -1190,6 +1183,7 @@ export class AgentKernel {
         eventName,
         payload,
         this.webhookFetchImpl,
+        { allowLocalhost },
       )
         .then(() => undefined, () => undefined)
         .finally(() => {
@@ -1214,7 +1208,10 @@ export class AgentKernel {
     }
 
     const agent = this.db.getAgentRecord(input.agentId);
-    if (!agent) throw new HttpError(404, `unknown agent: ${input.agentId}`);
+    if (!agent) throw new HttpError(404, 'agent not found');
+    if (agent.ownerUserId !== input.userId) {
+      throw new HttpError(403, 'cannot send prompt to another user bot');
+    }
 
     const responsePayload = { accepted: true as const };
     const now = Date.now();
@@ -2111,19 +2108,46 @@ export class AgentKernel {
         const meta = this.attachments
           ? this.attachments.resolveAttachmentFile(conversationAgentId, rawPath)
           : { absPath: rawPath, size: fs.statSync(rawPath).size, name: ref.name || path.basename(rawPath) };
-        if (meta.size > 20 * 1024 * 1024) continue;
         const displayName = ref.name || meta.name || path.basename(meta.absPath);
         const safeBase = path.basename(displayName).replace(/[^A-Za-z0-9._-]/g, '_') || 'attachment.bin';
-        const boxPath = `/workspace/attachments/${safeBase}`;
-        const buf = fs.readFileSync(meta.absPath);
-        await client.writeFileChunk({
-          path: boxPath,
-          offset: 0,
-          data: buf.toString('base64'),
-          truncate: true,
-          mkdirs: true,
-          final: true,
-        });
+        const ownerSeg = (this.db.getAgentRecord(conversationAgentId)?.ownerUserId ?? 'shared').replace(/[^A-Za-z0-9._-]/g, '_');
+        const agentSeg = conversationAgentId.replace(/[^A-Za-z0-9._-]/g, '_');
+        const boxPath = `/workspace/u_${ownerSeg}/a_${agentSeg}/attachments/${safeBase}`;
+        const totalSize = meta.size;
+        if (totalSize <= 0) {
+          await client.writeFileChunk({
+            path: boxPath,
+            offset: 0,
+            data: '',
+            truncate: true,
+            mkdirs: true,
+            final: true,
+          });
+        } else {
+          const chunkSize = 1024 * 1024;
+          const chunkBuf = Buffer.allocUnsafe(chunkSize);
+          const fd = fs.openSync(meta.absPath, 'r');
+          try {
+            let offset = 0;
+            while (offset < totalSize) {
+              const toRead = Math.min(chunkSize, totalSize - offset);
+              const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, offset);
+              if (bytesRead <= 0) break;
+              const isFinal = offset + bytesRead >= totalSize;
+              await client.writeFileChunk({
+                path: boxPath,
+                offset,
+                data: chunkBuf.subarray(0, bytesRead).toString('base64'),
+                truncate: offset === 0,
+                mkdirs: offset === 0,
+                final: isFinal,
+              });
+              offset += bytesRead;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
         map.set(meta.absPath, boxPath);
         synced.push({ name: displayName, hostPath: meta.absPath, boxPath });
       } catch {

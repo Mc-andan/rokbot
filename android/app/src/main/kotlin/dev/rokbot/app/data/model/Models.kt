@@ -173,7 +173,10 @@ data class AgentSummary(
     val voiceId: String? = null,
     val voiceSpeed: Float? = null,
     val voice: VoicePreference? = null,
-    val isMain: Boolean = false
+    val isMain: Boolean = false,
+    val ownerUserId: String? = null,
+    val ownerUsername: String? = null,
+    val ownerDisplayName: String? = null
 ) {
     val sortTimestamp: Long
         get() = lastMessageAt ?: maxOf(lastActivityAt, updatedAt, updatedAtMs, createdAt, createdAtMs)

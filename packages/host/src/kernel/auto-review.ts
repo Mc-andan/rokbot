@@ -375,29 +375,13 @@ export async function classifyAutoReviewAction(params: {
   purpose?: string;
   signal?: AbortSignal;
 }): Promise<AutoReviewClassification> {
-  // 1) Explicit autoApproveRules table takes highest priority
-  if (params.connectors) {
-    const enabledRules = params.connectors.listAutoApproveRules().filter((r) => r.enabled);
-    const matched = enabledRules.find((r) => {
-      const agOk = !r.agentIds || r.agentIds.length === 0 || r.agentIds.includes(params.agentId);
-      const toolOk = !r.toolNames || r.toolNames.length === 0 || r.toolNames.includes(params.toolName);
-      return agOk && toolOk;
-    });
-    if (matched) {
-      return {
-        decision: matched.action,
-        reason: `Matched auto-review rule "${matched.name}": ${matched.instruction}`,
-        source: 'rule',
-        ruleId: matched.id,
-      };
-    }
-  }
-
-  // 2) Deterministic high-risk command guardrails (admin-only override via host_settings)
+  // 1) Deterministic high-risk command guardrails ALWAYS run before any allow rule
+  //    (admin-only override via host_settings.highRiskCommandApprovalEnabled; members cannot opt out).
   const settings = params.db.getHostSettings(params.userId);
   const callerUser = params.db.getUserById(params.userId);
-  const isCallerAdmin = callerUser?.role === 'admin';
-  const enforceHighRiskGuardrail = !isCallerAdmin || settings.highRiskCommandApprovalEnabled !== false;
+  const callerRole: 'admin' | 'member' = callerUser?.role === 'admin' ? 'admin' : 'member';
+  const enforceHighRiskGuardrail =
+    callerRole !== 'admin' || settings.highRiskCommandApprovalEnabled !== false;
 
   const argsJson = JSON.stringify(params.args ?? {});
   if (
@@ -413,6 +397,26 @@ export async function classifyAutoReviewAction(params: {
           source: 'heuristic',
         };
       }
+    }
+  }
+
+  // 2) Scoped autoApproveRules (global block rules apply to all; allow/ask scoped to owner or admin)
+  if (params.connectors) {
+    const enabledRules = params.connectors
+      .listAutoApproveRules({ userId: params.userId, role: callerRole })
+      .filter((r) => r.enabled);
+    const matched = enabledRules.find((r) => {
+      const agOk = !r.agentIds || r.agentIds.length === 0 || r.agentIds.includes(params.agentId);
+      const toolOk = !r.toolNames || r.toolNames.length === 0 || r.toolNames.includes(params.toolName);
+      return agOk && toolOk;
+    });
+    if (matched) {
+      return {
+        decision: matched.action,
+        reason: `Matched auto-review rule "${matched.name}": ${matched.instruction}`,
+        source: 'rule',
+        ruleId: matched.id,
+      };
     }
   }
 

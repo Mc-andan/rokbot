@@ -3744,6 +3744,10 @@ struct LibraryFilePreviewModal: View {
 
     // Video / Audio player
     @State private var avPlayer: AVPlayer? = nil
+    @State private var videoZoom: CGFloat = 1.0
+    @State private var videoPinchBase: CGFloat? = nil
+    @State private var videoOffset: CGSize = .zero
+    @State private var lastVideoOffset: CGSize = .zero
     @State private var isPlayingAudio: Bool = false
     @State private var audioDuration: Double = 0
     @State private var audioCurrentTime: Double = 0
@@ -3923,8 +3927,58 @@ struct LibraryFilePreviewModal: View {
                 errorRetryView(errorMessage, darkBackdrop: true, palette: p)
             } else if let avPlayer {
                 VideoPlayer(player: avPlayer)
+                    .scaleEffect(videoZoom)
+                    .offset(videoOffset)
                     .ignoresSafeArea()
                     .onAppear { avPlayer.play() }
+                    .gesture(
+                        SpatialTapGesture(count: 2)
+                            .onEnded { _ in
+                                RokBotHaptics.tick()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                                    if videoZoom < 1.5 {
+                                        videoZoom = 2.0
+                                    } else {
+                                        videoZoom = 1.0
+                                        videoOffset = .zero
+                                        lastVideoOffset = .zero
+                                    }
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                if videoPinchBase == nil { videoPinchBase = videoZoom }
+                                let base = videoPinchBase ?? videoZoom
+                                videoZoom = min(max(base * value.magnification, 0.8), 5.0)
+                            }
+                            .onEnded { _ in
+                                videoPinchBase = nil
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.8)) {
+                                    videoZoom = min(max(videoZoom, 1.0), 5.0)
+                                    if videoZoom <= 1.02 {
+                                        videoZoom = 1.0
+                                        videoOffset = .zero
+                                        lastVideoOffset = .zero
+                                    }
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        DragGesture()
+                            .onChanged { value in
+                                guard videoZoom > 1.05 else { return }
+                                videoOffset = CGSize(
+                                    width: lastVideoOffset.width + value.translation.width,
+                                    height: lastVideoOffset.height + value.translation.height
+                                )
+                            }
+                            .onEnded { _ in
+                                guard videoZoom > 1.05 else { return }
+                                lastVideoOffset = videoOffset
+                            }
+                    )
             }
 
             VStack {

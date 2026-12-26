@@ -2,6 +2,7 @@ import { createSign } from 'node:crypto';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { validateWebhookTargetUrl } from '../kernel/kernel.js';
+import { assertSafeFetchUrl } from '../util/ssrf.js';
 
 /**
  * Cleanroom Push Transport Dispatcher.
@@ -92,6 +93,16 @@ export class PushDispatcher {
           ?.trim() ?? '';
       if (!targetUrl) {
         return { provider, delivered: false, configured: false, error: `missing ${provider} url` };
+      }
+      try {
+        await assertSafeFetchUrl(targetUrl, false);
+      } catch (err) {
+        return {
+          provider,
+          delivered: false,
+          configured: false,
+          error: err instanceof Error ? err.message : 'blocked push URL',
+        };
       }
       const urlCheck = validateWebhookTargetUrl(targetUrl);
       if (!urlCheck.ok) {
@@ -218,6 +229,16 @@ export class PushDispatcher {
       const endpoint = String(pushConfig.endpoint ?? pushConfig.webhookUrl ?? pushConfig.url ?? '').trim();
       if (!endpoint) {
         return { provider, delivered: false, configured: false, error: 'missing unifiedpush endpoint' };
+      }
+      try {
+        await assertSafeFetchUrl(endpoint, false);
+      } catch (err) {
+        return {
+          provider,
+          delivered: false,
+          configured: false,
+          error: err instanceof Error ? err.message : 'blocked unifiedpush URL',
+        };
       }
       const urlCheck = validateWebhookTargetUrl(endpoint);
       if (!urlCheck.ok) {

@@ -662,6 +662,16 @@ class ChatRepository(
             return@withContext true
         }
         runCatching { UiChrome.deleteSavedConnection(context, accountId) }
+        runCatching { db.clearHostCache(accountId) }
+        if (target != null && target.deviceId.isNotBlank()) {
+            val computedId = HostKeyHelper.hostId(
+                target.hostUrl,
+                target.deviceId,
+                target.username.ifBlank { null }
+            )
+            runCatching { db.clearHostCache(computedId) }
+            runCatching { ColdStartRosterCache.clear(context, computedId) }
+        }
         val remaining = SavedAccountStore.remove(context, accountId)
         _homeState.update { it.copy(savedAccounts = remaining) }
         true
@@ -881,8 +891,14 @@ class ChatRepository(
         val currentAccounts = runCatching { SavedAccountStore.load(context) }.getOrDefault(emptyList())
         val activeRec = currentAccounts.firstOrNull { SavedAccountStore.isCurrent(context, it) }
         ConnectionHistory.forgetCurrent(context)
+        val prevHostId = currentHostId
         if (activeRec != null) {
             SavedAccountStore.remove(context, activeRec.id)
+            runCatching { db.clearHostCache(activeRec.id) }
+        }
+        if (prevHostId.isNotBlank()) {
+            runCatching { db.clearHostCache(prevHostId) }
+            runCatching { ColdStartRosterCache.clear(context, prevHostId) }
         }
         TailcatManager.get().clear()
         Storage.clearCredentials(context)
